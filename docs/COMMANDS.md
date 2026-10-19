@@ -51,7 +51,7 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | mcp-gateway | tools (list, call) | src/commands/mcp_gateway.rs | ✅ |
 | processes | list | src/commands/processes.rs | ✅ |
 | users | list, get, roles, service-accounts (create, app-keys CRUD) | src/commands/users.rs | ✅ |
-| notebooks | search, create, get, update, replace, append, remove, diff, delete; sections, tasks, widgets, images, annotations | src/commands/notebooks.rs, src/commands/notebook_images.rs, src/commands/annotations.rs | ✅ |
+| notebooks | search, create, get, update, replace, edit, append, remove, diff, delete; sections, tasks, widgets, images, annotations | src/commands/notebooks.rs, src/commands/notebook_images.rs, src/commands/annotations.rs | ✅ |
 | security | rules, signals, findings, content-packs, risk-scores | src/commands/security.rs | ✅ |
 | organizations | get, list | src/commands/organizations.rs | ✅ |
 | service-catalog | list, get | src/commands/service_catalog.rs | ✅ |
@@ -370,7 +370,8 @@ steps) bypass `format_and_print` and do not honor `--jq`.
   `--file` reads Markdown; `create --file-json` accepts notebook resource JSON.
   Inline Markdown must follow `--`.
 - Use `replace` instead of `update` for content; `update` now changes only metadata.
-  Use `append` instead of the old append-style `edit`.
+  Use `append` instead of the old append-style `edit`; `edit` now performs guarded
+  text replacements.
 - Use `create --title` or a leading H1 instead of `create --name`, and
   `--output markdown` for document exports.
 - `diff ID --file notebook.md` produces a unified Markdown diff and exits 0 when

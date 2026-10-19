@@ -96,7 +96,9 @@ pub fn returns_for(full_path: &str) -> serde_json::Value {
         | "notebooks sections list"
         | "notebooks tasks list"
         | "notebooks widgets list" => notebook_returns(true, false),
-        "notebooks create" | "notebooks get" | "notebooks append" => notebook_returns(false, true),
+        "notebooks create" | "notebooks get" | "notebooks append" | "notebooks edit" => {
+            notebook_returns(false, true)
+        }
         "notebooks replace" | "notebooks remove" => notebook_returns(false, true),
         "notebooks update"
         | "notebooks sections get"

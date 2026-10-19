@@ -62,6 +62,18 @@ pub(crate) enum NotebookActions {
     /// Empty content must be explicitly supplied to clear a document or remove a section.
     #[command(verbatim_doc_comment)]
     Replace(DocumentTargetArgs),
+    /// Replace exact prose with match-count checks
+    ///
+    /// Supply OLD and NEW text after --, or a JSON operations request through --file-json.
+    /// JSON example: {"operations":[{"op":"edit","data":{"old_text":"before","new_text":"after"}}]}
+    /// JSON accepts 1–100 operations, all with op "edit", applied in order.
+    /// Each edit sees earlier results. The API rejects the whole batch if a section
+    /// is missing or a match count differs (default: 1). --expect sets the inline count.
+    /// --section scopes inline edits. Leniency affects widget validation only.
+    /// --base FILE and --revision UUID supply advisory context, not concurrency guards.
+    /// Returns the full updated notebook.
+    #[command(verbatim_doc_comment)]
+    Edit(EditArgs),
     /// Append Markdown content to a notebook or section
     ///
     /// Reads Markdown after --, from --file, or stdin. --section appends at the end
@@ -279,6 +291,35 @@ pub(crate) struct DocumentTargetArgs {
     /// Read a JSON operations request from PATH; use - for standard input
     #[arg(long, value_name = "PATH", conflicts_with_all = ["markdown", "file"])]
     file_json: Option<String>,
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("edit_input").required(true).args(["replacements", "file_json"])))]
+pub(crate) struct EditArgs {
+    /// Reject invalid widget definitions introduced by this write
+    #[arg(long)]
+    strict: bool,
+    /// Notebook ID
+    #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    notebook_id: String,
+    /// Exact OLD and NEW text; must follow --
+    #[arg(last = true, num_args = 2, value_names = ["OLD", "NEW"], conflicts_with = "file_json")]
+    replacements: Vec<String>,
+    /// JSON operations request containing edits; use - for standard input
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["base", "revision"])]
+    file_json: Option<String>,
+    /// Limit inline replacement to a section and its descendants
+    #[arg(long, value_name = "SECTION_ID", requires = "replacements", conflicts_with = "file_json", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    section: Option<String>,
+    /// Expected exact match count for inline replacement (default: 1)
+    #[arg(long, value_name = "COUNT", requires = "replacements", conflicts_with = "file_json", value_parser = clap::value_parser!(u32).range(1..))]
+    expect: Option<u32>,
+    /// Read advisory revision context from exported Markdown; use - for stdin
+    #[arg(long, value_name = "PATH", conflicts_with = "revision")]
+    base: Option<String>,
+    /// Optional advisory document revision UUID
+    #[arg(long, value_name = "UUID", conflicts_with = "base")]
+    revision: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -555,6 +596,7 @@ pub(crate) async fn run(
     let strict = match &command {
         NotebookActions::Create(args) => args.strict,
         NotebookActions::Replace(args) => args.strict,
+        NotebookActions::Edit(args) => args.strict,
         NotebookActions::Append(args) => args.strict,
         NotebookActions::Remove(args) => args.strict,
         NotebookActions::Widgets(_) => true,
@@ -576,6 +618,7 @@ pub(crate) async fn run(
         NotebookActions::Get(args) => app.get(args).await,
         NotebookActions::Update(args) => app.update_metadata(args).await,
         NotebookActions::Replace(args) => app.replace(args).await,
+        NotebookActions::Edit(args) => app.edit(args).await,
         NotebookActions::Append(args) => app.append(args).await,
         NotebookActions::Remove(args) => app.remove(args).await,
         NotebookActions::Diff(args) => app.diff(args).await,
@@ -974,6 +1017,40 @@ impl App<'_> {
             self.write_content_operations(&args.notebook_id, body)
                 .await?;
         }
+        Ok(Outcome::Success)
+    }
+
+    async fn edit(&self, args: EditArgs) -> Result<Outcome> {
+        self.ensure_document_output()?;
+        if !util_ext::confirm_mutation(
+            self.cfg,
+            "Edit notebook prose",
+            args.file_json.as_deref() == Some("-") || args.base.as_deref() == Some("-"),
+        )? {
+            return Ok(Outcome::Success);
+        }
+        let body = if let Some(path) = args.file_json.as_deref() {
+            read_content_operations(path, &args.notebook_id, "edit")?
+        } else {
+            let operations =
+                replacement_edits(&args.replacements, args.expect, args.section.as_deref())?;
+            let mut body = json!({"operations": operations});
+            let revision = if let Some(revision) = args.revision.as_deref() {
+                Some(document::validate_document_revision(revision)?)
+            } else {
+                args.base
+                    .as_deref()
+                    .map(document::document_revision_from_file)
+                    .transpose()?
+            };
+            if let Some(revision) = revision {
+                body["document_revision"] = Value::String(revision);
+            }
+            validate_content_operations(&mut body, &args.notebook_id, "edit")?;
+            body
+        };
+        self.write_content_operations(&args.notebook_id, body)
+            .await?;
         Ok(Outcome::Success)
     }
 
@@ -1723,8 +1800,8 @@ fn validate_content_operations(body: &mut Value, notebook_id: &str, op: &str) ->
     if operations.is_empty() || operations.len() > 100 {
         bail!("content operations must contain at least one operation and at most 100");
     }
-    if operations.len() != 1 {
-        bail!("{op} requires exactly one operation");
+    if op != "edit" && operations.len() != 1 {
+        bail!("{op} requires exactly one operation; only edits may be batched");
     }
     for (index, operation) in operations.iter().enumerate() {
         let context = format!("operation {index}");
@@ -1773,6 +1850,30 @@ fn validate_content_data(operation: &Map<String, Value>, op: &str, context: &str
         .get("data")
         .and_then(Value::as_object)
         .ok_or_else(|| anyhow::anyhow!("{context} data must be an object"))?;
+    if op == "edit" {
+        check_content_fields(
+            data,
+            &["old_text", "new_text", "expected_match_count"],
+            &format!("{context} data"),
+        )?;
+        if data
+            .get("old_text")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+        {
+            bail!("{context} data.old_text must be a non-empty string");
+        }
+        if data.get("new_text").and_then(Value::as_str).is_none() {
+            bail!("{context} data.new_text must be a string");
+        }
+        if data
+            .get("expected_match_count")
+            .is_some_and(|count| count.as_u64().is_none_or(|count| count == 0))
+        {
+            bail!("{context} data.expected_match_count must be a positive integer");
+        }
+        return Ok(());
+    }
     check_content_fields(data, &["markdown"], &format!("{context} data"))?;
     if data.get("markdown").and_then(Value::as_str).is_none() {
         bail!("{context} data.markdown must be a string");
@@ -1855,6 +1956,24 @@ fn apply_document_title(input: &mut DocumentInput, title: &str) -> Result<()> {
     let document = document::with_title(markdown, title)?;
     *input = DocumentInput::Json(normalize_notebook_json(document)?);
     Ok(())
+}
+
+fn replacement_edits(
+    values: &[String],
+    expect: Option<u32>,
+    section_id: Option<&str>,
+) -> Result<Vec<Value>> {
+    let [old_text, new_text] = values else {
+        bail!("inline edit requires exactly OLD and NEW text");
+    };
+    if old_text.is_empty() {
+        bail!("OLD text must not be empty");
+    }
+    let data = json!({
+        "old_text": old_text, "new_text": new_text,
+        "expected_match_count": expect.unwrap_or(1),
+    });
+    Ok(vec![content_operation("edit", Some(data), section_id)])
 }
 
 fn validate_task_response(response: &Value, task_id: &str) -> Result<()> {
@@ -2473,6 +2592,132 @@ mod tests {
     }
 
     #[test]
+    fn parses_guarded_edits_and_rejects_ambiguous_inputs() {
+        for args in [
+            vec!["edit", "123", "--", "old", "new"],
+            vec![
+                "edit",
+                "123",
+                "--section",
+                "s",
+                "--expect",
+                "2",
+                "--",
+                "- old",
+                "",
+            ],
+            vec!["edit", "123", "--file-json", "-"],
+            vec!["edit", "123", "--file-json", "edits.json"],
+        ] {
+            assert!(
+                crate::Cli::try_parse_from(["pup", "notebooks"].into_iter().chain(args)).is_ok()
+            );
+        }
+        for args in [
+            vec!["edit", "123"],
+            vec!["edit", "123", "old", "new"],
+            vec!["edit", "123", "--", "old"],
+            vec!["edit", "123", "--", "old", "new", "extra"],
+            vec!["edit", "123", "--dry-run"],
+            vec!["edit", "123", "--expect", "0", "--", "old", "new"],
+            vec!["edit", "123", "--file", "edits.json", "--", "old", "new"],
+            vec!["edit", "123", "--file", "-"],
+            vec![
+                "edit",
+                "123",
+                "--base",
+                "base.md",
+                "--revision",
+                "r",
+                "--",
+                "old",
+                "new",
+            ],
+        ] {
+            assert!(
+                crate::Cli::try_parse_from(["pup", "notebooks"].into_iter().chain(args)).is_err()
+            );
+        }
+        for conflicts in [
+            vec!["--section", "sec"],
+            vec!["--expect", "2"],
+            vec!["--revision", "123e4567-e89b-12d3-a456-426614174456"],
+            vec!["--base", "base.md"],
+            vec!["--", "old", "new"],
+        ] {
+            assert!(crate::Cli::try_parse_from(
+                ["pup", "notebooks", "edit", "123", "--file-json", "-"]
+                    .into_iter()
+                    .chain(conflicts)
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn inline_edit_counts_are_explicit_and_json_counts_remain_optional() {
+        assert_eq!(
+            replacement_edits(&["old".into(), "new".into()], None, Some("sec")).unwrap(),
+            vec![
+                json!({"op":"edit","scope":{"type":"notebook_sections","id":"sec"},"data":{"old_text":"old","new_text":"new","expected_match_count":1}})
+            ]
+        );
+        assert!(replacement_edits(&["".into(), "new".into()], None, None).is_err());
+        assert!(replacement_edits(
+            &["a".into(), "b".into(), "c".into(), "d".into()],
+            Some(2),
+            None
+        )
+        .is_err());
+        let mut body = json!({"operations":[
+            {"op":"edit","data":{"old_text":"old","new_text":""}},
+            {"op":"edit","data":{"old_text":"two","new_text":"three","expected_match_count":2},
+             "scope":{"type":"notebook_sections","id":"sec"}},
+        ]});
+        validate_content_operations(&mut body, "123", "edit").unwrap();
+        assert!(body["operations"][0]["data"]
+            .get("expected_match_count")
+            .is_none());
+        assert_eq!(body["operations"][1]["data"]["expected_match_count"], 2);
+        let mut invalid =
+            json!({"operations":[{"op":"edit","data":{"old":"before","new":"after"}}]});
+        let message = validate_content_operations(&mut invalid, "123", "edit")
+            .unwrap_err()
+            .to_string();
+        for field in ["old_text", "new_text", "expected_match_count"] {
+            assert!(message.contains(field), "{message}");
+        }
+        for mut invalid in [
+            json!({}),
+            json!([]),
+            json!([{"old_text":"old","new_text":"new"}]),
+            json!({"operations":[]}),
+            json!({"operations":[null]}),
+            json!({"operations":[{"op":"edit","data":{"old_text":"","new_text":"new"}}]}),
+            json!({"operations":[{"op":"edit","data":{"old_text":"old","new_text":42}}]}),
+            json!({"operations":[{"op":"edit","data":{"old_text":"old","new_text":"new","extra":true}}]}),
+            json!({"operations":[{"op":"edit","data":{"old_text":"old","new_text":"new","expected_match_count":0}}]}),
+            json!({"operations":[{"op":"edit","data":{"old_text":"old","new_text":"new","expected_match_count":1.5}}]}),
+            json!({"operations":[{"op":"edit","data":{"old_text":"old","new_text":"new"},"scope":null}]}),
+            json!({"operations":[{"op":"edit","data":{"old_text":"old","new_text":"new"},"scope":{"type":"notebooks","id":"other"}}]}),
+        ] {
+            assert!(
+                validate_content_operations(&mut invalid, "123", "edit").is_err(),
+                "accepted {invalid}"
+            );
+        }
+        for count in [1, 100, 101] {
+            let mut body = json!({"operations":vec![json!({"op":"edit","data":{"old_text":"a","new_text":"b"}});count]});
+            assert_eq!(
+                validate_content_operations(&mut body, "123", "edit").is_ok(),
+                count <= 100
+            );
+        }
+        let mut mixed = json!({"operations":[{"op":"edit","data":{"old_text":"a","new_text":"b"}},{"op":"remove"}]});
+        assert!(validate_content_operations(&mut mixed, "123", "edit").is_err());
+    }
+
+    #[test]
     fn document_input_reports_implicit_and_explicit_stdin() {
         for (inline, file, json, expected) in [
             (None, None, None, true),
@@ -2776,6 +3021,7 @@ mod tests {
             vec!["widgets", ""],
             vec!["widgets", "get", "123", ""],
             vec!["widgets", "update", "123", "", "--file", "widget.json"],
+            vec!["edit", "", "--", "old", "new"],
             vec!["tasks", ""],
             vec!["tasks", "get", "123", ""],
             vec!["tasks", "check", "", "task_1"],

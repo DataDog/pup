@@ -2390,7 +2390,7 @@ enum Commands {
     /// CAPABILITIES:
     ///   • Search, create, read, replace, compare, and delete notebooks
     ///   • Read and replace notebook and section content as Markdown
-    ///   • Append Markdown and update notebook metadata
+    ///   • Append Markdown, edit exact prose, and update notebook metadata
     ///   • Read and change sections, tasks, and widgets by stable resource ID
     ///   • Manage annotations attached to notebook pages
     ///   • Discover dashboard-compatible notebook widget definitions
@@ -2398,7 +2398,8 @@ enum Commands {
     ///
     /// SAFE EDITING:
     ///   `update` changes metadata; `replace` replaces notebook or section content.
-    ///   `append` adds content; `remove` clears the body or removes a selected section.
+    ///   `edit` replaces exact text with match-count checks; `append` adds content.
+    ///   `remove` clears the body or removes a selected section.
     ///   Mutations require confirmation unless --yes is set or an agent is detected.
     ///   --read-only blocks every mutation.
     ///
@@ -2418,6 +2419,7 @@ enum Commands {
     ///   pup notebooks tasks 123 --unchecked
     ///   pup notebooks --yes replace 123 --file notebook.md
     ///   pup notebooks --yes append 123 --file follow-up.md
+    ///   pup notebooks --yes edit 123 -- "teh service" "the service"
     ///   pup notebooks images upload ./screenshot.png
     ///
     /// AUTHENTICATION:
@@ -15717,6 +15719,7 @@ mod test_agent_schema {
             (vec!["notebooks", "replace"], false, ".data"),
             (vec!["notebooks", "append"], false, ".data"),
             (vec!["notebooks", "remove"], false, ".data"),
+            (vec!["notebooks", "edit"], false, ".data"),
             (vec!["notebooks", "tasks", "list"], true, ".data[]"),
             (vec!["notebooks", "tasks", "get"], true, ".data"),
             (vec!["notebooks", "tasks", "uncheck"], false, ".data"),
@@ -15788,12 +15791,19 @@ mod test_agent_schema {
     }
 
     #[test]
-    fn notebook_schema_reports_full_documents_and_defers_guarded_edits() {
+    fn notebook_schema_reports_full_documents_and_guarded_edits() {
         let schema = filtered(&["notebooks", "replace"]).unwrap();
         let data = &schema["commands"][0]["returns"]["data"];
         assert_eq!(data["type"], "object");
         assert!(data.get("anyOf").is_none());
-        assert!(filtered(&["notebooks", "edit"]).is_err());
+        let edit = filtered(&["notebooks", "edit"]).unwrap();
+        assert_eq!(edit["commands"][0]["read_only"], false);
+        let arguments = edit["commands"][0]["args"].as_array().unwrap();
+        let replacements = arguments
+            .iter()
+            .find(|argument| argument["name"] == "replacements")
+            .unwrap();
+        assert_eq!(replacements["requires_double_dash"], true);
     }
 
     #[test]
@@ -16783,6 +16793,7 @@ fn supports_markdown_output(command_path: &str) -> bool {
             | "notebooks replace"
             | "notebooks remove"
             | "notebooks append"
+            | "notebooks edit"
     )
 }
 
@@ -16909,7 +16920,7 @@ mod resolve_output_format_tests {
 
     #[test]
     fn markdown_output_is_limited_to_notebook_document_commands() {
-        for action in ["create", "get", "replace", "remove", "append"] {
+        for action in ["create", "get", "replace", "remove", "append", "edit"] {
             assert!(supports_markdown_output(&format!("notebooks {action}")));
         }
         assert!(!supports_markdown_output("notebooks update"));

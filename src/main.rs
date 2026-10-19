@@ -2385,13 +2385,13 @@ enum Commands {
     },
     /// Work with Datadog notebooks
     ///
-    /// Read and edit notebooks, sections and widgets.
+    /// Read and edit notebooks, sections, tasks, and widgets.
     ///
     /// CAPABILITIES:
     ///   • Search, create, read, replace, compare, and delete notebooks
     ///   • Read and replace notebook and section content as Markdown
     ///   • Append Markdown and update notebook metadata
-    ///   • Read and change sections and widgets by stable resource ID
+    ///   • Read and change sections, tasks, and widgets by stable resource ID
     ///   • Manage annotations attached to notebook pages
     ///   • Discover dashboard-compatible notebook widget definitions
     ///   • Upload and download images embedded in notebook content
@@ -2415,6 +2415,7 @@ enum Commands {
     ///   pup notebooks search
     ///   pup notebooks search --query "deployment rollback"
     ///   pup notebooks get 123 --output markdown > notebook.md
+    ///   pup notebooks tasks 123 --unchecked
     ///   pup notebooks --yes replace 123 --file notebook.md
     ///   pup notebooks --yes append 123 --file follow-up.md
     ///   pup notebooks images upload ./screenshot.png
@@ -14225,6 +14226,7 @@ pub(crate) fn is_write_command_name(name: &str) -> bool {
         || name == "clone"
         || name == "update"
         || name == "mitigate"
+        || name == "uncheck"
         || name == "cancel"
         || name == "conclude"
         || name == "refresh-results"
@@ -15671,7 +15673,7 @@ mod test_agent_schema {
 
     #[test]
     fn notebook_group_schemas_match_shorthand_and_subcommand_parsing() {
-        for group in ["sections", "widgets"] {
+        for group in ["sections", "tasks", "widgets"] {
             let schema = filtered(&["notebooks", group]).unwrap();
             let entry = &schema["commands"][0];
             let id = &entry["args"][0];
@@ -15694,6 +15696,15 @@ mod test_agent_schema {
                 Cli::try_parse_from(["pup", "notebooks", group, "123", "list", "456"]).is_err()
             );
         }
+        let tasks = filtered(&["notebooks", "tasks"]).unwrap();
+        for flag in tasks["commands"][0]["flags"].as_array().unwrap() {
+            assert_eq!(flag["required"], false);
+            assert!(flag.get("required_without_subcommand").is_none());
+            assert_eq!(flag["conflicts_with_subcommands"], true);
+        }
+        assert!(
+            Cli::try_parse_from(["pup", "notebooks", "tasks", "--checked", "list", "123"]).is_err()
+        );
         assert!(Cli::try_parse_from(["pup", "notebooks", "widgets", "types"]).is_ok());
     }
 
@@ -15706,6 +15717,11 @@ mod test_agent_schema {
             (vec!["notebooks", "replace"], false, ".data"),
             (vec!["notebooks", "append"], false, ".data"),
             (vec!["notebooks", "remove"], false, ".data"),
+            (vec!["notebooks", "tasks", "list"], true, ".data[]"),
+            (vec!["notebooks", "tasks", "get"], true, ".data"),
+            (vec!["notebooks", "tasks", "uncheck"], false, ".data"),
+            (vec!["notebooks", "tasks", "update"], false, ".data"),
+            (vec!["notebooks", "tasks", "check"], false, ".data"),
             (vec!["notebooks", "widgets", "update"], false, ".data"),
         ] {
             let schema = filtered(&path).unwrap();
@@ -16247,7 +16263,11 @@ pub(crate) fn get_full_subcommand_path(matches: &clap::ArgMatches) -> Option<Str
 fn classify_write(full_path: &str, leaf: &str, write_commands: &[&str]) -> bool {
     write_commands.contains(&full_path)
         || is_write_command_name(leaf)
-        || matches!(full_path, "notebooks replace" | "notebooks append")
+        // Task `check` mutates; other commands named `check` are reads.
+        || matches!(
+            full_path,
+            "notebooks tasks check" | "notebooks replace" | "notebooks append"
+        )
 }
 
 /// Returns true if a command is a write, consulting the spec-derived fact in

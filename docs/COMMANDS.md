@@ -51,7 +51,7 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | mcp-gateway | tools (list, call) | src/commands/mcp_gateway.rs | ✅ |
 | processes | list | src/commands/processes.rs | ✅ |
 | users | list, get, roles, service-accounts (create, app-keys CRUD) | src/commands/users.rs | ✅ |
-| notebooks | search, create, get, update, replace, append, remove, diff, delete; sections, widgets, images, annotations | src/commands/notebooks.rs, src/commands/notebook_images.rs, src/commands/annotations.rs | ✅ |
+| notebooks | search, create, get, update, replace, append, remove, diff, delete; sections, tasks, widgets, images, annotations | src/commands/notebooks.rs, src/commands/notebook_images.rs, src/commands/annotations.rs | ✅ |
 | security | rules, signals, findings, content-packs, risk-scores | src/commands/security.rs | ✅ |
 | organizations | get, list | src/commands/organizations.rs | ✅ |
 | service-catalog | list, get | src/commands/service_catalog.rs | ✅ |
@@ -379,8 +379,8 @@ steps) bypass `format_and_print` and do not honor `--jq`.
 - Document JSON output contains full notebook resources with string IDs in Pup's envelope.
   Successful deletion returns `data: null`.
 - `search` is the primary discovery command; `list` remains an alias. Adds section
-  scoping, JSON widget updates, `create --private`, and `--strict` validation for
-  content writes.
+  scoping, JSON task/widget updates, `create --private`, and `--strict` validation
+  for content writes.
 
 See the [usage examples](EXAMPLES.md#notebooks) and `pup notebooks --help` for
 current commands and inputs.

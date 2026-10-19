@@ -966,15 +966,23 @@ pup notebooks update 12345 --title "Incident review: resolved"
 pup notebooks update 12345 --file metadata.json
 
 # Include resources in one structured read
-pup notebooks get 12345 --include sections,widgets
+pup notebooks get 12345 --include sections,tasks,widgets
 
 # Include section Markdown explicitly
 pup notebooks get 12345 --include sections --section-fields heading,markdown
 ```
 
-### Work with widgets
+### Work with tasks and widgets
+
+Task writes print the returned resource, or `null` for an empty acknowledgment.
 
 ```bash
+pup notebooks tasks 12345 --unchecked
+pup notebooks tasks check 12345 task_abc
+pup notebooks tasks uncheck 12345 task_abc
+pup notebooks tasks update 12345 task_abc --text "Verify the rollout"
+# JSON:API task patch with matching data.id and text, checked, or both
+pup notebooks tasks update 12345 task_abc --file task-update.json
 pup notebooks widgets types
 pup notebooks widgets schema timeseries --no-envelope --jq '.template' > widget.json
 # A raw dashboard-compatible definition updates the definition

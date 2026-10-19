@@ -398,6 +398,7 @@ test('notebook stdin payloads require --yes instead of reusing confirmation text
 			['append', '123', '--file-json', '-'],
 			['remove', '123', '--file-json', '-'],
 			['update', '123', '--file', '-'],
+			['tasks', 'update', '123', 'task_1', '--file', '-'],
 			['widgets', 'update', '123', 'widget_1', '--file', '-'],
 		]) {
 			const result = await client.run_cli(['notebooks', ...args], 'yes\n# Body', undefined);
@@ -449,4 +450,21 @@ test('declining private notebook creation makes no requests', async () => {
 		assert.match(result.stderr, /Operation cancelled/);
 		assert.equal(result.stdout, '');
 	});
+});
+
+
+test('declining task writes makes no requests', async () => {
+    const client = makeSessionClient();
+    await withMockFetch(async () => assert.fail('declined task writes must not send requests'), async () => {
+        for (const args of [
+            ['check', '123', 'task_1'],
+            ['uncheck', '123', 'task_1'],
+            ['update', '123', 'task_1', '--text', 'Changed'],
+        ]) {
+            const result = await client.run_cli(['notebooks', 'tasks', ...args], 'no\n');
+            assert.equal(result.exit_code, 0, result.stderr);
+            assert.match(result.stderr, /Operation cancelled/);
+            assert.equal(result.stdout, '');
+        }
+    });
 });

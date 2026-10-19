@@ -222,7 +222,7 @@ pup service-catalog get <service-name>
 ```bash
 pup notebooks search
 pup notebooks get 12345
-pup notebooks create --file notebook.json
+pup notebooks create --file notebook.md
 ```
 
 ### Observability Pipelines

@@ -933,6 +933,9 @@ pup notebooks search --query "deployment rollback" --filter tags:production
 # Create from Markdown with a leading H1 title; the assigned ID is in data.id
 pup notebooks create --file notebook.md
 
+# Restrict the empty notebook before writing private content
+pup notebooks create --private --file notes.md
+
 # Request Markdown explicitly; JSON uses Pup's default envelope
 pup notebooks get 12345 --output markdown > notebook.md
 pup notebooks get 12345 --output json --jq '.data.attributes'

@@ -929,6 +929,7 @@ fn mutations_fail_closed_in_read_only_mode() {
     let write = server.mock("POST", "/api/v2/notebooks").expect(0).create();
     for args in [
         vec!["create", "--title", "Blocked"],
+        vec!["create", "--private", "--title", "Blocked"],
         vec!["replace", "123", "--", "# Blocked"],
         vec!["update", "123", "--title", "Blocked"],
         vec!["append", "123", "--", "# Blocked"],
@@ -1685,6 +1686,110 @@ fn legacy_create_prints_only_the_id_and_keeps_repair_warnings() {
             && stderr.contains("broken query")
     );
     create.assert();
+}
+
+#[test]
+fn private_create_initializes_all_input_forms_before_printing_the_legacy_id() {
+    let cases = [
+        (
+            ["--", "# Secret"].as_slice(),
+            None,
+            "text/markdown",
+            Matcher::Exact("# Secret".into()),
+        ),
+        (
+            ["--", "body only"].as_slice(),
+            None,
+            "text/markdown",
+            Matcher::Exact("body only".into()),
+        ),
+        (
+            ["--strict", "--", "# Secret"].as_slice(),
+            None,
+            "text/markdown",
+            Matcher::Exact("# Secret".into()),
+        ),
+        (
+            ["--", "---\ntitle: Secret\n---\nBody"].as_slice(),
+            None,
+            "text/markdown",
+            Matcher::Exact("---\ntitle: Secret\n---\nBody".into()),
+        ),
+        (
+            ["--title", "T", "--", "# T"].as_slice(),
+            None,
+            "application/vnd.api+json",
+            Matcher::Json(json!({
+                "data": {"type": "notebooks", "id": "98765", "attributes": {"title": "T", "markdown": "# T"}}
+            })),
+        ),
+        (
+            ["--file-json", "-"].as_slice(),
+            Some(br##"{"data":{"type":"notebooks","attributes":{"title":"T","markdown":"# T"}}}"##),
+            "application/vnd.api+json",
+            Matcher::Json(json!({
+                "data": {"type": "notebooks", "id": "98765", "attributes": {"title": "T", "markdown": "# T"}}
+            })),
+        ),
+    ];
+    for (args, input, content_type, body) in cases {
+        let prefer = if args.contains(&"--strict") {
+            "handling=strict"
+        } else {
+            "handling=lenient"
+        };
+        let mut server = mockito::Server::new();
+        let user = server
+            .mock("GET", "/api/v2/current_user")
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":{"attributes":{"uuid":"user-42"}}}"#)
+            .create();
+        let create = server
+            .mock("POST", "/api/v2/notebooks")
+            .match_header("prefer", prefer)
+            .match_header("content-type", "application/vnd.api+json")
+            .match_body(Matcher::Json(
+                json!({"data":{"type":"notebooks","attributes":{"title":"","markdown":""}}}),
+            ))
+            .match_header("accept", "application/vnd.api+json")
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(r#"{"data":{"type":"notebooks","id":"98765"}}"#)
+            .create();
+        let restrict = server
+            .mock("POST", "/api/v2/restriction_policy/notebook:98765")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(private_policy_document().to_string())
+            .create();
+        let initialize = server
+            .mock("PATCH", "/api/v2/notebooks/98765")
+            .match_header("content-type", content_type)
+            .match_header("prefer", prefer)
+            .match_body(body)
+            .match_header("accept", "application/vnd.api+json")
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(r#"{"data":{"type":"notebooks","id":"98765"}}"#)
+            .create();
+        let mut command = pup_command(&server);
+        command
+            .args(["notebooks", "create", "--private", "--markdown"])
+            .args(args);
+        let output = if let Some(input) = input {
+            finish_with_stdin(command, input)
+        } else {
+            command.output().unwrap()
+        };
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"98765\n");
+        user.assert();
+        create.assert();
+        restrict.assert();
+        initialize.assert();
+    }
 }
 
 #[test]
@@ -2841,4 +2946,324 @@ fn strict_title_replacement_requests_content_validation() {
         String::from_utf8_lossy(&output.stderr)
     );
     patch.assert();
+}
+
+fn private_policy_document() -> Value {
+    json!({"data":{"type":"restriction_policy","id":"notebook:98765","attributes":{
+        "bindings":[{"relation":"editor","principals":["user:user-42"]}]
+    }}})
+}
+
+fn mock_private_create_start(server: &mut mockito::Server) -> [mockito::Mock; 2] {
+    [
+        server
+            .mock("GET", "/api/v2/current_user")
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":{"attributes":{"uuid":"user-42"}}}"#)
+            .create(),
+        server
+            .mock("POST", "/api/v2/notebooks")
+            .match_body(Matcher::Json(
+                json!({"data":{"type":"notebooks","attributes":{"title":"","markdown":""}}}),
+            ))
+            .with_status(201)
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(r#"{"data":{"type":"notebooks","id":"98765"}}"#)
+            .create(),
+    ]
+}
+
+#[test]
+fn private_create_default_json_initializes_title_only_and_file_content() {
+    let file = std::env::temp_dir().join(format!("pup-private-notes-{}.md", std::process::id()));
+    std::fs::write(&file, "# Secret\nBody").unwrap();
+    for from_file in [false, true] {
+        let mut server = mockito::Server::new();
+        let start = mock_private_create_start(&mut server);
+        let policy = server
+            .mock("POST", "/api/v2/restriction_policy/notebook:98765")
+            .match_header("accept", "application/json")
+            .with_header("content-type", "application/json")
+            .with_body(private_policy_document().to_string())
+            .create();
+        let response = json!({"data":{"type":"notebooks","id":"98765","attributes":{"title":"Secret","markdown":if from_file { "# Secret\nBody" } else { "# Secret\n" }}}});
+        let patch = server.mock("PATCH", "/api/v2/notebooks/98765")
+            .match_body(if from_file { Matcher::Exact("# Secret\nBody".into()) } else {
+                Matcher::Json(json!({"data":{"type":"notebooks","id":"98765","attributes":{"title":"Secret","markdown":""}}}))
+            })
+            .match_header("accept", "application/vnd.api+json")
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(response.to_string()).create();
+        let mut command = pup_command(&server);
+        command.args(["notebooks", "create", "--private"]);
+        if from_file {
+            command.arg("--file").arg(&file);
+        } else {
+            command.args(["--title", "Secret"]);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["status"], "success");
+        assert_eq!(value["data"], response["data"]);
+        for mock in start {
+            mock.assert();
+        }
+        policy.assert();
+        patch.assert();
+    }
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn private_create_accepts_a_markdown_export_with_source_identity_and_revision() {
+    let mut server = mockito::Server::new();
+    let markdown = "---\nid: '123'\ndocument_revision: 123e4567-e89b-12d3-a456-426614174456\ntags: [team:platform]\n---\n# Secret\nBody\n";
+    let source = server
+        .mock("GET", "/api/v2/notebooks/123")
+        .match_header("accept", "text/markdown")
+        .match_header("prefer", Matcher::Missing)
+        .with_header("content-type", "text/markdown")
+        .with_body(markdown)
+        .create();
+    let mut command = pup_command(&server);
+    command.args(["notebooks", "get", "123", "--output", "markdown"]);
+    let exported = command.output().unwrap();
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    assert_eq!(exported.stdout, markdown.as_bytes());
+    source.assert();
+
+    let start = mock_private_create_start(&mut server);
+    let policy = server
+        .mock("POST", "/api/v2/restriction_policy/notebook:98765")
+        .match_body(Matcher::Json(private_policy_document()))
+        .with_header("content-type", "application/json")
+        .with_body(private_policy_document().to_string())
+        .create();
+    let response = json!({"data":{"type":"notebooks","id":"98765","attributes":{
+        "title":"Secret", "markdown":"# Secret\nBody\n", "tags":["team:platform"]
+    }}});
+    let initialize = server
+        .mock("PATCH", "/api/v2/notebooks/98765")
+        .match_header("content-type", "text/markdown")
+        .match_header("prefer", "handling=lenient")
+        .match_body(markdown)
+        .with_header("content-type", "application/vnd.api+json")
+        .with_body(response.to_string())
+        .create();
+    let mut command = pup_command(&server);
+    command.args(["notebooks", "create", "--private", "--file", "-"]);
+    let output = finish_with_stdin(command, &exported.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["status"], "success");
+    assert_eq!(value["data"], response["data"]);
+    for mock in start {
+        mock.assert();
+    }
+    policy.assert();
+    initialize.assert();
+}
+
+#[test]
+fn private_create_rejected_empty_creates_only_warn_when_the_outcome_is_uncertain() {
+    for status in [400, 401, 403, 404, 422, 429, 500, 408] {
+        let mut server = mockito::Server::new();
+        let user = server
+            .mock("GET", "/api/v2/current_user")
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":{"attributes":{"uuid":"user-42"}}}"#)
+            .create();
+        let create = server
+            .mock("POST", "/api/v2/notebooks")
+            .with_status(status)
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(r#"{"errors":[{"detail":"create rejected"}]}"#)
+            .create();
+        let policy = server
+            .mock(
+                "POST",
+                Matcher::Regex("^/api/v2/restriction_policy/".into()),
+            )
+            .expect(0)
+            .create();
+        let content = server.mock("PATCH", Matcher::Any).expect(0).create();
+        let mut command = pup_command(&server);
+        command.args(["notebooks", "create", "--private", "--title", "Secret"]);
+        let output = command.output().unwrap();
+        let expected_exit = if status == 429 {
+            if cfg!(unix) {
+                429 % 256
+            } else {
+                429
+            }
+        } else {
+            1
+        };
+        assert_eq!(output.status.code(), Some(expected_exit));
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("create rejected"), "{error}");
+        assert_eq!(
+            error.contains("may have been created"),
+            matches!(status, 500 | 408),
+            "{status}: {error}"
+        );
+        user.assert();
+        create.assert();
+        policy.assert();
+        content.assert();
+    }
+}
+
+#[test]
+fn private_create_redirected_policy_acknowledgment_cannot_release_content() {
+    let mut server = mockito::Server::new();
+    let start = mock_private_create_start(&mut server);
+    let policy = server
+        .mock("POST", "/api/v2/restriction_policy/notebook:98765")
+        .with_status(302)
+        .with_header("location", "/login")
+        .create();
+    let login = server
+        .mock("GET", "/login")
+        .with_header("content-type", "text/html")
+        .with_body("<html>Sign in</html>")
+        .create();
+    let cleanup = server
+        .mock("DELETE", "/api/v1/notebooks/98765")
+        .with_status(204)
+        .create();
+    let content = server.mock("PATCH", Matcher::Any).expect(0).create();
+    let mut command = pup_command(&server);
+    command.args(["notebooks", "create", "--private", "--", "# Secret"]);
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("restriction policy response content type"),
+        "{error}"
+    );
+    assert!(
+        error.contains("cleanup request returned a successful status"),
+        "{error}"
+    );
+    for mock in start {
+        mock.assert();
+    }
+    policy.assert();
+    login.assert();
+    cleanup.assert();
+    content.assert();
+}
+
+#[test]
+fn private_create_initialization_errors_keep_the_id_and_recovery_commands() {
+    for (status, content_type, response) in [
+        (
+            400,
+            "application/vnd.api+json",
+            r#"{"errors":[{"detail":"invalid content"}]}"#,
+        ),
+        (
+            500,
+            "application/vnd.api+json",
+            r#"{"errors":[{"detail":"initialization outcome unknown"}]}"#,
+        ),
+        (200, "text/html", "<html>Unexpected response</html>"),
+        (200, "application/vnd.api+json", "invalid JSON"),
+    ] {
+        let mut server = mockito::Server::new();
+        let start = mock_private_create_start(&mut server);
+        let policy = server
+            .mock("POST", "/api/v2/restriction_policy/notebook:98765")
+            .with_header("content-type", "application/json")
+            .with_body(private_policy_document().to_string())
+            .create();
+        let patch = server
+            .mock("PATCH", "/api/v2/notebooks/98765")
+            .with_status(status)
+            .with_header("content-type", content_type)
+            .with_body(response)
+            .create();
+        let cleanup = server.mock("DELETE", Matcher::Any).expect(0).create();
+        let mut command = pup_command(&server);
+        command.args(["notebooks", "create", "--private", "--", "# Secret"]);
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("initialization could not be confirmed"),
+            "{error}"
+        );
+        assert!(!error.contains("failed to initialize"), "{error}");
+        for command in ["get", "replace", "update", "delete"] {
+            assert!(
+                error.contains(&format!("pup notebooks {command} 98765")),
+                "{error}"
+            );
+        }
+        for mock in start {
+            mock.assert();
+        }
+        policy.assert();
+        patch.assert();
+        cleanup.assert();
+    }
+}
+
+#[test]
+fn private_create_uncertain_policy_and_cleanup_do_not_claim_an_unrestricted_notebook() {
+    let mut server = mockito::Server::new();
+    let start = mock_private_create_start(&mut server);
+    let policy = server
+        .mock("POST", "/api/v2/restriction_policy/notebook:98765")
+        .with_status(503)
+        .with_body(r#"{"errors":["policy outcome unknown"]}"#)
+        .create();
+    let cleanup = server
+        .mock("DELETE", "/api/v1/notebooks/98765")
+        .with_status(500)
+        .with_body(r#"{"errors":["cleanup outcome unknown"]}"#)
+        .create();
+    let content = server.mock("PATCH", Matcher::Any).expect(0).create();
+    let mut command = pup_command(&server);
+    command.args(["notebooks", "create", "--private", "--title", "Secret"]);
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    for text in [
+        "existence and restriction state are unknown",
+        "no requested content",
+        "pup notebooks delete 98765",
+        "policy outcome unknown",
+        "cleanup outcome unknown",
+    ] {
+        assert!(
+            error.to_lowercase().contains(&text.to_lowercase()),
+            "{error}"
+        );
+    }
+    assert!(!error.contains("unrestricted"), "{error}");
+    for mock in start {
+        mock.assert();
+    }
+    policy.assert();
+    cleanup.assert();
+    content.assert();
 }

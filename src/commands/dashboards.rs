@@ -309,16 +309,12 @@ pub fn widget_types(cfg: &Config) -> Result<()> {
 }
 
 pub fn widget_schema(cfg: &Config, type_str: &str) -> Result<()> {
-    let description = WIDGET_TYPES
-        .iter()
-        .find(|(t, _)| *t == type_str)
-        .map(|(_, d)| *d)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "unknown widget type {type_str:?}; \
+    let description = widget_definition_description(type_str).ok_or_else(|| {
+        anyhow::anyhow!(
+            "unknown widget type {type_str:?}; \
                  run `pup dashboards widgets types` to see supported types"
-            )
-        })?;
+        )
+    })?;
     let schema = widget_json_schema(type_str).expect("type is in WIDGET_TYPES so schema exists");
     let template = widget_template(type_str).expect("type is in WIDGET_TYPES so template exists");
     formatter::output(
@@ -330,6 +326,26 @@ pub fn widget_schema(cfg: &Config, type_str: &str) -> Result<()> {
             "template": template,
         }),
     )
+}
+
+/// Return the shared definition description for a dashboard widget type.
+pub(crate) fn widget_definition_description(type_str: &str) -> Option<&'static str> {
+    WIDGET_TYPES
+        .iter()
+        .find(|(widget_type, _)| *widget_type == type_str)
+        .map(|(_, description)| *description)
+}
+
+/// Return the definition-only schema, without the dashboard widget envelope.
+pub(crate) fn widget_definition_schema(type_str: &str) -> Option<serde_json::Value> {
+    widget_json_schema(type_str)?
+        .pointer("/properties/definition")
+        .cloned()
+}
+
+/// Return the definition-only starter, without the dashboard widget envelope.
+pub(crate) fn widget_definition_template(type_str: &str) -> Option<serde_json::Value> {
+    widget_template(type_str)?.get("definition").cloned()
 }
 
 // ---- Widget type registry and skeleton templates ----

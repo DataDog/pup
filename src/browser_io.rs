@@ -136,6 +136,19 @@ impl Write for StdoutWriter {
     }
 }
 
+pub struct StderrWriter;
+
+impl Write for StderrWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        push_stderr(&String::from_utf8_lossy(buf));
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 struct BrowserBearerAuthMiddleware {
     token: String,
 }

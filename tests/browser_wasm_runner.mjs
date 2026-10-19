@@ -358,3 +358,52 @@ test('files_json base64 values upload binary image bytes unchanged', async () =>
 		/invalid base64 for file "shot.png"/,
 	);
 });
+
+
+test('notebook mutations confirm using virtual stdin without --yes', async () => {
+	const client = makeSessionClient();
+	for (const [answer, accepted] of [['yes\n', true], ['YES\n', false], ['no\n', false], ['', false]]) {
+		let writes = 0;
+		await withMockFetch(async req => {
+			assert.equal(new URL(req.url).pathname, '/api/v2/notebooks');
+			assert.equal(req.method, 'POST');
+			assert.equal(req.headers.get('prefer'), 'handling=lenient');
+			assert.equal(await req.text(), '# Secret');
+			writes++;
+			return jsonResponse({data: {type: 'notebooks', id: '123'}});
+		}, async () => {
+			const result = await client.run_cli(['notebooks', 'create', '--', '# Secret'], answer, undefined);
+			assert.equal(result.exit_code, 0, result.stderr);
+			assert.match(result.stderr, /Type 'yes' to confirm/);
+			assert.equal(writes, accepted ? 1 : 0);
+			if (accepted) assert.equal(JSON.parse(result.stdout).data.id, '123');
+			else assert.equal(result.stdout, '');
+		});
+	}
+});
+
+
+test('notebook stdin payloads require --yes instead of reusing confirmation text', async () => {
+	const client = makeSessionClient();
+	await withMockFetch(async () => {
+		assert.fail('stdin confirmation must not send a write');
+	}, async () => {
+		for (const args of [
+			['create'],
+			['replace', '123'],
+			['append', '123'],
+			['create', '--file', '-'],
+			['replace', '123', '--file', '-'],
+			['append', '123', '--file-json', '-'],
+			['remove', '123', '--file-json', '-'],
+			['update', '123', '--file', '-'],
+			['widgets', 'update', '123', 'widget_1', '--file', '-'],
+		]) {
+			const result = await client.run_cli(['notebooks', ...args], 'yes\n# Body', undefined);
+			assert.notEqual(result.exit_code, 0, JSON.stringify(args));
+			assert.match(result.stderr, /requires --yes/);
+			assert.doesNotMatch(result.stderr, /Type 'yes' to confirm/);
+			assert.equal(result.stdout, '');
+		}
+	});
+});

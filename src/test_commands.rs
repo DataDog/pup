@@ -115,56 +115,104 @@ fn test_traces_get_pruning_flags_require_pruned() {
 }
 
 // -------------------------------------------------------------------------
-// Notebook discovery
+// Notebook commands
 // -------------------------------------------------------------------------
 
 #[test]
-fn test_notebooks_search_parses_without_query() {
+fn test_notebooks_search_accepts_discovery_options_and_list_is_an_alias() {
     use clap::Parser;
 
-    let cli =
-        crate::Cli::try_parse_from(["pup", "notebooks", "search", "--filter", "tags:production"])
-            .expect("notebooks search should not require --query");
+    for command in ["search", "list"] {
+        let cli = crate::Cli::try_parse_from([
+            "pup",
+            "notebooks",
+            command,
+            "--query",
+            "deployment rollback",
+            "--filter",
+            "tags:production",
+            "--sort",
+            "-modified_at",
+            "--limit",
+            "50",
+        ])
+        .unwrap();
+        let crate::Commands::Notebooks { action } = cli.command else {
+            panic!("expected notebooks command");
+        };
+        assert!(matches!(action, crate::NotebookActions::Search(_)));
+    }
 
-    let crate::Commands::Notebooks { action } = cli.command else {
-        panic!("expected Commands::Notebooks");
-    };
-    let crate::NotebookActions::Search { query, options } = action else {
-        panic!("expected NotebookActions::Search");
-    };
-    assert_eq!(query, None);
-    assert_eq!(options.filters, ["tags:production"]);
-    assert_eq!(options.limit, 20);
+    let root = crate::Cli::command();
+    let notebooks = root.find_subcommand("notebooks").unwrap();
+    let command_names = notebooks
+        .get_subcommands()
+        .map(|command| command.get_name())
+        .collect::<Vec<_>>();
+    assert!(command_names.contains(&"search"));
+    assert!(!command_names.contains(&"list"));
+    assert!(notebooks
+        .find_subcommand("search")
+        .unwrap()
+        .get_visible_aliases()
+        .any(|alias| alias == "list"));
 }
 
 #[test]
-fn test_notebooks_list_is_a_hidden_search_alias() {
+fn test_notebooks_annotations_alias_parses() {
     use clap::Parser;
 
-    let cli = crate::Cli::try_parse_from(["pup", "notebooks", "list"])
-        .expect("notebooks list should remain a compatibility alias");
+    assert!(crate::Cli::try_parse_from([
+        "pup",
+        "notebooks",
+        "annotations",
+        "list",
+        "--page-id",
+        "notebook:123",
+        "--start",
+        "0",
+        "--end",
+        "3600",
+    ])
+    .is_ok());
+}
 
-    let crate::Commands::Notebooks { action } = cli.command else {
-        panic!("expected Commands::Notebooks");
-    };
-    let crate::NotebookActions::Search { query, options } = action else {
-        panic!("expected the list alias to resolve to NotebookActions::Search");
-    };
-    assert_eq!(query, None);
-    assert!(options.filters.is_empty());
-    assert_eq!(options.sort, "name");
-    assert_eq!(options.limit, 20);
+#[test]
+fn test_notebooks_document_cutover_commands() {
+    use clap::Parser;
 
-    let help = crate::Cli::command()
-        .find_subcommand("notebooks")
-        .expect("notebooks command should exist")
-        .clone()
-        .render_long_help()
-        .to_string();
-    assert!(
-        !help.contains("list"),
-        "hidden alias leaked into help: {help}"
-    );
+    for args in [
+        vec!["pup", "notebooks", "append", "123", "--", "# More"],
+        vec![
+            "pup",
+            "notebooks",
+            "replace",
+            "123",
+            "--file",
+            "notebook.md",
+        ],
+        vec!["pup", "notebooks", "update", "123", "--title", "Resolved"],
+    ] {
+        assert!(crate::Cli::try_parse_from(args.clone()).is_ok(), "{args:?}");
+    }
+    for args in [
+        vec!["pup", "notebooks", "edit", "123", "--replace", "teh", "the"],
+        vec![
+            "pup",
+            "notebooks",
+            "append",
+            "123",
+            "# Inline",
+            "--file",
+            "more.md",
+        ],
+        vec!["pup", "notebooks", "update", "123", "# Content"],
+    ] {
+        assert!(
+            crate::Cli::try_parse_from(args.clone()).is_err(),
+            "{args:?}"
+        );
+    }
 }
 
 // -------------------------------------------------------------------------
@@ -175,6 +223,7 @@ fn test_notebooks_list_is_a_hidden_search_alias() {
 fn test_is_write_command_name_writes() {
     assert!(crate::is_write_command_name("delete"));
     assert!(crate::is_write_command_name("create"));
+    assert!(crate::is_write_command_name("clone"));
     assert!(crate::is_write_command_name("update"));
     assert!(crate::is_write_command_name("cancel"));
     assert!(crate::is_write_command_name("trigger"));
@@ -218,6 +267,7 @@ fn test_is_write_command_name_reads() {
     assert!(!crate::is_write_command_name("aggregate"));
     assert!(!crate::is_write_command_name("status"));
     assert!(!crate::is_write_command_name("dispatch"));
+    assert!(!crate::is_write_command_name("check"));
 }
 
 #[test]

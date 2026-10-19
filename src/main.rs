@@ -63,6 +63,7 @@ pub(crate) mod test_utils {
 }
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use commands::notebooks::NotebookActions;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::IsTerminal;
 
@@ -73,7 +74,7 @@ pub(crate) struct Cli {
     /// `pup integrations ... list` defaults to table on a terminal; redirected output stays json.
     #[arg(short, long, global = true)]
     output: Option<String>,
-    /// Auto-approve destructive operations
+    /// Auto-approve write operations
     #[arg(short = 'y', long = "yes", global = true)]
     yes: bool,
     /// No-op. Agent mode was removed; kept so existing scripts that pass it still parse.
@@ -87,7 +88,7 @@ pub(crate) struct Cli {
     /// auto-approving prompts when an AI agent is detected.
     #[arg(long, global = true, hide = true)]
     no_agent: bool,
-    /// Block all write operations (create, update, delete)
+    /// Block all write operations
     #[arg(long, global = true)]
     read_only: bool,
     /// Named org session (see 'pup auth login --org')
@@ -2379,57 +2380,44 @@ enum Commands {
         #[command(subcommand)]
         action: NetworkActions,
     },
-    /// Manage notebooks
+    /// Work with Datadog notebooks
     ///
-    /// Manage Datadog notebooks for investigation and documentation.
-    ///
-    /// Notebooks combine graphs, logs, and narrative text to document
-    /// investigations, share findings, and create runbooks.
+    /// Read and edit notebooks, sections and widgets.
     ///
     /// CAPABILITIES:
-    ///   • Search notebooks with optional text, structured filters, sorting, and bounded results
-    ///   • Search notebook names and cell contents
-    ///   • Get notebook details
-    ///   • Create new notebooks
-    ///   • Replace notebooks or append cells
-    ///   • Delete notebooks
-    ///   • Upload or download images for embedding in notebook cells
+    ///   • Search, create, read, replace, compare, and delete notebooks
+    ///   • Read and replace notebook and section content as Markdown
+    ///   • Append Markdown and update notebook metadata
+    ///   • Read and change sections and widgets by stable resource ID
+    ///   • Manage annotations attached to notebook pages
+    ///   • Discover dashboard-compatible notebook widget definitions
+    ///   • Upload and download images embedded in notebook content
+    ///
+    /// SAFE EDITING:
+    ///   `update` changes metadata; `replace` replaces notebook or section content.
+    ///   `append` adds content; `remove` clears the body or removes a selected section.
+    ///   Mutations require confirmation unless --yes is set or an agent is detected.
+    ///   --read-only blocks every mutation.
+    ///
+    /// OUTPUT:
+    ///   JSON uses Pup's default envelope; --no-envelope returns the raw body.
+    ///   Use --output markdown for a notebook document.
+    ///   --jq filters the raw JSON:API response before enveloping it.
+    ///   Diffs are plain text: exit 0 when equal, 1 when different, and 2 on error.
+    ///
+    /// MARKDOWN FORMAT:
+    ///   https://docs.datadoghq.com/notebooks/notebooks_flavored_markdown/
     ///
     /// EXAMPLES:
-    ///   # Find all notebooks
     ///   pup notebooks search
-    ///
-    ///   # Find filtered notebooks, newest first
-    ///   pup notebooks search --filter "tags:production deleted:false" --sort=-modified_at
-    ///
-    ///   # Search notebook names and cell contents
-    ///   pup notebooks search --query "deployment rollback" --limit 50
-    ///
-    ///   # Get notebook details
-    ///   pup notebooks get notebook-id
-    ///
-    ///   # Create a notebook from file
-    ///   pup notebooks create --file notebook.json
-    ///
-    ///   # Create from Markdown (name from --name, else the first ATX heading)
-    ///   pup notebooks create --markdown --file notebook.md
-    ///   pup notebooks create --markdown --file notebook.md --name "Incident notes"
-    ///
-    ///   # Update a notebook
-    ///   pup notebooks update 12345 --file updated.json
-    ///
-    ///   # Delete a notebook
-    ///   pup notebooks delete 12345
-    ///
-    ///   # Upload an image and get back a cell content reference
+    ///   pup notebooks search --query "deployment rollback"
+    ///   pup notebooks get 123 --output markdown > notebook.md
+    ///   pup notebooks --yes replace 123 --file notebook.md
+    ///   pup notebooks --yes append 123 --file follow-up.md
     ///   pup notebooks images upload ./screenshot.png
     ///
-    ///   # Download an image referenced by a notebook's image cell
-    ///   pup notebooks images download <uuid-or-content-url> --out ./downloaded.png
-    ///
     /// AUTHENTICATION:
-    ///   Requires OAuth2 (via 'pup auth login') with notebooks_read/notebooks_write
-    ///   scopes, or API key authentication (DD_API_KEY + DD_APP_KEY).
+    ///   Reads require notebooks_read; mutations require notebooks_write.
     #[command(verbatim_doc_comment)]
     Notebooks {
         #[command(subcommand)]
@@ -8064,150 +8052,6 @@ enum UsageActions {
     },
 }
 
-// ---- Notebooks ----
-#[derive(clap::Args)]
-struct NotebookDiscoveryOptions {
-    /// Filter results using FIELD:VALUE. Repeat the flag or separate filters with spaces.
-    ///
-    /// Supported fields: author.handle, author, type, tags,
-    /// metadata.has_computational_cells, modified_from, modified_to, id,
-    /// dataset_id, experience_type, deleted, and show_favorites.
-    #[arg(long = "filter", value_name = "FIELD:VALUE")]
-    filters: Vec<String>,
-    /// Sort field. Prefix with '-' for descending order.
-    ///
-    /// Supported fields: name, created_at, modified_at, deleted_at, and favorited_by.
-    #[arg(long, default_value = "name", value_name = "FIELD")]
-    sort: String,
-    /// Maximum number of results to return (default 20, maximum 1000)
-    #[arg(long, default_value_t = 20, value_name = "COUNT")]
-    limit: usize,
-}
-
-#[derive(Subcommand)]
-enum NotebookActions {
-    /// Search notebooks by optional text and structured filters
-    #[command(alias = "list")]
-    Search {
-        /// Optional text to find in notebook names or cell contents
-        #[arg(long, value_name = "TEXT")]
-        query: Option<String>,
-        #[command(flatten)]
-        options: NotebookDiscoveryOptions,
-    },
-    /// Get notebook details
-    Get {
-        notebook_id: i64,
-        #[arg(
-            long,
-            help = "Print the notebook as Markdown (experimental raw API; rich-text notebooks only)"
-        )]
-        markdown: bool,
-    },
-    /// Create a new notebook
-    Create {
-        #[arg(long, help = "JSON file with notebook data (required)")]
-        file: String,
-        #[arg(
-            long,
-            help = "Treat --file as Markdown instead of JSON (experimental raw API). \
-                    Prints the new notebook id; use 'get --markdown' to read the document back"
-        )]
-        markdown: bool,
-        #[arg(
-            long,
-            requires = "markdown",
-            help = "Notebook name for Markdown create (maps to YAML frontmatter `title`, \
-                    the Markdown projection of data.attributes.name). Defaults to the text \
-                    of the first ATX heading (`#`–`######`, any level; setext headings are \
-                    ignored). If neither --name nor a heading is present, the name is left \
-                    empty to match previous Markdown create behavior"
-        )]
-        name: Option<String>,
-    },
-    /// Update a notebook (full replace)
-    Update {
-        notebook_id: i64,
-        #[arg(long, help = "JSON file with notebook data (required)")]
-        file: String,
-        #[arg(
-            long,
-            help = "Treat --file as Markdown instead of JSON (experimental raw API; \
-                    rich-text notebooks only). REPLACES the whole document, and drops \
-                    anything Markdown cannot represent — use 'edit --markdown' to append"
-        )]
-        markdown: bool,
-    },
-    /// Diff a candidate JSON definition against the live notebook
-    Diff {
-        notebook_id: i64,
-        file: String,
-        #[arg(
-            long,
-            value_delimiter = ',',
-            help = "Restrict the diff to these field paths (dot-notation, comma-separated or repeated)"
-        )]
-        only: Vec<String>,
-        #[arg(
-            long,
-            value_delimiter = ',',
-            help = "Exclude these field paths from the diff (dot-notation, comma-separated or repeated)"
-        )]
-        ignore: Vec<String>,
-    },
-    /// Append cells to an existing notebook (reads current notebook first, then appends)
-    Edit {
-        notebook_id: i64,
-        #[arg(
-            long,
-            help = "JSON file containing an array of cell objects to append (required)"
-        )]
-        file: String,
-        #[arg(
-            long,
-            help = "Treat --file as Markdown and APPEND it server-side (experimental raw API; \
-                    rich-text notebooks only). Existing content is preserved — use \
-                    'update --markdown' to replace the document"
-        )]
-        markdown: bool,
-    },
-    /// Delete a notebook
-    Delete { notebook_id: i64 },
-    /// Manage annotations on notebook pages
-    Annotations {
-        #[command(subcommand)]
-        action: AnnotationsActions,
-    },
-    /// Upload images for embedding in notebook cells
-    Images {
-        #[command(subcommand)]
-        action: NotebookImagesActions,
-    },
-}
-
-/// Images embedded in notebook cells (e.g. markdown cell content referencing
-/// the returned content_url). Backed by an internal, undocumented API, not
-/// the public Datadog API — see commands::notebook_images for details.
-#[derive(Subcommand)]
-enum NotebookImagesActions {
-    /// Upload a local image file and get back a notebook cell image reference
-    Upload {
-        /// Path to the local image file to upload
-        file: String,
-        /// Image format: png, jpeg, jpg, or gif (inferred from the file extension if omitted)
-        #[arg(long)]
-        format: Option<String>,
-    },
-    /// Download a previously-uploaded image to a local file
-    Download {
-        /// Image UUID, content_url path, or full URL (e.g. from a notebook's image cell)
-        image_ref: String,
-        /// Local path to write the downloaded image to
-        #[arg(long)]
-        out: String,
-    },
-}
-
 // ---- RUM ----
 #[derive(Subcommand)]
 enum RumActions {
@@ -13215,8 +13059,8 @@ enum AliasActions {
 }
 
 // ---- Annotations ----
-#[derive(Subcommand)]
-enum AnnotationsActions {
+#[derive(Subcommand, Debug)]
+pub(crate) enum AnnotationsActions {
     /// List annotations for a page within a time window
     List {
         #[arg(long, help = "Page ID (dashboard or notebook page)")]
@@ -13256,10 +13100,11 @@ enum AnnotationsActions {
     },
 }
 
-/// Shared dispatch for annotation subcommands. Annotations attach to a page
-/// (`dashboard:<id>` or `notebook:<id>`), so the same actions are exposed under
-/// both `pup dashboards annotations` and `pup notebooks annotations`.
-async fn run_annotations(cfg: &config::Config, action: AnnotationsActions) -> anyhow::Result<()> {
+/// Shared dispatch for annotations attached to dashboard or notebook pages.
+pub(crate) async fn run_annotations(
+    cfg: &config::Config,
+    action: AnnotationsActions,
+) -> anyhow::Result<()> {
     match action {
         AnnotationsActions::List {
             page_id,
@@ -15766,6 +15611,117 @@ mod test_agent_schema {
     }
 
     #[test]
+    fn notebook_group_schemas_match_shorthand_and_subcommand_parsing() {
+        for group in ["sections", "widgets"] {
+            let schema = filtered(&["notebooks", group]).unwrap();
+            let entry = &schema["commands"][0];
+            let id = &entry["args"][0];
+            assert_eq!(id["required"], false);
+            assert_eq!(id["required_without_subcommand"], true);
+            assert_eq!(id["conflicts_with_subcommands"], true);
+            let list = entry["subcommands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|command| command["name"] == "list")
+                .unwrap();
+            assert_eq!(list["args"][0]["required"], true);
+            assert!(list["args"][0].get("required_without_subcommand").is_none());
+            assert!(list["args"][0].get("conflicts_with_subcommands").is_none());
+            assert!(Cli::try_parse_from(["pup", "notebooks", group, "123"]).is_ok());
+            assert!(Cli::try_parse_from(["pup", "notebooks", group, "list", "123"]).is_ok());
+            assert!(Cli::try_parse_from(["pup", "notebooks", group]).is_err());
+            assert!(
+                Cli::try_parse_from(["pup", "notebooks", group, "123", "list", "456"]).is_err()
+            );
+        }
+        assert!(Cli::try_parse_from(["pup", "notebooks", "widgets", "types"]).is_ok());
+    }
+
+    #[test]
+    fn notebook_schema_publishes_semantic_resources_and_scoped_writes() {
+        for (path, read_only, root) in [
+            (vec!["notebooks", "get"], true, ".data"),
+            (vec!["notebooks", "search"], true, ".data[]"),
+            (vec!["notebooks", "update"], false, ".data"),
+            (vec!["notebooks", "replace"], false, ".data"),
+            (vec!["notebooks", "append"], false, ".data"),
+            (vec!["notebooks", "remove"], false, ".data"),
+            (vec!["notebooks", "widgets", "update"], false, ".data"),
+        ] {
+            let schema = filtered(&path).unwrap();
+            let command = &schema["commands"][0];
+            assert_eq!(command["read_only"], read_only);
+            assert_eq!(command["returns"]["documented"], true);
+            assert_eq!(command["returns"]["jq_root"], root);
+        }
+    }
+
+    #[test]
+    fn notebook_markdown_arguments_advertise_the_required_separator() {
+        for action in ["create", "replace", "append", "diff"] {
+            let schema = filtered(&["notebooks", action]).unwrap();
+            let command = &schema["commands"][0];
+            let surface = project_command_surface(command);
+            for entry in [command, &surface] {
+                for argument in entry["args"].as_array().unwrap() {
+                    if argument["name"] == "markdown" {
+                        assert_eq!(argument["requires_double_dash"], true);
+                    } else {
+                        assert!(argument.get("requires_double_dash").is_none());
+                    }
+                }
+            }
+            let help = Cli::try_parse_from(["pup", "notebooks", action, "--help"])
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(help.contains("[-- <MARKDOWN>]"), "{help}");
+        }
+    }
+
+    #[test]
+    fn notebook_markdown_compatibility_flag_is_accepted_but_not_advertised() {
+        for action in ["create", "get", "replace", "append"] {
+            let help = Cli::try_parse_from(["pup", "notebooks", action, "--help"])
+                .err()
+                .expect("help should exit before parsing arguments");
+            assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+            assert!(!help.to_string().contains("--markdown"));
+            assert!(help.to_string().contains("--output"));
+
+            let mut args = vec!["pup", "notebooks", action];
+            if action != "create" {
+                args.push("123");
+            }
+            args.push("--markdown");
+            assert!(
+                Cli::try_parse_from(args).is_ok(),
+                "legacy flag rejected for {action}"
+            );
+
+            for compact in [false, true] {
+                let path = vec!["notebooks".to_string(), action.to_string()];
+                let schema =
+                    build_filtered_agent_schema(&Cli::command(), &path, None, compact).unwrap();
+                assert!(
+                    !schema.to_string().contains("--markdown"),
+                    "legacy flag advertised for {action}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn notebook_schema_reports_full_documents_and_defers_guarded_edits() {
+        let schema = filtered(&["notebooks", "replace"]).unwrap();
+        let data = &schema["commands"][0]["returns"]["data"];
+        assert_eq!(data["type"], "object");
+        assert!(data.get("anyOf").is_none());
+        assert!(filtered(&["notebooks", "edit"]).is_err());
+    }
+
+    #[test]
     fn filtered_schema_write_command_is_not_read_only() {
         let schema = filtered(&["monitors", "delete"]).unwrap();
         assert_eq!(schema["commands"][0]["read_only"], false);
@@ -15776,6 +15732,12 @@ mod test_agent_schema {
     fn filtered_schema_resolves_aliases_to_canonical_path() {
         let schema = filtered(&["audit", "search"]).unwrap();
         assert_eq!(schema["command"], "audit-logs search");
+
+        let search = filtered(&["notebooks", "search"]).unwrap();
+        let list = filtered(&["notebooks", "list"]).unwrap();
+        assert_eq!(list, search);
+        assert_eq!(list["command"], "notebooks search");
+        assert_eq!(list["commands"][0]["returns"]["documented"], true);
     }
 
     #[test]
@@ -16108,6 +16070,42 @@ mod reset_sigpipe_tests {
     }
 }
 
+#[derive(Debug)]
+struct NotebookDiffFailed;
+
+impl std::fmt::Display for NotebookDiffFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("notebook diff failed")
+    }
+}
+
+impl std::error::Error for NotebookDiffFailed {}
+
+#[cfg(feature = "browser")]
+#[derive(Debug)]
+struct NotebookDifferences;
+
+#[cfg(feature = "browser")]
+impl std::fmt::Display for NotebookDifferences {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("notebook content differs")
+    }
+}
+
+#[cfg(feature = "browser")]
+impl std::error::Error for NotebookDifferences {}
+
+#[cfg(not(feature = "browser"))]
+fn exit_with_error(err: anyhow::Error) -> ! {
+    let (msg, code) = rate_limit::cli_error(&err);
+    eprintln!("Error: {msg}");
+    std::process::exit(if err.is::<NotebookDiffFailed>() {
+        2
+    } else {
+        code
+    });
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::main]
 async fn main() {
@@ -16115,9 +16113,7 @@ async fn main() {
     version_check::check().await;
     reset_sigpipe();
     if let Err(err) = main_inner().await {
-        let (msg, code) = rate_limit::cli_error(&err);
-        eprintln!("Error: {msg}");
-        std::process::exit(code);
+        exit_with_error(err);
     }
 }
 
@@ -16125,9 +16121,7 @@ async fn main() {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     if let Err(err) = main_inner().await {
-        let (msg, code) = rate_limit::cli_error(&err);
-        eprintln!("Error: {msg}");
-        std::process::exit(code);
+        exit_with_error(err);
     }
 }
 
@@ -16192,7 +16186,9 @@ pub(crate) fn get_full_subcommand_path(matches: &clap::ArgMatches) -> Option<Str
 /// testable independently of the generator's (empty, until first generation)
 /// `WRITE_COMMANDS` list.
 fn classify_write(full_path: &str, leaf: &str, write_commands: &[&str]) -> bool {
-    write_commands.contains(&full_path) || is_write_command_name(leaf)
+    write_commands.contains(&full_path)
+        || is_write_command_name(leaf)
+        || matches!(full_path, "notebooks replace" | "notebooks append")
 }
 
 /// Returns true if a command is a write, consulting the spec-derived fact in
@@ -16669,21 +16665,6 @@ mod resolve_callback_port_tests {
     }
 }
 
-/// `--markdown` prints raw Markdown, so a jq filter has nothing to run against.
-///
-/// Keyed on the flag rather than `cfg.jq`, which is also populated from
-/// `PUP_FILTER` for extension subprocesses — those would otherwise be unable to
-/// use `--markdown` at all, and would be told to remove a flag they never passed.
-/// `--output` gets no equivalent check because `Config` does not record whether
-/// it was passed, so an explicit `--output json` is indistinguishable from the
-/// default.
-fn reject_jq_with_markdown(jq_flag_passed: bool, markdown: bool) -> anyhow::Result<()> {
-    if markdown && jq_flag_passed {
-        anyhow::bail!("--jq cannot be combined with --markdown (the response is not JSON)");
-    }
-    Ok(())
-}
-
 /// Commands that render as a table when the user has expressed no preference.
 /// Every listing under `pup integrations` is a human-facing inventory, so the
 /// table view is the useful default there; JSON stays one `-o json` away.
@@ -16715,30 +16696,22 @@ fn resolve_output_format(
     Ok(format)
 }
 
+fn supports_markdown_output(command_path: &str) -> bool {
+    matches!(
+        command_path,
+        "notebooks create"
+            | "notebooks get"
+            | "notebooks replace"
+            | "notebooks remove"
+            | "notebooks append"
+    )
+}
+
 #[cfg(test)]
 mod resolve_output_format_tests {
-    use super::reject_jq_with_markdown;
-    use super::resolve_output_format;
-    use super::{Cli, Commands};
+    use super::{resolve_output_format, supports_markdown_output, Cli, Commands};
     use crate::config::OutputFormat;
     use clap::Parser;
-
-    #[test]
-    fn jq_flag_with_markdown_is_rejected() {
-        assert!(reject_jq_with_markdown(true, true).is_err());
-    }
-
-    #[test]
-    fn jq_flag_without_markdown_is_allowed() {
-        assert!(reject_jq_with_markdown(true, false).is_ok());
-    }
-
-    #[test]
-    fn markdown_without_jq_flag_is_allowed() {
-        // An inherited PUP_FILTER sets cfg.jq but not the flag, so --markdown
-        // must still work for extension subprocesses.
-        assert!(reject_jq_with_markdown(false, true).is_ok());
-    }
 
     #[test]
     fn explicit_flag_overrides_resolved() {
@@ -16854,6 +16827,16 @@ mod resolve_output_format_tests {
         assert_eq!(row_at.as_deref(), Some("/data"));
         assert_eq!(columns, ["id", "name", "status"]);
     }
+
+    #[test]
+    fn markdown_output_is_limited_to_notebook_document_commands() {
+        for action in ["create", "get", "replace", "remove", "append"] {
+            assert!(supports_markdown_output(&format!("notebooks {action}")));
+        }
+        assert!(!supports_markdown_output("notebooks update"));
+        assert!(!supports_markdown_output("monitors create"));
+        assert!(!supports_markdown_output("notebooks annotations create"));
+    }
 }
 
 #[cfg(not(feature = "browser"))]
@@ -16966,10 +16949,15 @@ pub(crate) async fn run_browser_cli(raw_args: Vec<String>, base_cfg: config::Con
     };
     match dispatch_parsed(cmd, matches, cli, Some(base_cfg)).await {
         Ok(()) => 0,
+        Err(err) if err.is::<NotebookDifferences>() => 1,
         Err(err) => {
             let (msg, code) = rate_limit::cli_error(&err);
             eprintln!("Error: {msg}");
-            code
+            if err.is::<NotebookDiffFailed>() {
+                2
+            } else {
+                code
+            }
         }
     }
 }
@@ -16989,6 +16977,7 @@ fn is_local_discovery(command: &Commands) -> bool {
         Commands::Skills {
             action: SkillsActions::List { .. },
         } => true,
+        Commands::Notebooks { action } => action.is_local_discovery(),
         _ => false,
     }
 }
@@ -16997,6 +16986,29 @@ async fn dispatch_parsed(
     cmd: clap::Command,
     matches: clap::ArgMatches,
     cli: Cli,
+    provided_cfg: Option<config::Config>,
+) -> anyhow::Result<()> {
+    let notebook_diff = matches!(
+        &cli.command,
+        Commands::Notebooks {
+            action: commands::notebooks::NotebookActions::Diff(_)
+        }
+    );
+    execute_cli(cli, cmd, matches, provided_cfg)
+        .await
+        .map_err(|error| {
+            if notebook_diff {
+                error.context(NotebookDiffFailed)
+            } else {
+                error
+            }
+        })
+}
+
+async fn execute_cli(
+    cli: Cli,
+    cmd: clap::Command,
+    matches: clap::ArgMatches,
     provided_cfg: Option<config::Config>,
 ) -> anyhow::Result<()> {
     output::set_raw_output(output::raw_output_requested(
@@ -17068,7 +17080,11 @@ async fn dispatch_parsed(
     // Apply flag overrides. `--output` is only applied when explicitly set so the
     // format resolved from DD_OUTPUT / PUP_OUTPUT in `from_env` survives when no
     // flag is passed (extensions rely on inheriting the parent's format).
-    cfg.output_format = resolve_output_format(cli.output.as_deref(), cfg.output_format, false)?;
+    cfg.output_format = resolve_output_format(
+        cli.output.as_deref(),
+        cfg.output_format,
+        get_full_subcommand_path(&matches).is_some_and(|path| supports_markdown_output(&path)),
+    )?;
     if cli.yes || useragent::agent_auto_approves(cli.no_agent) {
         cfg.auto_approve = true;
     }
@@ -17091,10 +17107,8 @@ async fn dispatch_parsed(
         cfg.read_only = true;
     }
     crate::rate_limit::set_verbose(cli.verbose);
-    // Captured before the merge: `cfg.jq` also carries an inherited `PUP_FILTER`,
-    // which must not be mistaken for an explicit `--jq`.
     let jq_flag_passed = cli.jq.is_some();
-    if cli.jq.is_some() {
+    if jq_flag_passed {
         cfg.jq = cli.jq;
     }
     if cfg.read_only && !is_read_only_exempt(&matches) {
@@ -19380,69 +19394,16 @@ async fn dispatch_parsed(
         }
         // --- Notebooks ---
         Commands::Notebooks { action } => {
-            cfg.validate_auth()?;
-            match action {
-                NotebookActions::Annotations { action } => run_annotations(&cfg, action).await?,
-                NotebookActions::Search { query, options } => {
-                    commands::notebooks::search(
-                        &cfg,
-                        query.as_deref(),
-                        &options.filters,
-                        &options.sort,
-                        options.limit,
-                    )
-                    .await?;
-                }
-                NotebookActions::Get {
-                    notebook_id,
-                    markdown,
-                } => {
-                    reject_jq_with_markdown(jq_flag_passed, markdown)?;
-                    commands::notebooks::get(&cfg, notebook_id, markdown).await?;
-                }
-                NotebookActions::Create {
-                    file,
-                    markdown,
-                    name,
-                } => {
-                    reject_jq_with_markdown(jq_flag_passed, markdown)?;
-                    commands::notebooks::create(&cfg, &file, markdown, name.as_deref()).await?;
-                }
-                NotebookActions::Update {
-                    notebook_id,
-                    file,
-                    markdown,
-                } => {
-                    reject_jq_with_markdown(jq_flag_passed, markdown)?;
-                    commands::notebooks::update(&cfg, notebook_id, &file, markdown).await?;
-                }
-                NotebookActions::Diff {
-                    notebook_id,
-                    file,
-                    only,
-                    ignore,
-                } => {
-                    commands::notebooks::diff(&cfg, notebook_id, &file, &only, &ignore).await?;
-                }
-                NotebookActions::Edit {
-                    notebook_id,
-                    file,
-                    markdown,
-                } => {
-                    reject_jq_with_markdown(jq_flag_passed, markdown)?;
-                    commands::notebooks::edit(&cfg, notebook_id, &file, markdown).await?;
-                }
-                NotebookActions::Delete { notebook_id } => {
-                    commands::notebooks::delete(&cfg, notebook_id).await?;
-                }
-                NotebookActions::Images { action } => match action {
-                    NotebookImagesActions::Upload { file, format } => {
-                        commands::notebook_images::upload(&cfg, &file, format.as_deref()).await?;
-                    }
-                    NotebookImagesActions::Download { image_ref, out } => {
-                        commands::notebook_images::download(&cfg, &image_ref, &out).await?;
-                    }
-                },
+            if !local_discovery {
+                cfg.validate_auth()?;
+            }
+            if commands::notebooks::run(&cfg, action, jq_flag_passed).await?
+                == commands::notebooks::Outcome::Differences
+            {
+                #[cfg(feature = "browser")]
+                return Err(anyhow::anyhow!(NotebookDifferences));
+                #[cfg(not(feature = "browser"))]
+                std::process::exit(1);
             }
         }
         // --- RUM ---

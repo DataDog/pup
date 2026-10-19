@@ -78,6 +78,29 @@ pub fn returns_for(full_path: &str) -> serde_json::Value {
         "metrics query" | "metrics search" => metrics_query_returns(),
         "security findings schema" => findings_schema_returns(),
         "setup" => setup_returns(),
+        "notebooks diff" => serde_json::json!({
+            "documented": true,
+            "data": {"description": "Unified diff on stdout, with no structured envelope."},
+            "notes": [
+                "Exit codes: 0 when equal, 1 when different, 2 on error. Check for exit code 1 explicitly before replacing content.",
+                "Rejects an explicit --jq; ignores inherited PUP_FILTER."
+            ]
+        }),
+        "notebooks delete" => serde_json::json!({
+            "documented": true,
+            "data": {"type": "null"},
+            "jq_root": ".",
+            "notes": ["Successful deletion returns data: null in Pup's envelope; --no-envelope prints null."]
+        }),
+        "notebooks search" | "notebooks sections list" | "notebooks widgets list" => {
+            notebook_returns(true, false)
+        }
+        "notebooks create" | "notebooks get" | "notebooks append" => notebook_returns(false, true),
+        "notebooks replace" | "notebooks remove" => notebook_returns(false, true),
+        "notebooks update"
+        | "notebooks sections get"
+        | "notebooks widgets get"
+        | "notebooks widgets update" => notebook_returns(false, false),
         _ => generic_returns(),
     }
 }
@@ -90,6 +113,29 @@ fn setup_returns() -> serde_json::Value {
             "Headless runs (an AI agent is detected, or there is no terminal) print AI_SETUP_PROGRESS lines and end with one AI_SETUP_RESULT line: `status=success product=<product> code=0 url=<next step>` or `status=error product=<product> code=<n> reason=\"<message>\"`.",
             "The exit code is AI Setup's: 0 on success, non-zero on failure.",
             "Needs Node.js 22+ and npx; without them pup prints how to install them and exits 1."
+        ]
+    })
+}
+
+fn notebook_returns(collection: bool, document: bool) -> serde_json::Value {
+    let resource = serde_json::json!({
+        "type": "object",
+        "required": ["id", "type", "attributes"],
+        "properties": {
+            "id": {"type": "string"},
+            "type": {"type": "string"},
+            "attributes": {"type": "object", "description": "Semantic notebook, section or widget attributes. Notebook documents carry markdown; widget definitions include definition.title."}
+        }
+    });
+    serde_json::json!({
+        "documented": true,
+        "data": if collection { serde_json::json!({"type": "array", "items": resource}) } else if document { resource } else { serde_json::json!({"anyOf": [resource, {"type": "null"}]}) },
+        "jq_root": if collection { ".data[]" } else { ".data" },
+        "notes": [
+            if document { "JSON is the default. --output markdown prints a Markdown document directly and rejects --jq." }
+            else { "JSON:API resources use Pup's default envelope; --no-envelope prints the raw response. A mutation with an empty response returns data: null." },
+            "document_revision is optional advisory UUID context. Writes apply to HEAD; revisions are not compare-and-swap protection.",
+            "meta.warnings contains structured invalid_widget diagnostics; metadata.warnings retains repair guidance even when --jq selects other fields. Repair the returned widget ID in place."
         ]
     })
 }

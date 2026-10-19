@@ -39,6 +39,13 @@ pub(crate) enum NotebookActions {
                           pup notebooks create [OPTIONS] --file-json <PATH>"
     )]
     Create(DocumentCreateArgs),
+    /// Create an independent copy of a notebook
+    ///
+    /// Copies content and writable metadata, but not access restrictions.
+    /// The clone uses default access permissions and receives its own id,
+    /// author, modified_at, and document_revision. Writes the cloned notebook.
+    #[command(verbatim_doc_comment)]
+    Clone(CloneArgs),
     /// Get a notebook or section
     ///
     /// Returns the JSON:API resource in Pup's default envelope. Use --output markdown
@@ -177,6 +184,19 @@ pub(crate) struct NotebookArg {
     /// Notebook ID
     #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
     notebook_id: String,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct CloneArgs {
+    /// Reject invalid widget definitions introduced by this write
+    #[arg(long)]
+    strict: bool,
+    /// Notebook ID
+    #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    notebook_id: String,
+    /// Print the notebook as Markdown
+    #[arg(long = "markdown", hide = true)]
+    markdown_output: bool,
 }
 
 #[derive(Args, Debug)]
@@ -471,6 +491,7 @@ pub(crate) async fn run(
 ) -> Result<Outcome> {
     let markdown = match &command {
         NotebookActions::Create(args) => args.markdown_output,
+        NotebookActions::Clone(args) => args.markdown_output,
         NotebookActions::Get(args) => args.markdown_output,
         NotebookActions::Replace(args) => args.markdown_output,
         NotebookActions::Append(args) => args.markdown_output,
@@ -478,6 +499,7 @@ pub(crate) async fn run(
     };
     let strict = match &command {
         NotebookActions::Create(args) => args.strict,
+        NotebookActions::Clone(args) => args.strict,
         NotebookActions::Replace(args) => args.strict,
         NotebookActions::Append(args) => args.strict,
         NotebookActions::Remove(args) => args.strict,
@@ -496,6 +518,7 @@ pub(crate) async fn run(
     match command {
         NotebookActions::Search(args) => app.discover(args).await,
         NotebookActions::Create(args) => app.create(args).await,
+        NotebookActions::Clone(args) => app.clone_notebook(args).await,
         NotebookActions::Get(args) => app.get(args).await,
         NotebookActions::Update(args) => app.update_metadata(args).await,
         NotebookActions::Replace(args) => app.replace(args).await,
@@ -750,6 +773,48 @@ impl App<'_> {
                  `pup notebooks delete {notebook_id}`. Cleanup error: {rollback_error:#}"
             )),
         }
+    }
+
+    async fn clone_notebook(&self, args: CloneArgs) -> Result<Outcome> {
+        self.ensure_document_output()?;
+        if !util_ext::confirm_mutation(
+            self.cfg,
+            &format!("Clone notebook {}", args.notebook_id),
+            false,
+        )? {
+            return Ok(Outcome::Success);
+        }
+        // Keep the explicit title: an untitled notebook's blank H1 is not a
+        // supplied title on create. JSON also avoids parsing the title locally.
+        let source = self
+            .jsonapi_request(
+                "GET",
+                &notebook_path(&args.notebook_id),
+                None,
+                None,
+                "notebooks",
+            )
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the server returned an empty notebook response"))?;
+        let mut document = normalize_notebook_json(source)?;
+        let attributes = document["data"]["attributes"]
+            .as_object_mut()
+            .expect("normalized notebook attributes are an object");
+        for field in ["title", "markdown"] {
+            if attributes.get(field).and_then(Value::as_str).is_none() {
+                bail!("source notebook response requires string data.attributes.{field}");
+            }
+        }
+        attributes.remove("document_revision");
+        self.write_document_response(
+            "POST",
+            NOTEBOOKS_BASE,
+            Some(DocumentInput::Json(document).into_body(None)?),
+            Some(JSONAPI_MEDIA_TYPE),
+            "notebooks",
+        )
+        .await?;
+        Ok(Outcome::Success)
     }
 
     async fn get(&self, args: GetArgs) -> Result<Outcome> {
@@ -2215,6 +2280,7 @@ mod tests {
             vec!["pup", "notebooks", "create", "--title", "Demo"],
             vec!["pup", "notebooks", "create", "--private", "--", "# Secret"],
             vec!["pup", "notebooks", "create", "--file-json", "notebook.json"],
+            vec!["pup", "notebooks", "clone", "123"],
             vec!["pup", "notebooks", "get", "123", "--section", "sec_abc"],
             vec!["pup", "notebooks", "update", "123", "--title", "Renamed"],
             vec!["pup", "notebooks", "append", "123", "--", "# More"],

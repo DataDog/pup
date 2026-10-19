@@ -815,6 +815,7 @@ fn mutations_fail_closed_in_read_only_mode() {
     for args in [
         vec!["create", "--title", "Blocked"],
         vec!["create", "--private", "--title", "Blocked"],
+        vec!["clone", "123"],
         vec!["replace", "123", "--", "# Blocked"],
         vec!["update", "123", "--title", "Blocked"],
         vec!["append", "123", "--", "# Blocked"],
@@ -1453,10 +1454,11 @@ fn inline_markdown_is_submitted_with_an_explicit_separator() {
 }
 
 #[test]
-fn empty_source_responses_fail_reads_and_diff() {
+fn empty_source_responses_fail_reads_clone_and_diff_without_creating_a_notebook() {
     for (status, body) in [(200, ""), (200, " \t\r\n"), (204, "")] {
         for args in [
             vec!["get", "123", "--output", "markdown"],
+            vec!["clone", "123"],
             vec!["diff", "123", "--", ""],
             vec!["diff", "123", "--exact", "--", ""],
             vec!["diff", "123", "--section", "section_1", "--", ""],
@@ -1473,6 +1475,7 @@ fn empty_source_responses_fail_reads_and_diff() {
                 .with_header("content-type", "text/markdown")
                 .with_body(body)
                 .create();
+            let create = server.mock("POST", "/api/v2/notebooks").expect(0).create();
             let mut command = pup_command(&server);
             command.arg("notebooks").args(args);
             let output = command.output().unwrap();
@@ -1480,6 +1483,7 @@ fn empty_source_responses_fail_reads_and_diff() {
             assert!(output.stdout.is_empty());
             assert!(String::from_utf8_lossy(&output.stderr).contains("empty notebook response"));
             get.assert();
+            create.assert();
         }
     }
 }
@@ -1505,6 +1509,131 @@ fn diff_ignores_read_only_frontmatter_with_an_empty_body() {
         assert!(output.stdout.is_empty());
     }
     get.assert();
+}
+
+#[test]
+fn a_notebook_with_only_a_title_h1_can_be_cloned_and_compared() {
+    let mut server = mockito::Server::new();
+    let get = server
+        .mock("GET", "/api/v2/notebooks/123")
+        .match_header("accept", "text/markdown")
+        .with_header("content-type", "text/markdown")
+        .with_body("---\nid: '123'\n---\n# Notes\n")
+        .create();
+    let get_json = server
+        .mock("GET", "/api/v2/notebooks/123")
+        .match_header("accept", "application/vnd.api+json")
+        .with_header("content-type", "application/vnd.api+json")
+        .with_body(json!({"data":{"type":"notebooks","id":"123","attributes":{"title":"Notes","markdown":"# Notes\n"}}}).to_string())
+        .create();
+    let create = server
+        .mock("POST", "/api/v2/notebooks")
+        .match_header("content-type", "application/vnd.api+json")
+        .match_body(Matcher::Json(json!({"data":{"type":"notebooks","attributes":{"title":"Notes","markdown":"# Notes\n"}}})))
+        .with_header("content-type", "application/vnd.api+json")
+        .with_body(r#"{"data":{"type":"notebooks","id":"456"}}"#)
+        .create();
+    let mut clone = pup_command(&server);
+    clone.args(["notebooks", "clone", "123"]);
+    let output = clone.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut diff = pup_command(&server);
+    diff.args(["notebooks", "diff", "123", "--", "# Notes\n"]);
+    let output = diff.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+    get.assert();
+    get_json.assert();
+    create.assert();
+}
+
+#[test]
+fn clone_preserves_an_empty_title_body_and_writable_metadata() {
+    let mut server = mockito::Server::new();
+    let attributes = json!({
+        "title":"", "markdown":"# \n\n# Body heading\n\nKeep this.",
+        "tags":["team:notes"], "time":{"live_span":"4h"}, "notebook_type":null,
+        "is_template":false, "template_variables":[], "dropdown_templates":[],
+    });
+    let mut source = json!({"data":{"type":"notebooks","id":"123","attributes":attributes,
+        "relationships":{"author":{"data":{"type":"users","id":"user-1"}}}},
+        "meta":{"warnings":[]},"links":{"self":"/api/v2/notebooks/123"}});
+    for (field, value) in [
+        ("created_by", json!({"name":"Ada"})),
+        ("created_at", json!("2026-11-05T00:00:00Z")),
+        ("modified_at", json!("2026-11-05T01:00:00Z")),
+        (
+            "document_revision",
+            json!("123e4567-e89b-12d3-a456-426614174456"),
+        ),
+    ] {
+        source["data"]["attributes"][field] = value;
+    }
+    let get = server
+        .mock("GET", "/api/v2/notebooks/123")
+        .match_header("accept", "application/vnd.api+json")
+        .match_header("prefer", Matcher::Missing)
+        .with_header("content-type", "application/vnd.api+json")
+        .with_body(source.to_string())
+        .expect(1)
+        .create();
+    let create = server
+        .mock("POST", "/api/v2/notebooks")
+        .match_header("content-type", "application/vnd.api+json")
+        .match_header("prefer", "handling=lenient")
+        .match_header("accept", "text/markdown")
+        .match_body(Matcher::Json(
+            json!({"data":{"type":"notebooks","attributes":attributes}}),
+        ))
+        .with_status(201)
+        .with_header("content-type", "text/markdown")
+        .with_body("---\nid: '456'\n---\n# \n\n# Body heading\n\nKeep this.")
+        .expect(1)
+        .create();
+    let output = pup_command(&server)
+        .args(["notebooks", "clone", "123", "--output", "markdown"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("# \n\n# Body heading"));
+    get.assert();
+    create.assert();
+}
+
+#[test]
+fn clone_rejects_incomplete_source_documents_before_creating() {
+    for attributes in [json!({"title":"Notes"}), json!({"markdown":"# Notes"})] {
+        let mut server = mockito::Server::new();
+        let get = server
+            .mock("GET", "/api/v2/notebooks/123")
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(
+                json!({"data":{"type":"notebooks","id":"123","attributes":attributes}}).to_string(),
+            )
+            .create();
+        let create = server.mock("POST", "/api/v2/notebooks").expect(0).create();
+        let output = pup_command(&server)
+            .args(["notebooks", "clone", "123"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains("source notebook response requires string"));
+        get.assert();
+        create.assert();
+    }
 }
 
 #[test]
@@ -2486,6 +2615,42 @@ fn strict_markdown_create_and_inline_edits_select_strict_handling() {
         );
         write.assert();
     }
+}
+
+#[test]
+fn strict_clone_sends_no_preference_on_the_source_read() {
+    let mut server = mockito::Server::new();
+    let attributes = json!({"title":"Notes","markdown":"# Notes\nBody"});
+    let read = server
+        .mock("GET", "/api/v2/notebooks/123")
+        .match_header("prefer", Matcher::Missing)
+        .with_header("content-type", "application/vnd.api+json")
+        .with_body(
+            json!({"data":{"type":"notebooks","id":"123","attributes":attributes}}).to_string(),
+        )
+        .expect(1)
+        .create();
+    let write = server
+        .mock("POST", "/api/v2/notebooks")
+        .match_header("prefer", "handling=strict")
+        .match_body(Matcher::Json(
+            json!({"data":{"type":"notebooks","attributes":attributes}}),
+        ))
+        .with_header("content-type", "application/vnd.api+json")
+        .with_body(r#"{"data":{"type":"notebooks","id":"456","attributes":{}}}"#)
+        .expect(1)
+        .create();
+    let output = pup_command(&server)
+        .args(["notebooks", "clone", "123", "--strict"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    read.assert();
+    write.assert();
 }
 
 #[test]

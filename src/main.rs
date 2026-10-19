@@ -2385,7 +2385,7 @@ enum Commands {
     /// Read and edit notebooks, sections and widgets.
     ///
     /// CAPABILITIES:
-    ///   • Search, create, read, replace, compare, and delete notebooks
+    ///   • Search, create, clone, read, replace, compare, and delete notebooks
     ///   • Read and replace notebook and section content as Markdown
     ///   • Append Markdown and update notebook metadata
     ///   • Read and change sections and widgets by stable resource ID
@@ -15682,7 +15682,7 @@ mod test_agent_schema {
 
     #[test]
     fn notebook_markdown_compatibility_flag_is_accepted_but_not_advertised() {
-        for action in ["create", "get", "replace", "append"] {
+        for action in ["create", "clone", "get", "replace", "append"] {
             let help = Cli::try_parse_from(["pup", "notebooks", action, "--help"])
                 .err()
                 .expect("help should exit before parsing arguments");
@@ -16700,6 +16700,7 @@ fn supports_markdown_output(command_path: &str) -> bool {
     matches!(
         command_path,
         "notebooks create"
+            | "notebooks clone"
             | "notebooks get"
             | "notebooks replace"
             | "notebooks remove"
@@ -16830,7 +16831,7 @@ mod resolve_output_format_tests {
 
     #[test]
     fn markdown_output_is_limited_to_notebook_document_commands() {
-        for action in ["create", "get", "replace", "remove", "append"] {
+        for action in ["create", "clone", "get", "replace", "remove", "append"] {
             assert!(supports_markdown_output(&format!("notebooks {action}")));
         }
         assert!(!supports_markdown_output("notebooks update"));

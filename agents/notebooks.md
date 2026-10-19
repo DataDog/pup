@@ -9,7 +9,7 @@ Use `pup notebooks`. Its help is the current command contract.
 Choose by intent:
 
 - Find, read, or compare notebooks: `search`, `get`, `diff`
-- Create notebooks: `create`
+- Create or copy notebooks: `create`, `clone`
 - Change notebook metadata: `update`
 - Replace notebook or section content: `replace`
 - Add Markdown to the end of a notebook or section: `append`, optionally `--section`

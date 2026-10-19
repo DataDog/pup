@@ -924,14 +924,78 @@ pup synthetics locations list
 
 ## Notebooks
 
-### Diff Notebook
-```bash
-# Compare a candidate JSON file against the live notebook
-pup notebooks diff 12345 notebook.json
+### Create and retrieve Markdown
 
-# Scope or suppress specific field paths
-pup notebooks diff 12345 notebook.json --only data.attributes.cells
-pup notebooks diff 12345 notebook.json --ignore data.attributes.modified
+```bash
+# Find notebooks by content and metadata
+pup notebooks search --query "deployment rollback" --filter tags:production
+
+# Create from Markdown with a leading H1 title; the assigned ID is in data.id
+pup notebooks create --file notebook.md
+
+# Request Markdown explicitly; JSON uses Pup's default envelope
+pup notebooks get 12345 --output markdown > notebook.md
+pup notebooks get 12345 --output json --jq '.data.attributes'
+```
+
+### Replace, append, or update metadata
+
+```bash
+# Replace authored content, including prose, tasks, and widget fences
+pup notebooks replace 12345 --file notebook.md
+
+# Reject invalid widget definitions introduced by the replacement
+pup notebooks replace 12345 --strict --file notebook.md
+
+# Read a section and its descendants, edit section.md, then replace that section
+pup notebooks get 12345 --section sec_abc --output markdown > section.md
+pup notebooks replace 12345 --section sec_abc --file section.md
+
+# Append content or change metadata without replacing the document
+pup notebooks append 12345 --file follow-up.md
+pup notebooks append 12345 --section sec_abc --file evidence.md
+
+# Remove a section and its descendants while keeping the notebook
+pup notebooks remove 12345 --section sec_abc
+
+# Change notebook metadata
+pup notebooks update 12345 --title "Incident review: resolved"
+pup notebooks update 12345 --file metadata.json
+
+# Include resources in one structured read
+pup notebooks get 12345 --include sections,widgets
+
+# Include section Markdown explicitly
+pup notebooks get 12345 --include sections --section-fields heading,markdown
+```
+
+### Work with widgets
+
+```bash
+pup notebooks widgets types
+pup notebooks widgets schema timeseries --no-envelope --jq '.template' > widget.json
+# A raw dashboard-compatible definition updates the definition
+pup notebooks widgets update 12345 widget_abc --file widget.json
+
+# A minimal notebook_widgets patch changes notebook presentation
+# widget-update.json contains graph_size, time, split_by, or a replacement definition
+pup notebooks widgets update 12345 widget_abc --file widget-update.json
+
+# Pup also accepts canonical flattened dd-widget payloads
+pup notebooks widgets update 12345 widget_abc --file copied-widget.json
+```
+
+Import editor and legacy widget JSON inside `dd-widget` Markdown fences with
+`create`, `replace`, or `append`.
+
+### Diff Notebook Markdown
+
+```bash
+# Ignores volatile ID, author, modification time, and revision by default
+pup notebooks diff 12345 --file notebook.md
+
+# Include every frontmatter field in the comparison
+pup notebooks diff 12345 --file notebook.md --exact
 ```
 
 ## Observability Pipelines

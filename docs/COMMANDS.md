@@ -51,7 +51,7 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | mcp-gateway | tools (list, call) | src/commands/mcp_gateway.rs | ✅ |
 | processes | list | src/commands/processes.rs | ✅ |
 | users | list, get, roles, service-accounts (create, app-keys CRUD) | src/commands/users.rs | ✅ |
-| notebooks | list, get, create, update, edit, diff, delete (get/create/update/edit accept `--markdown`), annotations (list, get-page, create, update, delete) | src/commands/notebooks.rs, src/commands/annotations.rs | ✅ |
+| notebooks | search, create, get, update, replace, append, remove, diff, delete; sections, widgets, annotations | src/commands/notebooks.rs, src/commands/annotations.rs | ✅ |
 | security | rules, signals, findings, content-packs, risk-scores | src/commands/security.rs | ✅ |
 | organizations | get, list | src/commands/organizations.rs | ✅ |
 | service-catalog | list, get | src/commands/service_catalog.rs | ✅ |
@@ -247,7 +247,7 @@ pup infrastructure hosts list
 - **dashboards** - Dashboard management (list, get, delete, url)
 - **slos** - Service Level Objectives (list, get, delete, status)
 - **synthetics** - Synthetic monitoring (tests, locations, suites, downtime)
-- **notebooks** - Investigation notebooks (list, get, delete)
+- **notebooks** - Notebook documents and resources
 - **downtime** - Monitor downtime (list, get, cancel)
 - **status-pages** - Status pages with components and degradations
 
@@ -328,7 +328,7 @@ Available on all commands:
 --jq string          Filter/transform output with a jq expression (applied before formatting)
 --verbose            Enable verbose logging
 --yes                Skip confirmation prompts
---read-only          Block all write operations (create, update, delete)
+--read-only          Block all write operations
 ```
 
 ### `--jq` filtering
@@ -364,47 +364,25 @@ steps) bypass `format_and_print` and do not honor `--jq`.
 
 ## Recent Enhancements
 
-### Notebooks — Markdown representation (experimental)
+### v3.0.x — Notebook documents and resources
 
-`notebooks get`, `create`, `update`, and `edit` accept `--markdown` to work with a
-notebook as a Markdown document instead of a JSON cells array. These call
-`/api/unstable/notebooks`, which the notebooks team has not yet promoted to
-`/api/v2`; the path and response contract may still change.
+- **Breaking:** document commands accept Markdown instead of legacy `cells` JSON.
+  `--file` reads Markdown; `create --file-json` accepts notebook resource JSON.
+  Inline Markdown must follow `--`.
+- Use `replace` instead of `update` for content; `update` now changes only metadata.
+  Use `append` instead of the old append-style `edit`.
+- Use `create --title` or a leading H1 instead of `create --name`, and
+  `--output markdown` for document exports.
+- `diff ID --file notebook.md` produces a unified Markdown diff and exits 0 when
+  equal, 1 when different, and 2 on error. Structured JSON diffs and `--only` /
+  `--ignore` filters are removed. Check for exit code 1 before triggering a write.
+- Document JSON output contains full notebook resources with string IDs in Pup's envelope.
+  Successful deletion returns `data: null`.
+- `search` is the primary discovery command; `list` remains an alias. Adds section
+  scoping, JSON widget updates, and `--strict` validation for content writes.
 
-- `get --markdown` — print the notebook as Markdown (YAML frontmatter + body)
-- `create --markdown --file doc.md` — create from a Markdown file; prints the new id.
-  Optional `--name` sets the notebook name (YAML frontmatter `title`, the Markdown
-  form of `data.attributes.name`). Without `--name`, the first ATX heading
-  (`#`–`######`, any level; setext headings are ignored) is used. If there is no
-  heading either, the name is left empty.
-- `update --markdown --file doc.md` — replace the whole document
-- `edit --markdown --file fragment.md` — append the fragment server-side
-
-`create --markdown` prints the id rather than the document, so it composes:
-
-```bash
-ID=$(pup notebooks create --markdown --file doc.md)
-# or: pup notebooks create --markdown --file doc.md --name "Weekly review"
-pup notebooks get "$ID" --markdown
-```
-
-The id is only available from the JSON:API representation — it is resource
-identity and deliberately absent from Markdown frontmatter — so create
-negotiates JSON:API and reports the id, leaving the document to `get`.
-
-Constraints worth knowing before relying on these:
-
-- **Rich-text notebooks only.** Notebooks created through the older cells API have
-  no Markdown projection, and the API returns an error for them.
-- **`update --markdown` is lossy.** It replaces the entire document, and anything
-  Markdown cannot represent is dropped. The JSON path preserves more.
-- **No conflict detection.** `document_revision` is returned but not enforced by
-  the API, so concurrent writers can overwrite each other on any write path.
-- **No targeted edits.** `update` replaces and `edit` appends; there is no way to
-  modify one section in place.
-- `--jq` is rejected with `--markdown`, since the output is not JSON.
-- `--output` has no effect under `--markdown`: the document is printed as-is,
-  with no format conversion.
+See the [usage examples](EXAMPLES.md#notebooks) and `pup notebooks --help` for
+current commands and inputs.
 
 ### v1.13.x — Session Replay API Support (#182)
 

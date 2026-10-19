@@ -1,0 +1,16 @@
+{
+  "data": {
+    "type": "notebook_widgets",
+    "id": "widget-c",
+    "attributes": {
+      "definition": {
+        "type": "timeseries",
+        "requests": [
+          {
+            "q": "avg:system.load.1{*}"
+          }
+        ]
+      }
+    }
+  }
+}

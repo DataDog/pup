@@ -1099,8 +1099,8 @@ READ_COMMANDS: list[dict] = [
     },
     # ── notebooks ─────────────────────────────────────────────────────────
     {
-        "label": "notebooks list",
-        "args": ["notebooks", "list"],
+        "label": "notebooks search",
+        "args": ["notebooks", "search"],
         "category": "auth_required",
         "expect_json": True,
     },
@@ -1878,7 +1878,7 @@ READ_COMMANDS: list[dict] = [
     {
         "label": "notebooks get",
         "args": ["notebooks", "get", "{id}"],
-        "id_from": {"args": ["notebooks", "list"], "json_path": ["data", 0, "id"]},
+        "id_from": {"args": ["notebooks", "search"], "json_path": ["data", 0, "id"]},
         "category": "auth_required",
         "expect_json": True,
     },
@@ -2459,7 +2459,7 @@ def _diff_html(human_text: str, agent_text: str) -> str:
     agent_lines = agent_text.splitlines(keepends=True)
 
     # Guard against O(n·m) difflib.SequenceMatcher on very large outputs.
-    # Commands like `notebooks list` or `dashboards list` can return thousands
+    # Commands like `notebooks search` or `dashboards list` can return thousands
     # of lines; diffing them takes many minutes of 100% CPU.
     if len(human_lines) > _MAX_DIFF_LINES or len(agent_lines) > _MAX_DIFF_LINES:
         msg = (

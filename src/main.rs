@@ -16939,6 +16939,25 @@ pub(crate) async fn run_browser_cli(raw_args: Vec<String>, base_cfg: config::Con
     }
 }
 
+fn is_local_discovery(command: &Commands) -> bool {
+    match command {
+        Commands::Agent {
+            action: AgentActions::Schema { .. } | AgentActions::Surface,
+        }
+        | Commands::Dashboards {
+            action:
+                DashboardActions::Widgets {
+                    action: DashboardWidgetActions::Types | DashboardWidgetActions::Schema { .. },
+                },
+        } => true,
+        #[cfg(not(target_arch = "wasm32"))]
+        Commands::Skills {
+            action: SkillsActions::List { .. },
+        } => true,
+        _ => false,
+    }
+}
+
 async fn dispatch_parsed(
     cmd: clap::Command,
     matches: clap::ArgMatches,
@@ -17000,8 +17019,11 @@ async fn dispatch_parsed(
         return Ok(());
     }
 
+    let local_discovery = is_local_discovery(&cli.command);
     let mut cfg = match provided_cfg {
         Some(c) => c,
+        #[cfg(not(feature = "browser"))]
+        None if local_discovery => config::Config::without_credentials()?,
         #[cfg(not(feature = "browser"))]
         None => config::Config::from_env()?,
         #[cfg(feature = "browser")]
@@ -17019,7 +17041,11 @@ async fn dispatch_parsed(
     // Site for this org and access token are also resolved here.
     if let Some(org) = cli.org {
         #[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
-        settings::apply_org_override(&mut cfg, org)?;
+        if local_discovery {
+            cfg.org = Some(org);
+        } else {
+            settings::apply_org_override(&mut cfg, org)?;
+        }
         #[cfg(any(feature = "browser", target_arch = "wasm32"))]
         {
             cfg.org = Some(org);
@@ -17083,7 +17109,7 @@ async fn dispatch_parsed(
     // Auth subcommands resolve their own site late (after --site is applied in-arm),
     // so they gate themselves; skip here to avoid a double prompt.
     #[cfg(not(feature = "browser"))]
-    if !matches!(cli.command, Commands::Auth { .. }) {
+    if !local_discovery && !matches!(cli.command, Commands::Auth { .. }) {
         cfg.ensure_site_trusted(cli.trust_site, interactive, &trusted_sites)?;
     }
 
@@ -17396,7 +17422,9 @@ async fn dispatch_parsed(
         }
         // --- Dashboards ---
         Commands::Dashboards { action } => {
-            cfg.validate_auth()?;
+            if !local_discovery {
+                cfg.validate_auth()?;
+            }
             match action {
                 DashboardActions::Annotations { action } => run_annotations(&cfg, action).await?,
                 DashboardActions::List => commands::dashboards::list(&cfg).await?,

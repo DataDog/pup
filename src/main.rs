@@ -69,7 +69,7 @@ use std::io::IsTerminal;
 #[derive(Parser)]
 #[command(name = "pup", version = version::VERSION, about = "Datadog API CLI")]
 pub(crate) struct Cli {
-    /// Output format (json, table, yaml, csv, tsv). Defaults to json, or $DD_OUTPUT / $PUP_OUTPUT when set.
+    /// Output format (json, table, yaml, csv, tsv, or markdown where supported). Defaults to json, or $DD_OUTPUT / $PUP_OUTPUT when set.
     /// `pup integrations ... list` defaults to table on a terminal; redirected output stays json.
     #[arg(short, long, global = true)]
     output: Option<String>,
@@ -13915,7 +13915,7 @@ fn build_agent_schema(cmd: &clap::Command) -> serde_json::Value {
                 "name": "--output",
                 "type": "string",
                 "default": "json",
-                "description": "Output format (json, table, yaml, csv, tsv)"
+                "description": "Output format (json, table, yaml, csv, tsv, or markdown where supported)"
             },
             {
                 "name": "--yes",
@@ -14050,7 +14050,11 @@ fn build_compact_command_schema(cmd: &clap::Command, parent_path: &str) -> serde
         .get_arguments()
         .filter(|a| {
             let id = a.get_id().as_str();
-            id != "help" && id != "version" && !a.is_global_set() && a.get_long().is_some()
+            id != "help"
+                && id != "version"
+                && !a.is_global_set()
+                && !a.is_hide_set()
+                && a.get_long().is_some()
         })
         .map(|a| format!("--{}", a.get_long().unwrap()))
         .collect();
@@ -14396,7 +14400,7 @@ fn build_command_schema(cmd: &clap::Command, parent_path: &str) -> serde_json::V
             let mut arg = serde_json::Map::new();
             arg.insert("name".into(), serde_json::json!(a.get_id().as_str()));
             arg.insert("type".into(), serde_json::json!("string"));
-            arg.insert("required".into(), serde_json::json!(a.is_required_set()));
+            add_argument_requirements(&mut arg, a, cmd);
             arg.insert("arity".into(), build_arg_arity(a));
             arg.insert("index".into(), serde_json::json!(i + 1));
             if let Some(help) = a.get_help() {
@@ -14418,9 +14422,8 @@ fn build_command_schema(cmd: &clap::Command, parent_path: &str) -> serde_json::V
             id != "help"
                 && id != "version"
                 && !a.is_global_set()
+                && !a.is_hide_set()
                 && a.get_long().is_some()
-                // Hidden legacy pagination flags stay out of migrated commands' schema.
-                && !(page_size_spec.is_some() && a.is_hide_set())
         })
         .map(|a| {
             let mut flag = serde_json::Map::new();
@@ -14450,7 +14453,7 @@ fn build_command_schema(cmd: &clap::Command, parent_path: &str) -> serde_json::V
                 type_str
             };
             flag.insert("type".into(), serde_json::json!(type_str));
-            flag.insert("required".into(), serde_json::json!(a.is_required_set()));
+            add_argument_requirements(&mut flag, a, cmd);
             flag.insert("arity".into(), build_arg_arity(a));
             if let Some(def) = a.get_default_values().first() {
                 flag.insert(
@@ -14506,6 +14509,30 @@ fn build_command_schema(cmd: &clap::Command, parent_path: &str) -> serde_json::V
     serde_json::Value::Object(obj)
 }
 
+fn add_argument_requirements(
+    parameter: &mut serde_json::Map<String, serde_json::Value>,
+    arg: &clap::Arg,
+    command: &clap::Command,
+) {
+    let conditional = command.is_subcommand_negates_reqs_set();
+    parameter.insert(
+        "required".into(),
+        serde_json::json!(arg.is_required_set() && !conditional),
+    );
+    if arg.is_required_set() && conditional {
+        parameter.insert(
+            "required_without_subcommand".into(),
+            serde_json::json!(true),
+        );
+    }
+    if command.is_args_conflicts_with_subcommands_set() {
+        parameter.insert("conflicts_with_subcommands".into(), serde_json::json!(true));
+    }
+    if arg.is_last_set() {
+        parameter.insert("requires_double_dash".into(), serde_json::json!(true));
+    }
+}
+
 fn build_arg_arity(arg: &clap::Arg) -> serde_json::Value {
     let range = arg.get_num_args().unwrap_or_else(|| {
         if arg.get_action().takes_values() {
@@ -14550,6 +14577,16 @@ fn project_parameter_surface(
     );
     for property in ["type", "required"] {
         surface.insert(property.into(), parameter[property].clone());
+    }
+
+    for property in [
+        "required_without_subcommand",
+        "conflicts_with_subcommands",
+        "requires_double_dash",
+    ] {
+        if let Some(value) = parameter.get(property) {
+            surface.insert(property.into(), value.clone());
+        }
     }
 
     let default_arity = serde_json::json!({
@@ -15593,6 +15630,94 @@ mod test_agent_schema {
     }
 
     #[test]
+    fn schema_preserves_conditional_argument_requirements_in_the_surface() {
+        for conditional in [false, true] {
+            let mut command = clap::Command::new("example")
+                .subcommand_negates_reqs(conditional)
+                .args_conflicts_with_subcommands(conditional)
+                .arg(clap::Arg::new("id").required(true))
+                .arg(clap::Arg::new("file").long("file").required(true))
+                .subcommand(clap::Command::new("list"));
+            command.build();
+            let schema = build_command_schema(&command, "");
+            let surface = project_command_surface(&schema);
+            for entry in [&schema, &surface] {
+                for property in ["args", "flags"] {
+                    let parameter = &entry[property][0];
+                    assert_eq!(parameter["required"], !conditional);
+                    if conditional {
+                        assert_eq!(parameter["required_without_subcommand"], true);
+                        assert_eq!(parameter["conflicts_with_subcommands"], true);
+                    } else {
+                        assert!(parameter.get("required_without_subcommand").is_none());
+                        assert!(parameter.get("conflicts_with_subcommands").is_none());
+                    }
+                }
+            }
+            assert!(command
+                .clone()
+                .try_get_matches_from(["example", "123", "--file", "input.json"])
+                .is_ok());
+            assert_eq!(
+                command
+                    .clone()
+                    .try_get_matches_from(["example", "list"])
+                    .is_ok(),
+                conditional
+            );
+            assert!(command.try_get_matches_from(["example"]).is_err());
+        }
+    }
+
+    #[test]
+    fn schema_hides_flags_without_disabling_them() {
+        let mut command = clap::Command::new("example")
+            .arg(clap::Arg::new("visible").long("visible"))
+            .arg(clap::Arg::new("legacy").long("legacy").hide(true));
+        command.build();
+        let schema = build_command_schema(&command, "");
+        let compact = build_compact_command_schema(&command, "");
+        let surface = project_command_surface(&schema);
+
+        for (entry, expected) in [(&schema, "--visible"), (&surface, "visible")] {
+            let flags = entry["flags"].as_array().unwrap();
+            assert_eq!(flags.len(), 1);
+            assert_eq!(flags[0]["name"], expected);
+        }
+        assert_eq!(compact["flags"], serde_json::json!(["--visible"]));
+        assert!(command
+            .try_get_matches_from(["example", "--legacy", "value"])
+            .is_ok());
+    }
+
+    #[test]
+    fn schema_preserves_double_dash_requirements_in_the_surface() {
+        for last in [false, true] {
+            let mut command =
+                clap::Command::new("example").arg(clap::Arg::new("content").last(last));
+            command.build();
+            let schema = build_command_schema(&command, "");
+            let surface = project_command_surface(&schema);
+            for entry in [&schema, &surface] {
+                let argument = &entry["args"][0];
+                if last {
+                    assert_eq!(argument["requires_double_dash"], true);
+                } else {
+                    assert!(argument.get("requires_double_dash").is_none());
+                }
+            }
+            assert!(command
+                .clone()
+                .try_get_matches_from(["example", "--", "content"])
+                .is_ok());
+            assert_eq!(
+                command.try_get_matches_from(["example", "content"]).is_ok(),
+                !last
+            );
+        }
+    }
+
+    #[test]
     fn filtered_schema_write_command_is_not_read_only() {
         let schema = filtered(&["monitors", "delete"]).unwrap();
         assert_eq!(schema["commands"][0]["read_only"], false);
@@ -16496,11 +16621,6 @@ mod resolve_callback_port_tests {
     }
 }
 
-/// Resolve the effective output format. An explicit `--output` flag wins and is
-/// validated — a malformed value is a hard error rather than being silently
-/// ignored. When the flag is absent, the format already resolved from env/config
-/// in `Config::from_env` is kept, so `DD_OUTPUT` / `PUP_OUTPUT` (and the format an
-/// extension inherits from its parent) survive.
 /// `--markdown` prints raw Markdown, so a jq filter has nothing to run against.
 ///
 /// Keyed on the flag rather than `cfg.jq`, which is also populated from
@@ -16523,16 +16643,28 @@ fn defaults_to_table(full_path: &str) -> bool {
     full_path.starts_with("integrations ") && full_path.ends_with(" list")
 }
 
+/// Resolve flag or configured output against the command's capabilities.
+/// Explicit values win and error if invalid or unsupported. Configured Markdown
+/// falls back to JSON for commands without a Markdown representation; other
+/// configured formats, including an extension's inherited format, are preserved.
 fn resolve_output_format(
     flag: Option<&str>,
     resolved: config::OutputFormat,
+    supports_markdown: bool,
 ) -> anyhow::Result<config::OutputFormat> {
-    match flag {
+    let format = match flag {
         Some(s) => s
             .parse()
-            .map_err(|e| anyhow::anyhow!("invalid --output value: {e}")),
-        None => Ok(resolved),
+            .map_err(|e| anyhow::anyhow!("invalid --output value: {e}"))?,
+        None => resolved,
+    };
+    if format == config::OutputFormat::Markdown && !supports_markdown {
+        if flag.is_some() {
+            anyhow::bail!(output::MARKDOWN_COMMAND_ERROR);
+        }
+        return Ok(config::OutputFormat::Json);
     }
+    Ok(format)
 }
 
 #[cfg(test)]
@@ -16562,7 +16694,7 @@ mod resolve_output_format_tests {
 
     #[test]
     fn explicit_flag_overrides_resolved() {
-        let got = resolve_output_format(Some("table"), OutputFormat::Json).unwrap();
+        let got = resolve_output_format(Some("table"), OutputFormat::Json, false).unwrap();
         assert_eq!(got, OutputFormat::Table);
     }
 
@@ -16570,7 +16702,7 @@ mod resolve_output_format_tests {
     fn absent_flag_keeps_resolved() {
         // No --output: the env/config-resolved format (e.g. an inherited
         // PUP_OUTPUT) must survive instead of being clobbered by a default.
-        let got = resolve_output_format(None, OutputFormat::Yaml).unwrap();
+        let got = resolve_output_format(None, OutputFormat::Yaml, false).unwrap();
         assert_eq!(got, OutputFormat::Yaml);
     }
 
@@ -16600,10 +16732,48 @@ mod resolve_output_format_tests {
 
     #[test]
     fn invalid_explicit_flag_errors() {
-        let got = resolve_output_format(Some("tabel"), OutputFormat::Json);
+        let got = resolve_output_format(Some("tabel"), OutputFormat::Json, false);
         assert!(
             got.is_err(),
             "a malformed --output value must be a hard error"
+        );
+    }
+
+    #[test]
+    fn markdown_output_requires_command_support() {
+        let error = resolve_output_format(Some("markdown"), OutputFormat::Json, false).unwrap_err();
+        assert_eq!(error.to_string(), crate::output::MARKDOWN_COMMAND_ERROR);
+        assert_eq!(
+            resolve_output_format(Some("markdown"), OutputFormat::Json, true).unwrap(),
+            OutputFormat::Markdown
+        );
+        for format in [
+            OutputFormat::Json,
+            OutputFormat::Table,
+            OutputFormat::Yaml,
+            OutputFormat::Csv,
+            OutputFormat::Tsv,
+        ] {
+            assert_eq!(
+                resolve_output_format(None, format.clone(), false).unwrap(),
+                format
+            );
+        }
+    }
+
+    #[test]
+    fn ambient_markdown_is_used_only_when_supported() {
+        assert_eq!(
+            resolve_output_format(None, OutputFormat::Markdown, false).unwrap(),
+            OutputFormat::Json
+        );
+        assert_eq!(
+            resolve_output_format(None, OutputFormat::Markdown, true).unwrap(),
+            OutputFormat::Markdown
+        );
+        assert_eq!(
+            resolve_output_format(Some("yaml"), OutputFormat::Markdown, false).unwrap(),
+            OutputFormat::Yaml
         );
     }
 
@@ -16828,7 +16998,7 @@ async fn dispatch_parsed(
     // Apply flag overrides. `--output` is only applied when explicitly set so the
     // format resolved from DD_OUTPUT / PUP_OUTPUT in `from_env` survives when no
     // flag is passed (extensions rely on inheriting the parent's format).
-    cfg.output_format = resolve_output_format(cli.output.as_deref(), cfg.output_format)?;
+    cfg.output_format = resolve_output_format(cli.output.as_deref(), cfg.output_format, false)?;
     if cli.yes || useragent::agent_auto_approves(cli.no_agent) {
         cfg.auto_approve = true;
     }

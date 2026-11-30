@@ -23,6 +23,8 @@ downtime.create
 downtime.get
 downtime.list
 rum
+rum.aggregate
+rum.events
 rum.exclusion-filters.create
 rum.exclusion-filters.delete
 rum.exclusion-filters.get
@@ -65,6 +67,7 @@ rum.retention-filters.update
 rum.retention-quotas.delete
 rum.retention-quotas.get
 rum.retention-quotas.upsert
+rum.search
 rum.teams-ownership.batch
 rum.teams-ownership.create
 rum.teams-ownership.delete

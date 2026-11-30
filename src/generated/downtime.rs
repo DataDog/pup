@@ -58,12 +58,8 @@ pub enum Command {
         /// paths are `created_by` and `monitor`.
         #[arg(long = "include")]
         include: Option<String>,
-        /// Specific offset to use as the beginning of the returned page.
-        #[arg(long = "page-offset")]
-        page_offset: Option<i64>,
-        /// Maximum number of downtimes in the response.
-        #[arg(long = "page-limit")]
-        page_limit: Option<i64>,
+        #[command(flatten)]
+        paging: crate::pagination::PageArgs,
     },
 }
 
@@ -79,9 +75,8 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
         Command::List {
             current_only,
             include,
-            page_offset,
-            page_limit,
-        } => list(cfg, current_only, include, page_offset, page_limit).await,
+            paging,
+        } => list(cfg, current_only, include, paging).await,
     }
 }
 
@@ -136,6 +131,14 @@ pub async fn get(
     formatter::output(cfg, &resp)
 }
 
+pub const LIST_PAGING: crate::pagination::PageSpec = crate::pagination::PageSpec {
+    size: crate::pagination::PageSizeSpec {
+        default: Some(30),
+        max: None,
+    },
+    base: crate::pagination::IndexBase::Zero,
+};
+
 /// Get all downtimes
 ///
 /// Get all scheduled downtimes.
@@ -143,8 +146,7 @@ pub async fn list(
     cfg: &Config,
     current_only: bool,
     include: Option<String>,
-    page_offset: Option<i64>,
-    page_limit: Option<i64>,
+    paging: crate::pagination::PageArgs,
 ) -> Result<()> {
     let api = crate::make_api!(DowntimesAPI, cfg);
     let mut params = ListDowntimesOptionalParams::default();
@@ -154,20 +156,27 @@ pub async fn list(
     if let Some(v) = include {
         params = params.include(v);
     }
-    if let Some(v) = page_offset {
-        params = params.page_offset(v);
-    }
-    if let Some(v) = page_limit {
-        params = params.page_limit(v);
+    let page = paging.resolve(&LIST_PAGING)?;
+    let page_size: Option<i64> = Some(page.page_size()?);
+    if let Some(n) = page_size {
+        params = params.page_limit(n);
+        params = params.page_offset(page.offset()?);
     }
     let resp = api
         .list_downtimes(params)
         .await
         .map_err(|e| anyhow::anyhow!("failed to list_downtimes: {:?}", e))?;
     let count = resp.data.as_ref().map_or(0, |d| d.len());
+    // A full page may mean more results; next_page is the 0-based --page value.
+    let next_page = match page_size {
+        Some(n) if count >= n as usize => Some(page.api_page::<u64>()? + 1),
+        _ => None,
+    };
     let meta = formatter::Metadata {
         count: Some(count),
+        truncated: next_page.is_some(),
         command: Some("downtime list".to_string()),
+        next_page,
         ..Default::default()
     };
     formatter::output_with_meta(cfg, &resp, &meta)
@@ -194,7 +203,7 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
         let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"created": "2024-01-01T00:00:00+00:00", "display_timezone": "America/New_York", "message": "Message about the downtime", "modified": "2024-01-01T00:00:00+00:00", "monitor_identifier": {"monitor_tags": ["*"]}, "mute_first_recovery_notification": false, "notify_end_states": ["alert", "warn"], "notify_end_types": ["canceled", "expired"], "scope": "env:(staging OR prod) AND datacenter:us-east-1", "status": "active"}, "id": "00000000-0000-1234-0000-000000000000", "type": "downtime"}], "meta": {"page": {"total_filtered_count": 1}}}"##).await;
-        let result = super::list(&cfg, false, None, None, None).await;
+        let result = super::list(&cfg, false, None, Default::default()).await;
         assert!(result.is_ok(), "list failed: {:?}", result.err());
         cleanup_env();
     }

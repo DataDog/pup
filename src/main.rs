@@ -14283,6 +14283,7 @@ fn is_visible_in_agent_schema(parent_path: &str, name: &str) -> bool {
 pub(crate) fn is_write_command_name(name: &str) -> bool {
     name == "delete"
         || name == "create"
+        || name == "clone"
         || name == "update"
         || name == "mitigate"
         || name == "cancel"
@@ -15272,6 +15273,18 @@ mod test_agent_schema {
         assert!(!is_visible_in_agent_schema("auth", "token"));
         assert!(is_visible_in_agent_schema("auth", "status"));
         assert!(is_visible_in_agent_schema("other", "token"));
+    }
+
+    #[test]
+    fn clone_commands_are_writes_and_dataset_reads_stay_read_only() {
+        assert!(is_write_command_name("clone"));
+        assert!(!is_write_command_name("clones"));
+        let schema = get_schema();
+        let commands = schema["commands"].as_array().unwrap();
+        for (action, read_only) in [("clone", false), ("list", true), ("records", true)] {
+            let command = find_command(commands, &["llm-obs", "datasets", action]).unwrap();
+            assert_eq!(command["read_only"], read_only, "datasets {action}");
+        }
     }
 
     #[test]

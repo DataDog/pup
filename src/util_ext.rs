@@ -306,11 +306,13 @@ impl ElapsedTimer {
 /// Shared by the commands that emit raw Markdown rather than a formatted
 /// payload, so a body that already ends in a newline does not gain a blank
 /// line on the way out.
-pub fn print_text_document(text: &str) {
+pub fn print_text_document(text: &str) -> Result<()> {
+    let text = crate::output::redact_text_if_enabled(text)?;
     print!("{text}");
     if !text.ends_with('\n') {
         println!();
     }
+    Ok(())
 }
 
 // ---- JSON diff helpers ----

@@ -23,6 +23,10 @@ pub struct Config {
     pub output_format: OutputFormat,
     pub auto_approve: bool,
     pub read_only: bool,
+    /// Redact PII and secrets from command output before formatting
+    /// (`--enable-pii-redaction`, `PUP_ENABLE_PII_REDACTION`, `DD_ENABLE_PII_REDACTION`,
+    /// or `enable_pii_redaction: true` in config).
+    pub enable_pii_redaction: bool,
     /// jq expression applied to command output before formatting (`--jq` flag).
     pub jq: Option<String>,
     /// Browser WASM only: authenticate with the page's same-origin session
@@ -123,6 +127,7 @@ struct FileConfig {
     output: Option<String>,
     auto_approve: Option<bool>,
     read_only: Option<bool>,
+    enable_pii_redaction: Option<bool>,
     /// Default OAuth scopes to request on login (comma-separated).
     scopes: Option<String>,
     /// Per-org profile settings. Profile key matches the --org value used at login.
@@ -239,6 +244,9 @@ impl Config {
                 || env_bool("DD_CLI_READ_ONLY")
                 || env_bool("PUP_READ_ONLY")
                 || file_cfg.read_only.unwrap_or(false),
+            enable_pii_redaction: env_bool("DD_ENABLE_PII_REDACTION")
+                || env_bool("PUP_ENABLE_PII_REDACTION")
+                || file_cfg.enable_pii_redaction.unwrap_or(false),
             // `PUP_FILTER` is injected into extension subprocesses (like
             // `PUP_OUTPUT` above) so a child `pup` call inherits the parent's
             // --jq expression; an explicit --jq flag still overrides it.
@@ -272,6 +280,7 @@ impl Config {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
             browser_session: None,
         }
@@ -1102,6 +1111,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         }
     }
@@ -1939,6 +1949,70 @@ mod tests {
     }
 
     #[test]
+    fn test_file_config_enable_pii_redaction() {
+        let enabled: FileConfig = serde_norway::from_str("enable_pii_redaction: true\n").unwrap();
+        assert_eq!(enabled.enable_pii_redaction, Some(true));
+
+        let disabled: FileConfig = serde_norway::from_str("enable_pii_redaction: false\n").unwrap();
+        assert_eq!(disabled.enable_pii_redaction, Some(false));
+
+        let omitted: FileConfig = serde_norway::from_str("site: datadoghq.com\n").unwrap();
+        assert_eq!(omitted.enable_pii_redaction, None);
+    }
+
+    #[test]
+    fn test_enable_pii_redaction_from_env_and_file() {
+        let _guard = ENV_LOCK.blocking_lock();
+        let tmp = crate::test_support::TempDir::new("pii_redaction_cfg");
+        for var in ["DD_ENABLE_PII_REDACTION", "PUP_ENABLE_PII_REDACTION"] {
+            std::env::remove_var(var);
+        }
+        std::env::set_var("PUP_CONFIG_DIR", tmp.path());
+        std::env::set_var("DD_ACCESS_TOKEN", "test");
+
+        // Default is disabled when neither env nor config sets it.
+        let cfg = Config::from_env().unwrap();
+        assert!(!cfg.enable_pii_redaction);
+
+        // Non-truthy env values stay disabled.
+        std::env::set_var("PUP_ENABLE_PII_REDACTION", "false");
+        assert!(!Config::from_env().unwrap().enable_pii_redaction);
+        std::env::set_var("PUP_ENABLE_PII_REDACTION", "0");
+        assert!(!Config::from_env().unwrap().enable_pii_redaction);
+        std::env::set_var("PUP_ENABLE_PII_REDACTION", "yes");
+        assert!(!Config::from_env().unwrap().enable_pii_redaction);
+
+        // PUP_ENABLE_PII_REDACTION enables it.
+        std::env::set_var("PUP_ENABLE_PII_REDACTION", "1");
+        assert!(Config::from_env().unwrap().enable_pii_redaction);
+        std::env::remove_var("PUP_ENABLE_PII_REDACTION");
+
+        // DD_ENABLE_PII_REDACTION enables it.
+        std::env::set_var("DD_ENABLE_PII_REDACTION", "true");
+        assert!(Config::from_env().unwrap().enable_pii_redaction);
+        std::env::remove_var("DD_ENABLE_PII_REDACTION");
+
+        // Config file setting enables it when env vars are unset.
+        std::fs::write(
+            tmp.path().join("config.yaml"),
+            "enable_pii_redaction: true\n",
+        )
+        .unwrap();
+        assert!(Config::from_env().unwrap().enable_pii_redaction);
+
+        // Config file explicitly false keeps it disabled.
+        std::fs::write(
+            tmp.path().join("config.yaml"),
+            "enable_pii_redaction: false\n",
+        )
+        .unwrap();
+        assert!(!Config::from_env().unwrap().enable_pii_redaction);
+
+        std::env::remove_var("DD_ACCESS_TOKEN");
+        std::env::remove_var("PUP_CONFIG_DIR");
+    }
+
+    #[test]
     fn test_read_only_from_env() {
         let _guard = ENV_LOCK.blocking_lock();
         std::env::remove_var("DD_READ_ONLY");
@@ -2133,6 +2207,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
 
@@ -2177,6 +2252,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
 
@@ -2214,6 +2290,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
 
@@ -2256,6 +2333,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
 
@@ -2294,6 +2372,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
 
@@ -2340,6 +2419,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
 
@@ -2370,6 +2450,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
 
@@ -2391,6 +2472,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
         // site and site_explicit must remain unchanged on failure.
@@ -2411,6 +2493,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
         // An empty --site must not silently route to datadoghq.com via

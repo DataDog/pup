@@ -2079,6 +2079,26 @@ fn test_no_envelope_and_legacy_no_agent_flags_parse() {
 }
 
 #[test]
+fn test_enable_pii_redaction_flag_parses_globally() {
+    let before =
+        crate::Cli::try_parse_from(["pup", "--enable-pii-redaction", "monitors", "list"]).unwrap();
+    assert!(before.enable_pii_redaction);
+
+    let after =
+        crate::Cli::try_parse_from(["pup", "monitors", "list", "--enable-pii-redaction"]).unwrap();
+    assert!(after.enable_pii_redaction);
+
+    let default = crate::Cli::try_parse_from(["pup", "monitors", "list"]).unwrap();
+    assert!(!default.enable_pii_redaction);
+
+    let help = crate::Cli::command().render_long_help().to_string();
+    assert!(
+        help.contains("--enable-pii-redaction"),
+        "--enable-pii-redaction should be documented in help"
+    );
+}
+
+#[test]
 fn test_only_no_agent_opts_out_of_agent_auto_approve() {
     let _guard = crate::test_utils::ENV_LOCK.blocking_lock();
     crate::useragent::clear_all_agent_vars();

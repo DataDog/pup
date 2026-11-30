@@ -113,13 +113,14 @@ Extensions receive pup's auth credentials via environment variables. This means 
 | `PUP_FILTER` | `--jq` flag is set | The jq expression, verbatim |
 | `PUP_AUTO_APPROVE` | `--yes` flag, `DD_AUTO_APPROVE`, or a detected AI agent | `true` |
 | `PUP_READ_ONLY` | Read-only mode | `true` |
+| `PUP_ENABLE_PII_REDACTION` | `--enable-pii-redaction` flag, env var, or `enable_pii_redaction: true` in config | `true` |
 | `PUP_NO_ENVELOPE` | `--no-envelope` flag or `PUP_NO_ENVELOPE` | `true` |
 
 Pup refreshes the OAuth2 token if needed before passing it to the extension, so extensions always receive a valid token.
 
 Variables not active in the current session are explicitly removed from the child environment to prevent stale credentials from leaking through the parent shell.
 
-The `PUP_OUTPUT`, `PUP_FILTER`, `PUP_READ_ONLY`, `PUP_AUTO_APPROVE`, and `PUP_NO_ENVELOPE` variables are read back by a child `pup` process. So if your extension shells out to `pup` (see below), those nested calls automatically inherit the format, `--jq` filter, and mode the user selected on the parent command. An extension that prints its own JSON directly — rather than delegating to a nested `pup` call — still needs to read `PUP_FILTER` itself and apply the jq expression if it wants to honor `--jq`.
+The `PUP_OUTPUT`, `PUP_FILTER`, `PUP_READ_ONLY`, `PUP_ENABLE_PII_REDACTION`, `PUP_AUTO_APPROVE`, and `PUP_NO_ENVELOPE` variables are read back by a child `pup` process. So if your extension shells out to `pup` (see below), those nested calls automatically inherit the format, `--jq` filter, and mode the user selected on the parent command. An extension that prints its own JSON directly — rather than delegating to a nested `pup` call — still needs to read `PUP_FILTER` itself and apply the jq expression if it wants to honor `--jq`.
 
 ### Example: using auth in a Python extension
 

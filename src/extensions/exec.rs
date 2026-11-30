@@ -97,6 +97,11 @@ pub(crate) fn inject_auth_env(cmd: &mut std::process::Command, cfg: &Config) {
     } else {
         cmd.env_remove("PUP_READ_ONLY");
     }
+    if cfg.enable_pii_redaction {
+        cmd.env("PUP_ENABLE_PII_REDACTION", "true");
+    } else {
+        cmd.env_remove("PUP_ENABLE_PII_REDACTION");
+    }
     if crate::output::raw_output_enabled() {
         cmd.env("PUP_NO_ENVELOPE", "true");
     } else {
@@ -131,6 +136,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         }
     }
@@ -150,5 +156,19 @@ mod tests {
         assert!(removed_env(&cmd, "GH_TOKEN"));
         assert!(removed_env(&cmd, "GITHUB_TOKEN"));
         assert!(removed_env(&cmd, "HOMEBREW_GITHUB_API_TOKEN"));
+        assert!(removed_env(&cmd, "PUP_ENABLE_PII_REDACTION"));
+    }
+
+    #[test]
+    fn test_inject_auth_env_propagates_enable_pii_redaction() {
+        let mut cfg = test_config();
+        cfg.enable_pii_redaction = true;
+        let mut cmd = std::process::Command::new("pup-foo");
+
+        inject_auth_env(&mut cmd, &cfg);
+
+        assert!(cmd.get_envs().any(|(key, value)| {
+            key == "PUP_ENABLE_PII_REDACTION" && value == Some(std::ffi::OsStr::new("true"))
+        }));
     }
 }

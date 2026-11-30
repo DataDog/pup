@@ -3,8 +3,9 @@ use serde::Serialize;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::IsTerminal;
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 
 use crate::config::OutputFormat;
 use crate::filter;
@@ -234,6 +235,9 @@ const PAGE_POINTERS: &[(&str, &str)] = &[("/metadata/page", "/metadata/page_coun
 
 /// `--no-envelope` (or `PUP_NO_ENVELOPE`): print the raw response body.
 static RAW_OUTPUT: AtomicBool = AtomicBool::new(false);
+/// `--enable-pii-redaction` (or `PUP_ENABLE_PII_REDACTION` / `DD_ENABLE_PII_REDACTION` /
+/// `enable_pii_redaction: true` in config): redact PII and secrets before formatting.
+static PII_REDACTION: AtomicBool = AtomicBool::new(false);
 /// The running command, reported as `metadata.command`.
 static COMMAND: RwLock<Option<CommandInfo>> = RwLock::new(None);
 
@@ -271,6 +275,69 @@ pub fn raw_output_requested(flag: bool) -> bool {
 
 pub fn raw_output_enabled() -> bool {
     RAW_OUTPUT.load(Ordering::Relaxed)
+}
+
+/// Enable or disable PII and secret redaction on formatted output.
+pub fn set_pii_redaction(enabled: bool) {
+    PII_REDACTION.store(enabled, Ordering::Relaxed);
+}
+
+pub fn pii_redaction_enabled() -> bool {
+    PII_REDACTION.load(Ordering::Relaxed)
+}
+
+fn pii_redaction_policy() -> Result<&'static flare_redact::Policy> {
+    static POLICY: OnceLock<std::result::Result<flare_redact::Policy, String>> = OnceLock::new();
+    match POLICY.get_or_init(|| {
+        flare_redact::Policy::compile(flare_redact::Options::new().enable(["pii"]))
+            .map_err(|e| e.to_string())
+    }) {
+        Ok(policy) => Ok(policy),
+        Err(msg) => bail!("failed to initialize PII redaction policy: {msg}"),
+    }
+}
+
+/// Redact PII and secrets in a JSON value while preserving its structure and types.
+pub(crate) fn redact_value(value: &serde_json::Value) -> Result<serde_json::Value> {
+    pii_redaction_policy()?
+        .redact(value)
+        .map_err(|e| anyhow::anyhow!("PII redaction failed: {e}"))
+}
+
+/// Redact `value` when PII redaction is active; otherwise return it untouched.
+pub(crate) fn redact_value_if_enabled(value: serde_json::Value) -> Result<serde_json::Value> {
+    if !pii_redaction_enabled() {
+        return Ok(value);
+    }
+    redact_value(&value)
+}
+
+/// Redact `text` when PII redaction is active; otherwise return it borrowed unchanged.
+pub(crate) fn redact_text_if_enabled(text: &str) -> Result<Cow<'_, str>> {
+    if !pii_redaction_enabled() {
+        return Ok(Cow::Borrowed(text));
+    }
+    let redacted = pii_redaction_policy()?
+        .redact_str(text)
+        .map_err(|e| anyhow::anyhow!("PII redaction failed: {e}"))?;
+    Ok(Cow::Owned(redacted))
+}
+
+/// Redact payload fields inside an existing pup envelope while leaving the
+/// pup-generated `status` and `metadata` fields intact.
+fn redact_envelope(envelope: &serde_json::Value) -> Result<serde_json::Value> {
+    let Some(obj) = envelope.as_object() else {
+        return redact_value(envelope);
+    };
+    let mut out = serde_json::Map::with_capacity(obj.len());
+    for (key, value) in obj {
+        if matches!(key.as_str(), "status" | "metadata") {
+            out.insert(key.clone(), value.clone());
+        } else {
+            out.insert(key.clone(), redact_value(value)?);
+        }
+    }
+    Ok(serde_json::Value::Object(out))
 }
 
 /// Record the running command's path (e.g. `logs search`) for
@@ -556,9 +623,10 @@ fn format_and_print_with_order<T: Serialize>(
     table_input: TableInput<'_>,
     output_order: OutputOrder,
 ) -> Result<()> {
-    // Serialize once; all renderers and the filter operate on this Value. The
-    // pre-filter response is kept only when `--jq` replaced it.
-    let response = serde_json::to_value(data)?;
+    // Serialize once; redact before `--jq` and formatting so structured
+    // formatters (especially table column widths) measure the redacted values
+    // and `--jq` cannot inspect raw PII.
+    let response = redact_value_if_enabled(serde_json::to_value(data)?)?;
     let (mut value, unfiltered) = match jq {
         Some(expr) => (filter::apply_jq(response.clone(), expr)?, Some(response)),
         None => (response, None),
@@ -585,6 +653,10 @@ fn format_and_print_with_order<T: Serialize>(
 /// `pup format`) as-is, without re-deriving it, so re-rendering JSON or YAML
 /// is lossless.
 pub fn print_envelope(envelope: &serde_json::Value, format: &OutputFormat) -> Result<()> {
+    if pii_redaction_enabled() {
+        let redacted = redact_envelope(envelope)?;
+        return print_value(&redacted, format, OutputOrder::Default, TableInput::Generic);
+    }
     print_value(envelope, format, OutputOrder::Default, TableInput::Generic)
 }
 
@@ -599,6 +671,7 @@ pub fn render_payload(
     meta: Option<&Metadata>,
     filtered: bool,
 ) -> Result<(String, Vec<String>)> {
+    let payload = redact_value_if_enabled(payload)?;
     let table_input = if filtered {
         TableInput::AsIs
     } else {
@@ -3335,6 +3408,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
         let data = serde_json::json!({"hello": "world"});
@@ -3399,5 +3473,261 @@ mod tests {
         let data = serde_json::json!([{"id": 1, "name": "test"}]);
         let result = format_and_print(&data, &OutputFormat::Tsv, None);
         assert!(result.is_ok());
+    }
+
+    struct PiiRedactionGuard;
+
+    impl Drop for PiiRedactionGuard {
+        fn drop(&mut self) {
+            set_pii_redaction(false);
+        }
+    }
+
+    #[test]
+    fn test_redact_value_masks_pii_and_secrets_preserving_types_and_order() {
+        let input = serde_json::json!({
+            "service": "checkout",
+            "status": 200,
+            "ok": true,
+            "empty": null,
+            "next_page_token": "cursor-abc-123",
+            "password": "hunter2-secret-value",
+            "message": "refund to jane.doe@example.com card 4111 1111 1111 1111 phone +44 20 7946 0958"
+        });
+
+        let redacted = redact_value(&input).unwrap();
+        let obj = redacted.as_object().unwrap();
+
+        // Key insertion order is preserved.
+        let keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "service",
+                "status",
+                "ok",
+                "empty",
+                "next_page_token",
+                "password",
+                "message",
+            ]
+        );
+
+        // Non-PII scalars and pagination tokens stay untouched with original types.
+        assert_eq!(redacted["service"], serde_json::json!("checkout"));
+        assert_eq!(redacted["status"], serde_json::json!(200));
+        assert_eq!(redacted["ok"], serde_json::json!(true));
+        assert_eq!(redacted["empty"], serde_json::Value::Null);
+        assert_eq!(
+            redacted["next_page_token"],
+            serde_json::json!("cursor-abc-123")
+        );
+
+        // Sensitive key and inline PII are masked.
+        assert_eq!(redacted["password"], serde_json::json!("***"));
+        let msg = redacted["message"].as_str().unwrap();
+        assert!(!msg.contains("jane.doe@example.com"), "email leaked: {msg}");
+        assert!(
+            !msg.contains("4111 1111 1111 1111"),
+            "card number leaked: {msg}"
+        );
+        assert!(
+            !msg.contains("+44 20 7946 0958"),
+            "phone number leaked: {msg}"
+        );
+        assert!(msg.contains("refund to"), "non-PII text lost: {msg}");
+    }
+
+    #[test]
+    fn test_redact_value_clean_data_unchanged() {
+        let input = serde_json::json!({
+            "id": 12345,
+            "host": "web-prod-01",
+            "status": "OK",
+            "tags": ["env:prod", "service:api"]
+        });
+        assert_eq!(redact_value(&input).unwrap(), input);
+    }
+
+    #[test]
+    fn test_redacted_table_preserves_column_alignment() {
+        let input = serde_json::json!([
+            {
+                "id": "1",
+                "service": "checkout",
+                "message": "refund to jane.doe@example.com card 4111 1111 1111 1111"
+            },
+            {
+                "id": "2",
+                "service": "auth",
+                "message": "login ok"
+            }
+        ]);
+
+        let redacted = redact_value(&input).unwrap();
+        let table = format_table_to_string(&redacted).unwrap();
+
+        assert!(
+            !table.contains("jane.doe@example.com"),
+            "email leaked in table:\n{table}"
+        );
+        assert!(
+            !table.contains("4111 1111 1111 1111"),
+            "card leaked in table:\n{table}"
+        );
+
+        // Every line of a comfy-table must have the exact same display width and
+        // aligned column border positions.
+        let lines: Vec<&str> = table.lines().collect();
+        assert!(lines.len() >= 5, "unexpected table output:\n{table}");
+        let expected_width = lines[0].chars().count();
+        for line in &lines {
+            assert_eq!(
+                line.chars().count(),
+                expected_width,
+                "table alignment broken across lines:\n{table}"
+            );
+        }
+        let header_pipes: Vec<usize> = lines[1]
+            .chars()
+            .enumerate()
+            .filter_map(|(idx, ch)| (ch == '|').then_some(idx))
+            .collect();
+        for row_line in lines
+            .iter()
+            .filter(|l| l.starts_with('|') && !l.starts_with("|-"))
+        {
+            let pipes: Vec<usize> = row_line
+                .chars()
+                .enumerate()
+                .filter_map(|(idx, ch)| (ch == '|').then_some(idx))
+                .collect();
+            assert_eq!(
+                pipes, header_pipes,
+                "column separator alignment shifted:\n{table}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_redacted_formats_remain_valid_json_yaml_csv_tsv() {
+        let input = serde_json::json!([
+            {"id": "1", "user": "jane.doe@example.com", "status": 200}
+        ]);
+        let redacted = redact_value(&input).unwrap();
+
+        let json_out = format_value_to_string(&redacted, &OutputFormat::Json).unwrap();
+        let parsed_json: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+        assert_eq!(parsed_json[0]["status"], serde_json::json!(200));
+        assert!(!json_out.contains("jane.doe@example.com"));
+
+        let yaml_out = format_value_to_string(&redacted, &OutputFormat::Yaml).unwrap();
+        let parsed_yaml: serde_json::Value = serde_norway::from_str(&yaml_out).unwrap();
+        assert_eq!(parsed_yaml[0]["status"], serde_json::json!(200));
+        assert!(!yaml_out.contains("jane.doe@example.com"));
+
+        let csv_out = format_value_to_string(&redacted, &OutputFormat::Csv).unwrap();
+        assert!(!csv_out.contains("jane.doe@example.com"));
+        assert_eq!(csv_out.lines().count(), 2);
+
+        let tsv_out = format_value_to_string(&redacted, &OutputFormat::Tsv).unwrap();
+        assert!(!tsv_out.contains("jane.doe@example.com"));
+        assert_eq!(tsv_out.lines().count(), 2);
+    }
+
+    #[test]
+    fn test_redact_envelope_preserves_status_and_metadata() {
+        let envelope = serde_json::json!({
+            "status": "success",
+            "data": [{"email": "jane.doe@example.com"}],
+            "metadata": {
+                "command": "users list",
+                "count": 1,
+                "truncated": false
+            }
+        });
+        let redacted = redact_envelope(&envelope).unwrap();
+        assert_eq!(redacted["status"], serde_json::json!("success"));
+        assert_eq!(redacted["metadata"], envelope["metadata"]);
+        assert_ne!(
+            redacted["data"][0]["email"],
+            serde_json::json!("jane.doe@example.com")
+        );
+    }
+
+    #[test]
+    fn test_render_payload_respects_pii_redaction_toggle() {
+        let _lock = crate::test_utils::ENV_LOCK.blocking_lock();
+        let _guard = PiiRedactionGuard;
+
+        let payload = serde_json::json!({
+            "data": [{"email": "jane.doe@example.com", "status": 200}]
+        });
+
+        set_pii_redaction(false);
+        let (unredacted, _) =
+            render_payload(payload.clone(), &OutputFormat::Json, None, false).unwrap();
+        assert!(unredacted.contains("jane.doe@example.com"));
+
+        set_pii_redaction(true);
+        let (redacted, _) =
+            render_payload(payload.clone(), &OutputFormat::Json, None, false).unwrap();
+        assert!(!redacted.contains("jane.doe@example.com"));
+        let parsed: serde_json::Value = serde_json::from_str(&redacted).unwrap();
+        assert_eq!(parsed["status"], serde_json::json!("success"));
+        assert_eq!(parsed["data"][0]["status"], serde_json::json!(200));
+
+        // Table output through render_payload also stays aligned.
+        let (table, _) = render_payload(payload, &OutputFormat::Table, None, false).unwrap();
+        assert!(!table.contains("jane.doe@example.com"));
+        let widths: std::collections::HashSet<usize> =
+            table.lines().map(|line| line.chars().count()).collect();
+        assert_eq!(
+            widths.len(),
+            1,
+            "table rows must share uniform width:\n{table}"
+        );
+    }
+
+    #[test]
+    fn test_redact_text_if_enabled_toggle() {
+        let _lock = crate::test_utils::ENV_LOCK.blocking_lock();
+        let _guard = PiiRedactionGuard;
+
+        set_pii_redaction(false);
+        let passthrough = redact_text_if_enabled("contact jane.doe@example.com").unwrap();
+        assert_eq!(passthrough, "contact jane.doe@example.com");
+
+        set_pii_redaction(true);
+        let redacted = redact_text_if_enabled("contact jane.doe@example.com").unwrap();
+        assert!(!redacted.contains("jane.doe@example.com"));
+        assert!(redacted.starts_with("contact "));
+    }
+
+    #[test]
+    fn test_redact_value_fails_closed_on_excessive_nesting() {
+        let mut deeply_nested = serde_json::json!("jane.doe@example.com");
+        for _ in 0..600 {
+            deeply_nested = serde_json::json!([deeply_nested]);
+        }
+        let err = redact_value(&deeply_nested).unwrap_err();
+        assert!(
+            err.to_string().contains("PII redaction failed"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn test_redact_text_fails_closed_on_oversized_input() {
+        let _lock = crate::test_utils::ENV_LOCK.blocking_lock();
+        let _guard = PiiRedactionGuard;
+        set_pii_redaction(true);
+
+        let oversized = "a".repeat(flare_redact::DEFAULT_MAX_INPUT_LENGTH + 1);
+        let err = redact_text_if_enabled(&oversized).unwrap_err();
+        assert!(
+            err.to_string().contains("PII redaction failed"),
+            "unexpected error: {err}"
+        );
     }
 }

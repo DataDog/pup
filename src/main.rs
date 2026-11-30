@@ -90,6 +90,10 @@ pub(crate) struct Cli {
     /// Block all write operations (create, update, delete)
     #[arg(long, global = true)]
     read_only: bool,
+    /// Redact PII and secrets from command output before formatting
+    /// (also $PUP_ENABLE_PII_REDACTION=1, $DD_ENABLE_PII_REDACTION=1, or enable_pii_redaction: true in config)
+    #[arg(long, global = true)]
+    enable_pii_redaction: bool,
     /// Named org session (see 'pup auth login --org')
     #[arg(long, global = true)]
     org: Option<String>,
@@ -13900,6 +13904,12 @@ fn build_agent_schema(cmd: &clap::Command) -> serde_json::Value {
         "global_flags".into(),
         serde_json::json!([
             {
+                "name": "--enable-pii-redaction",
+                "type": "bool",
+                "default": "false",
+                "description": "Redact PII and secrets from command output before formatting"
+            },
+            {
                 "name": "--no-envelope",
                 "type": "bool",
                 "default": "false",
@@ -16879,6 +16889,7 @@ pub(crate) async fn run_browser_cli(raw_args: Vec<String>, base_cfg: config::Con
 
     output::clear_command();
     output::set_raw_output(false);
+    output::set_pii_redaction(false);
     rate_limit::set_verbose(false);
 
     let mut argv = if raw_args.is_empty() {
@@ -17016,6 +17027,10 @@ async fn dispatch_parsed(
     if cli.read_only {
         cfg.read_only = true;
     }
+    if cli.enable_pii_redaction {
+        cfg.enable_pii_redaction = true;
+    }
+    output::set_pii_redaction(cfg.enable_pii_redaction);
     crate::rate_limit::set_verbose(cli.verbose);
     // Captured before the merge: `cfg.jq` also carries an inherited `PUP_FILTER`,
     // which must not be mistaken for an explicit `--jq`.

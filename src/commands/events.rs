@@ -350,6 +350,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         }
     }
@@ -782,6 +783,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
 

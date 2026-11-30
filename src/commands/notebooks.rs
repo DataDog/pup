@@ -433,7 +433,7 @@ pub async fn get(cfg: &Config, notebook_id: i64, markdown: bool) -> Result<()> {
     if markdown {
         let path = format!("{MARKDOWN_BASE}/{notebook_id}");
         let resp = markdown_request(cfg, "GET", &path, None, MARKDOWN_MEDIA_TYPE).await?;
-        util_ext::print_text_document(&decode_markdown_response(resp)?);
+        util_ext::print_text_document(&decode_markdown_response(resp)?)?;
         return Ok(());
     }
     let api = crate::make_api!(NotebooksAPI, cfg);
@@ -487,7 +487,7 @@ pub async fn update(cfg: &Config, notebook_id: i64, file: &str, markdown: bool) 
             markdown_request(cfg, "PATCH", &path, Some(content), MARKDOWN_MEDIA_TYPE).await?;
         let document =
             decode_markdown_response(resp).map_err(|e| applied_write_context(e, "update"))?;
-        util_ext::print_text_document(&document);
+        util_ext::print_text_document(&document)?;
         return Ok(());
     }
     let api = crate::make_api!(NotebooksAPI, cfg);
@@ -534,7 +534,7 @@ pub async fn edit(cfg: &Config, notebook_id: i64, file: &str, markdown: bool) ->
         let resp = markdown_request(cfg, "POST", &path, Some(content), MARKDOWN_MEDIA_TYPE).await?;
         let document =
             decode_markdown_response(resp).map_err(|e| applied_write_context(e, "append"))?;
-        util_ext::print_text_document(&document);
+        util_ext::print_text_document(&document)?;
         return Ok(());
     }
     let api = crate::make_api!(NotebooksAPI, cfg);

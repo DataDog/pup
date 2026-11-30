@@ -301,6 +301,7 @@ verbose: false
 
 # Safety
 read_only: false
+enable_pii_redaction: false
 
 # Defaults
 default_from: 1h

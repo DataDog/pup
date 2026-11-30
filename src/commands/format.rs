@@ -169,6 +169,7 @@ mod tests {
             output_format: format,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         }
     }

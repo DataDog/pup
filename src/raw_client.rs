@@ -721,6 +721,7 @@ mod tests {
             output_format: crate::config::OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         }
     }

@@ -3226,6 +3226,7 @@ enum Commands {
     /// CAPABILITIES:
     ///   • View usage summary
     ///   • Get hourly usage
+    ///   • Get monthly resources usage
     ///   • Track usage by product
     ///   • Monitor cost attribution
     ///
@@ -3235,6 +3236,9 @@ enum Commands {
     ///
     ///   # Get hourly usage
     ///   pup usage hourly --from="2024-01-01" --to="2024-01-02"
+    ///
+    ///   # Get monthly resources for a billing dimension
+    ///   pup usage monthly-resources --billing-dimension=infra_host --month=2024-01
     ///
     /// AUTHENTICATION:
     ///   Requires either OAuth2 authentication or API keys with billing permissions.
@@ -8026,6 +8030,34 @@ enum UsageActions {
             help = "End time (now, YYYY-MM, YYYY-MM-DD, YYYY-MM-DDThh, or RFC3339)"
         )]
         to: Option<String>,
+    },
+    /// Get monthly resources usage for a billing dimension
+    #[command(name = "monthly-resources")]
+    MonthlyResources {
+        #[arg(
+            long,
+            name = "billing-dimension",
+            help = "Billing dimension (e.g. infra_host)"
+        )]
+        billing_dimension: String,
+        #[arg(long, help = "Month to query (YYYY-MM)")]
+        month: String,
+        #[arg(long, default_value = "billable", help = "View: billable or all")]
+        view: String,
+        #[arg(
+            long,
+            name = "include-descendants",
+            help = "Include descendant organizations"
+        )]
+        include_descendants: bool,
+        #[arg(long, help = "Maximum number of resource records per page")]
+        limit: Option<i64>,
+        #[arg(
+            long,
+            name = "next-record-id",
+            help = "Pagination cursor from the previous response"
+        )]
+        next_record_id: Option<String>,
     },
 }
 
@@ -19317,6 +19349,25 @@ async fn dispatch_parsed(
                 }
                 UsageActions::Hourly { from, to } => {
                     commands::usage::hourly(&cfg, from, to).await?;
+                }
+                UsageActions::MonthlyResources {
+                    billing_dimension,
+                    month,
+                    view,
+                    include_descendants,
+                    limit,
+                    next_record_id,
+                } => {
+                    commands::usage::monthly_resources(
+                        &cfg,
+                        billing_dimension,
+                        month,
+                        view,
+                        include_descendants,
+                        limit,
+                        next_record_id,
+                    )
+                    .await?;
                 }
             }
         }

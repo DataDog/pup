@@ -15097,8 +15097,8 @@ mod test_agent_schema {
                         "arity": {"min": 0, "max": 0, "repeatable": false}
                     },
                     {"name": "include", "type": "string", "required": false},
-                    {"name": "page-limit", "type": "string", "required": false},
-                    {"name": "page-offset", "type": "string", "required": false}
+                    {"name": "page", "type": "int", "required": false},
+                    {"name": "page-size", "type": "string", "required": false}
                 ]
             })
         } else {

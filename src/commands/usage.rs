@@ -56,14 +56,21 @@ fn parse_view(view: &str) -> Result<MonthlyResourcesView> {
     }
 }
 
+pub const MONTHLY_RESOURCES_PAGING: crate::pagination::CursorSpec = crate::pagination::CursorSpec {
+    size: crate::pagination::PageSizeSpec {
+        default: None,
+        max: Some(100_000),
+    },
+};
+
 pub async fn monthly_resources(
     cfg: &Config,
     billing_dimension: String,
     month: String,
     view: String,
     include_descendants: bool,
-    limit: Option<i64>,
-    next_record_id: Option<String>,
+    cursor: Option<String>,
+    page_size: Option<i64>,
 ) -> Result<()> {
     let view = parse_view(&view)?;
     let api = crate::make_api!(UsageMeteringV2API, cfg);
@@ -72,10 +79,10 @@ pub async fn monthly_resources(
     if include_descendants {
         params = params.filter_include_descendants(true);
     }
-    if let Some(l) = limit {
+    if let Some(l) = page_size {
         params = params.page_limit(l);
     }
-    if let Some(c) = next_record_id {
+    if let Some(c) = cursor {
         params = params.page_next_record_id(c);
     }
 
@@ -124,8 +131,8 @@ mod tests {
             "2024-01".into(),
             "billable".into(),
             true,
-            Some(10),
             None,
+            Some(10),
         )
         .await;
         assert!(result.is_ok(), "{result:?}");
@@ -149,5 +156,23 @@ mod tests {
         .await;
         assert!(result.is_err());
         cleanup_env();
+    }
+
+    #[test]
+    fn test_monthly_resources_page_size_zero_rejected() {
+        let args = crate::pagination::CursorArgs {
+            cursor: None,
+            page_size: Some(0),
+        };
+        assert!(args.resolve(&super::MONTHLY_RESOURCES_PAGING).is_err());
+    }
+
+    #[test]
+    fn test_monthly_resources_page_size_over_max_rejected() {
+        let args = crate::pagination::CursorArgs {
+            cursor: None,
+            page_size: Some(100_001),
+        };
+        assert!(args.resolve(&super::MONTHLY_RESOURCES_PAGING).is_err());
     }
 }

@@ -8050,14 +8050,8 @@ enum UsageActions {
             help = "Include descendant organizations"
         )]
         include_descendants: bool,
-        #[arg(long, help = "Maximum number of resource records per page")]
-        limit: Option<i64>,
-        #[arg(
-            long,
-            name = "next-record-id",
-            help = "Pagination cursor from the previous response"
-        )]
-        next_record_id: Option<String>,
+        #[command(flatten)]
+        paging: pagination::CursorArgs,
     },
 }
 
@@ -19355,17 +19349,17 @@ async fn dispatch_parsed(
                     month,
                     view,
                     include_descendants,
-                    limit,
-                    next_record_id,
+                    paging,
                 } => {
+                    let p = paging.resolve(&commands::usage::MONTHLY_RESOURCES_PAGING)?;
                     commands::usage::monthly_resources(
                         &cfg,
                         billing_dimension,
                         month,
                         view,
                         include_descendants,
-                        limit,
-                        next_record_id,
+                        p.cursor.clone(),
+                        p.page_size_opt()?,
                     )
                     .await?;
                 }

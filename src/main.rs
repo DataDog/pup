@@ -3236,6 +3236,9 @@ enum Commands {
     ///   # Get hourly usage
     ///   pup usage hourly --from="2024-01-01" --to="2024-01-02"
     ///
+    ///   # Get hourly usage for a specific billing dimension
+    ///   pup usage hourly --from="1d" --billing-dimension=container
+    ///
     /// AUTHENTICATION:
     ///   Requires either OAuth2 authentication or API keys with billing permissions.
     #[command(verbatim_doc_comment)]
@@ -8026,6 +8029,12 @@ enum UsageActions {
             help = "End time (now, YYYY-MM, YYYY-MM-DD, YYYY-MM-DDThh, or RFC3339)"
         )]
         to: Option<String>,
+        #[arg(
+            long = "billing-dimension",
+            default_value = "api_usage",
+            help = "Billing dimension to report (e.g. api_usage, container, infra_host, ai_credits). Sent to the API as given; the \"_usage\" suffix is optional. See https://docs.datadoghq.com/api/latest/usage-metering/#get-usage-attribution-types for the full list."
+        )]
+        billing_dimension: String,
     },
 }
 
@@ -19315,8 +19324,12 @@ async fn dispatch_parsed(
                 UsageActions::Summary { from, to } => {
                     commands::usage::summary(&cfg, from, to).await?;
                 }
-                UsageActions::Hourly { from, to } => {
-                    commands::usage::hourly(&cfg, from, to).await?;
+                UsageActions::Hourly {
+                    from,
+                    to,
+                    billing_dimension,
+                } => {
+                    commands::usage::hourly(&cfg, from, to, billing_dimension).await?;
                 }
             }
         }

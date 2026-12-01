@@ -142,7 +142,7 @@ mod tests {
     #[tokio::test]
     async fn test_usage_monthly_resources_invalid_view() {
         let _lock = lock_env().await;
-        let mut s = mockito::Server::new_async().await;
+        let s = mockito::Server::new_async().await;
         let cfg = test_config(&s.url());
         let result = super::monthly_resources(
             &cfg,

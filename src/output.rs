@@ -206,6 +206,7 @@ const CURSOR_POINTERS: &[&str] = &[
     "/meta/after",
     "/meta/next_cursor",
     "/meta/pagination/next_page",
+    "/meta/pagination/next_record_id",
     "/page/next_cursor",
     "/data/next_cursor",
     "/next_cursor",
@@ -3030,6 +3031,12 @@ mod tests {
         assert_eq!(derive_cursor(&points).as_deref(), Some("tok"));
         let flaky = serde_json::json!({"data": [], "meta": {"pagination": {"next_page": "p2"}}});
         assert_eq!(derive_cursor(&flaky).as_deref(), Some("p2"));
+        let monthly =
+            serde_json::json!({"data": [], "meta": {"pagination": {"next_record_id": "r2"}}});
+        assert_eq!(derive_cursor(&monthly).as_deref(), Some("r2"));
+        let monthly_last =
+            serde_json::json!({"data": [], "meta": {"pagination": {"next_record_id": null}}});
+        assert!(derive_cursor(&monthly_last).is_none());
         let mcp = serde_json::json!({"status": "success", "data": {"next_cursor": "m2", "truncated": true}});
         assert_eq!(derive_cursor(&mcp).as_deref(), Some("m2"));
         assert!(derive_truncated(&mcp));

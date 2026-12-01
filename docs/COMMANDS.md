@@ -58,7 +58,7 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | idp | kinds (list, describe), entities (query), assist, find, owner, deps, register, migrate-schema | src/commands/idp/ | ✅ |
 | error-tracking | issues (search, get) | src/commands/error_tracking.rs | ✅ |
 | scorecards | rules (list, create, update, delete), outcomes (list, batch-create) | src/commands/scorecards.rs | ✅ |
-| usage | summary, hourly | src/commands/usage.rs | ✅ |
+| usage | summary, hourly, monthly-resources | src/commands/usage.rs | ✅ |
 | apm | services (list, stats, operations, resources), entities (list), dependencies (list), flow-map, troubleshooting (list), service-config (get), service-library-config (get) | src/commands/apm.rs | ✅ |
 | containers | list, images (list) | src/commands/containers.rs | ✅ |
 | costs | datadog (projected, attribution, by-org, aws-config, azure-config, gcp-config), ccm (custom-costs, tag-descriptions, tag-metadata, tags, tag-keys, budgets, commitments) | src/commands/cost.rs, src/commands/cost_ccm.rs | ✅ |
@@ -305,7 +305,7 @@ pup infrastructure hosts list
 - **app-keys** - Application key management (list, get, create, update, delete)
 
 ### Cost & Usage
-- **usage** - Usage and billing (summary, hourly)
+- **usage** - Usage and billing (summary, hourly, monthly-resources)
 - **costs** - Cost management: `datadog` subgroup (projected, attribution, by-org, aws-config, azure-config, gcp-config), `ccm` subgroup (custom-costs, tag-descriptions, tag-metadata, tags, tag-keys, budgets, commitments), and `anomalies` subgroup (list)
 
 ### Configuration & Data Management

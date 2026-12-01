@@ -3226,6 +3226,7 @@ enum Commands {
     /// CAPABILITIES:
     ///   • View usage summary
     ///   • Get hourly usage
+    ///   • Get monthly resources usage
     ///   • Track usage by product
     ///   • Monitor cost attribution
     ///
@@ -3238,6 +3239,9 @@ enum Commands {
     ///
     ///   # Get hourly usage for a specific billing dimension
     ///   pup usage hourly --from="1d" --billing-dimension=container
+    ///
+    ///   # Get monthly resources for a billing dimension
+    ///   pup usage monthly-resources --billing-dimension=infra_host --month=2024-01
     ///
     /// AUTHENTICATION:
     ///   Requires either OAuth2 authentication or API keys with billing permissions.
@@ -8035,6 +8039,28 @@ enum UsageActions {
             help = "Billing dimension to report (e.g. api_usage, container, infra_host, ai_credits). Sent to the API as given; the \"_usage\" suffix is optional. See https://docs.datadoghq.com/api/latest/usage-metering/#get-usage-attribution-types for the full list."
         )]
         billing_dimension: String,
+    },
+    /// Get monthly resources usage for a billing dimension
+    #[command(name = "monthly-resources")]
+    MonthlyResources {
+        #[arg(
+            long,
+            name = "billing-dimension",
+            help = "Billing dimension (e.g. infra_host)"
+        )]
+        billing_dimension: String,
+        #[arg(long, help = "Month to query (YYYY-MM)")]
+        month: String,
+        #[arg(long, default_value = "billable", help = "View: billable or all")]
+        view: String,
+        #[arg(
+            long,
+            name = "include-descendants",
+            help = "Include descendant organizations"
+        )]
+        include_descendants: bool,
+        #[command(flatten)]
+        paging: pagination::CursorArgs,
     },
 }
 
@@ -19330,6 +19356,25 @@ async fn dispatch_parsed(
                     billing_dimension,
                 } => {
                     commands::usage::hourly(&cfg, from, to, billing_dimension).await?;
+                }
+                UsageActions::MonthlyResources {
+                    billing_dimension,
+                    month,
+                    view,
+                    include_descendants,
+                    paging,
+                } => {
+                    let p = paging.resolve(&commands::usage::MONTHLY_RESOURCES_PAGING)?;
+                    commands::usage::monthly_resources(
+                        &cfg,
+                        billing_dimension,
+                        month,
+                        view,
+                        include_descendants,
+                        p.cursor.clone(),
+                        p.page_size_opt()?,
+                    )
+                    .await?;
                 }
             }
         }

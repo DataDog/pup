@@ -61,6 +61,7 @@ rum.retention-filters.delete
 rum.retention-filters.get
 rum.retention-filters.list
 rum.retention-filters.order
+rum.retention-filters.suggestions
 rum.retention-filters.update
 rum.retention-quotas.delete
 rum.retention-quotas.get

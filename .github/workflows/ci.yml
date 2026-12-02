@@ -284,6 +284,32 @@ jobs:
           echo "Browser WASM:"
           ls -lh pkg/pup_wasm_bg.wasm
 
+  # Verify that any bumped datadog-api-client git dependency points to a commit
+  # on the main branch of DataDog/datadog-api-client-rust. Kept out of
+  # report.needs so datadog-api-spec/generated/* PRs can still report unit test
+  # status before datadog-api-client-rust merges to main and updates the pin.
+  check-api-client-rev:
+    name: Check datadog-api-client rev on main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch PR base commit
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
+      - name: Test check script
+        run: python3 -m unittest -v scripts/test_check_api_client_rev.py
+      - name: Verify datadog-api-client commit is on main
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            python3 scripts/check_api_client_rev.py --base "$BASE_SHA"
+          else
+            python3 scripts/check_api_client_rev.py
+          fi
+
   report:
     name: Report status to datadog-api-spec
     runs-on: ubuntu-latest

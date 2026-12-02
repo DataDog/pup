@@ -21,7 +21,6 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 
 | Domain | Subcommands | File | Status |
 |--------|-------------|------|--------|
-| acp | serve | src/commands/acp.rs | ✅ |
 | auth | login, logout, status, token, refresh | src/commands/auth.rs | ✅ |
 | metrics | query, list, search, timeseries, metadata, tags, submit | src/commands/metrics.rs | ✅ |
 | logs | search, list, aggregate, patterns, saved-views (list, get, create, delete) | src/commands/logs.rs | ✅ |
@@ -420,15 +419,9 @@ Constraints worth knowing before relying on these:
   - `--assignee <UUID>` — filter by user UUID assignee
   - These flags are independent of the existing `--track`/`--persona` mutual exclusion
 
-### v0.34.1 — ACP Server (Datadog AI Agent Integration)
+### v0.34.1 — ACP Server (Removed)
 
-- ✅ **acp** (new) — Local ACP + OpenAI-compatible server that proxies to Datadog Bits AI
-  - `serve` — Start the server (default port 9099)
-  - `serve --agent-id <uuid>` — Target a specific Datadog Bits AI agent (auto-discovers if omitted)
-  - `serve --port 8080 --host 0.0.0.0` — Custom bind address
-  - Implements [Agent Communication Protocol (ACP)](https://agentcommunicationprotocol.dev/) at `POST /runs` and `POST /runs/stream`
-  - Also exposes OpenAI-compatible `POST /chat/completions` and `GET /models` for tools like [opencode](https://opencode.ai)
-  - Requires OAuth2 (`pup auth login`) with `notebooks_read` + `notebooks_write` scopes
+- ❌ **acp** (removed) — `acp serve` was removed because the underlying unstable Datadog Bits AI endpoint it proxied to was deprecated. This entry is retained for historical reference only.
 
 ### v0.33.4 — IDP Commands for Service Catalog
 

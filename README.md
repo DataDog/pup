@@ -710,39 +710,6 @@ Pup ships plugin manifest files for several AI coding assistants:
 # marketplaces in that format; its version follows the CLI's release)
 ```
 
-## ACP Server
-
-`pup acp serve` turns pup into a local AI agent server, letting coding tools talk directly to Datadog Bits AI. It supports two protocols:
-
-- **[ACP](https://agentcommunicationprotocol.dev/)** — Agent Communication Protocol for ACP-native clients
-- **OpenAI-compatible** — `POST /chat/completions` for [opencode](https://opencode.ai), Cursor, and any `@ai-sdk/openai-compatible` client
-
-```bash
-# Start the server (auto-discovers your first Datadog AI agent)
-pup acp serve
-
-# Or target a specific agent
-pup acp serve --agent-id <uuid> --port 9099
-```
-
-Point any OpenAI-compatible client at `http://127.0.0.1:9099` to start asking questions about your Datadog environment.
-
-**opencode** (`~/Library/Application Support/opencode/opencode.jsonc`):
-```jsonc
-{
-  "provider": {
-    "datadog": {
-      "name": "Datadog AI",
-      "npm": "@ai-sdk/openai-compatible",
-      "models": { "datadog-ai": { "name": "Datadog AI Agent" } },
-      "options": { "baseURL": "http://127.0.0.1:9099" }
-    }
-  }
-}
-```
-
-See [docs/EXAMPLES.md#acp-server](docs/EXAMPLES.md) for full usage details.
-
 ## Development
 
 ```bash

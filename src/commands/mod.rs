@@ -1,4 +1,3 @@
-pub mod acp;
 pub mod agent;
 pub mod agentless_scanning;
 pub mod alias;
@@ -18,7 +17,6 @@ pub mod auth;
     generated_op = "authn-mappings.delete"
 )))]
 pub mod authn_mappings;
-pub mod bits;
 pub mod cases;
 pub mod change_management;
 pub mod change_stories;
@@ -73,7 +71,6 @@ pub mod infrastructure;
 pub mod integrations;
 pub mod investigations;
 pub mod kafka;
-pub mod lassie;
 pub mod llm_obs;
 pub mod logs;
 pub mod logs_restriction;

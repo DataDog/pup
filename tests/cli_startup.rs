@@ -37,6 +37,55 @@ fn invalid_command_reports_a_cli_error() {
 }
 
 #[test]
+fn removed_bits_and_acp_commands_report_unrecognized_subcommand() {
+    for args in [vec!["bits", "ask", "hello"], vec!["acp", "serve"]] {
+        let output = run(&args);
+        assert_eq!(output.status.code(), Some(2), "args: {args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"),
+            "args: {args:?}"
+        );
+    }
+}
+
+#[test]
+fn investigations_help_still_succeeds() {
+    let output = run(&["investigations", "--help"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn help_and_agent_surface_omit_removed_bits_and_acp_commands() {
+    let help = run(&["--help"]);
+    assert!(help.status.success());
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(!help.lines().any(|line| {
+        let command = line.trim_start();
+        command == "bits"
+            || command.starts_with("bits ")
+            || command == "acp"
+            || command.starts_with("acp ")
+    }));
+
+    let surface = run(&["agent", "surface"]);
+    assert!(surface.status.success());
+    let document: serde_json::Value =
+        serde_json::from_slice(&surface.stdout).expect("surface output must be valid JSON");
+    let names: Vec<&str> = document["commands"]
+        .as_array()
+        .expect("surface must contain commands")
+        .iter()
+        .filter_map(|command| command["name"].as_str())
+        .collect();
+    assert!(!names.contains(&"bits"), "surface commands: {names:?}");
+    assert!(!names.contains(&"acp"), "surface commands: {names:?}");
+}
+
+#[test]
 fn api_help_points_to_live_documentation() {
     let output = run(&["api", "--help"]);
     assert!(output.status.success());

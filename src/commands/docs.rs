@@ -66,7 +66,7 @@ pub async fn ask(question: &str, out: &mut impl Write) -> Result<()> {
     let mut saw_done = false;
     let mut writer = AnswerWriter::new(out);
 
-    // SSE framing follows the same pattern as bits.rs: accumulate chunks,
+    // SSE framing: accumulate chunks,
     // split on \n\n event boundaries, strip "data: " prefix per line.
     'outer: while let Some(chunk_result) = bytes_stream.next().await {
         let chunk = chunk_result.map_err(|e| anyhow::anyhow!("Stream read error: {e}"))?;

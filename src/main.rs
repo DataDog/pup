@@ -920,8 +920,11 @@ enum Commands {
     ///   • View cloud metrics
     ///
     /// EXAMPLES:
-    ///   # List AWS integrations
+    ///   # List AWS integrations (v2 API)
     ///   pup cloud aws list
+    ///
+    ///   # List available AWS CloudWatch namespaces
+    ///   pup cloud aws namespaces list
     ///
     ///   # List GCP integrations
     ///   pup cloud gcp list
@@ -7191,7 +7194,103 @@ enum CloudActions {
 
 #[derive(Subcommand)]
 enum CloudAwsActions {
-    /// List AWS integrations
+    /// List AWS account integrations (v2 API)
+    List {
+        #[arg(long, help = "Filter by AWS account ID")]
+        aws_account_id: Option<String>,
+    },
+    /// Get an AWS account integration by config ID
+    Get { config_id: String },
+    /// Create an AWS account integration
+    Create {
+        #[arg(long, help = "JSON file with AWSAccountCreateRequest body (required)")]
+        file: String,
+    },
+    /// Update an AWS account integration
+    Update {
+        config_id: String,
+        #[arg(long, help = "JSON file with AWSAccountUpdateRequest body (required)")]
+        file: String,
+    },
+    /// Delete an AWS account integration
+    Delete { config_id: String },
+    /// List available AWS CloudWatch namespaces
+    Namespaces {
+        #[command(subcommand)]
+        action: CloudAwsNamespacesActions,
+    },
+    /// Generate a new external ID for IAM role-based auth
+    ExternalId {
+        #[command(subcommand)]
+        action: CloudAwsExternalIdActions,
+    },
+    /// Show the IAM permissions required by the AWS integration
+    IamPermissions {
+        #[arg(
+            long,
+            default_value = "all",
+            help = "Permission set: all, standard, resource-collection"
+        )]
+        scope: String,
+    },
+    /// Manage Amazon EventBridge sources
+    EventBridge {
+        #[command(subcommand)]
+        action: CloudAwsEventBridgeActions,
+    },
+    /// AWS log collection
+    Logs {
+        #[command(subcommand)]
+        action: CloudAwsLogsActions,
+    },
+}
+
+#[derive(Subcommand)]
+enum CloudAwsNamespacesActions {
+    /// List available AWS CloudWatch namespaces
+    List,
+}
+
+#[derive(Subcommand)]
+enum CloudAwsExternalIdActions {
+    /// Generate a new AWS external ID
+    Create,
+}
+
+#[derive(Subcommand)]
+enum CloudAwsEventBridgeActions {
+    /// List EventBridge sources
+    List,
+    /// Create an EventBridge source
+    Create {
+        #[arg(
+            long,
+            help = "JSON file with AWSEventBridgeCreateRequest body (required)"
+        )]
+        file: String,
+    },
+    /// Delete an EventBridge source
+    Delete {
+        #[arg(
+            long,
+            help = "JSON file with AWSEventBridgeDeleteRequest body (required)"
+        )]
+        file: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum CloudAwsLogsActions {
+    /// AWS services that support log collection
+    Services {
+        #[command(subcommand)]
+        action: CloudAwsLogsServicesActions,
+    },
+}
+
+#[derive(Subcommand)]
+enum CloudAwsLogsServicesActions {
+    /// List AWS services that can send logs to Datadog
     List,
 }
 
@@ -18765,7 +18864,52 @@ async fn dispatch_parsed(
             cfg.validate_auth()?;
             match action {
                 CloudActions::Aws { action } => match action {
-                    CloudAwsActions::List => commands::cloud::aws_list(&cfg).await?,
+                    CloudAwsActions::List { aws_account_id } => {
+                        commands::cloud::aws_list(&cfg, aws_account_id).await?;
+                    }
+                    CloudAwsActions::Get { config_id } => {
+                        commands::cloud::aws_get(&cfg, &config_id).await?;
+                    }
+                    CloudAwsActions::Create { file } => {
+                        commands::cloud::aws_create(&cfg, &file).await?;
+                    }
+                    CloudAwsActions::Update { config_id, file } => {
+                        commands::cloud::aws_update(&cfg, &config_id, &file).await?;
+                    }
+                    CloudAwsActions::Delete { config_id } => {
+                        commands::cloud::aws_delete(&cfg, &config_id).await?;
+                    }
+                    CloudAwsActions::Namespaces { action } => match action {
+                        CloudAwsNamespacesActions::List => {
+                            commands::cloud::aws_namespaces_list(&cfg).await?;
+                        }
+                    },
+                    CloudAwsActions::ExternalId { action } => match action {
+                        CloudAwsExternalIdActions::Create => {
+                            commands::cloud::aws_external_id_create(&cfg).await?;
+                        }
+                    },
+                    CloudAwsActions::IamPermissions { scope } => {
+                        commands::cloud::aws_iam_permissions(&cfg, &scope).await?;
+                    }
+                    CloudAwsActions::EventBridge { action } => match action {
+                        CloudAwsEventBridgeActions::List => {
+                            commands::cloud::aws_event_bridge_list(&cfg).await?;
+                        }
+                        CloudAwsEventBridgeActions::Create { file } => {
+                            commands::cloud::aws_event_bridge_create(&cfg, &file).await?;
+                        }
+                        CloudAwsEventBridgeActions::Delete { file } => {
+                            commands::cloud::aws_event_bridge_delete(&cfg, &file).await?;
+                        }
+                    },
+                    CloudAwsActions::Logs { action } => match action {
+                        CloudAwsLogsActions::Services { action } => match action {
+                            CloudAwsLogsServicesActions::List => {
+                                commands::cloud::aws_logs_services_list(&cfg).await?;
+                            }
+                        },
+                    },
                 },
                 CloudActions::Gcp { action } => match action {
                     CloudGcpActions::List => commands::cloud::gcp_list(&cfg).await?,

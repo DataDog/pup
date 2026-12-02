@@ -7201,28 +7201,10 @@ enum CloudAwsActions {
     },
     /// Get an AWS account integration by config ID
     Get { config_id: String },
-    /// Create an AWS account integration
-    Create {
-        #[arg(long, help = "JSON file with AWSAccountCreateRequest body (required)")]
-        file: String,
-    },
-    /// Update an AWS account integration
-    Update {
-        config_id: String,
-        #[arg(long, help = "JSON file with AWSAccountUpdateRequest body (required)")]
-        file: String,
-    },
-    /// Delete an AWS account integration
-    Delete { config_id: String },
     /// List available AWS CloudWatch namespaces
     Namespaces {
         #[command(subcommand)]
         action: CloudAwsNamespacesActions,
-    },
-    /// Generate a new external ID for IAM role-based auth
-    ExternalId {
-        #[command(subcommand)]
-        action: CloudAwsExternalIdActions,
     },
     /// Show the IAM permissions required by the AWS integration
     IamPermissions {
@@ -7252,31 +7234,9 @@ enum CloudAwsNamespacesActions {
 }
 
 #[derive(Subcommand)]
-enum CloudAwsExternalIdActions {
-    /// Generate a new AWS external ID
-    Create,
-}
-
-#[derive(Subcommand)]
 enum CloudAwsEventBridgeActions {
     /// List EventBridge sources
     List,
-    /// Create an EventBridge source
-    Create {
-        #[arg(
-            long,
-            help = "JSON file with AWSEventBridgeCreateRequest body (required)"
-        )]
-        file: String,
-    },
-    /// Delete an EventBridge source
-    Delete {
-        #[arg(
-            long,
-            help = "JSON file with AWSEventBridgeDeleteRequest body (required)"
-        )]
-        file: String,
-    },
 }
 
 #[derive(Subcommand)]
@@ -18870,23 +18830,9 @@ async fn dispatch_parsed(
                     CloudAwsActions::Get { config_id } => {
                         commands::cloud::aws_get(&cfg, &config_id).await?;
                     }
-                    CloudAwsActions::Create { file } => {
-                        commands::cloud::aws_create(&cfg, &file).await?;
-                    }
-                    CloudAwsActions::Update { config_id, file } => {
-                        commands::cloud::aws_update(&cfg, &config_id, &file).await?;
-                    }
-                    CloudAwsActions::Delete { config_id } => {
-                        commands::cloud::aws_delete(&cfg, &config_id).await?;
-                    }
                     CloudAwsActions::Namespaces { action } => match action {
                         CloudAwsNamespacesActions::List => {
                             commands::cloud::aws_namespaces_list(&cfg).await?;
-                        }
-                    },
-                    CloudAwsActions::ExternalId { action } => match action {
-                        CloudAwsExternalIdActions::Create => {
-                            commands::cloud::aws_external_id_create(&cfg).await?;
                         }
                     },
                     CloudAwsActions::IamPermissions { scope } => {
@@ -18895,12 +18841,6 @@ async fn dispatch_parsed(
                     CloudAwsActions::EventBridge { action } => match action {
                         CloudAwsEventBridgeActions::List => {
                             commands::cloud::aws_event_bridge_list(&cfg).await?;
-                        }
-                        CloudAwsEventBridgeActions::Create { file } => {
-                            commands::cloud::aws_event_bridge_create(&cfg, &file).await?;
-                        }
-                        CloudAwsEventBridgeActions::Delete { file } => {
-                            commands::cloud::aws_event_bridge_delete(&cfg, &file).await?;
                         }
                     },
                     CloudAwsActions::Logs { action } => match action {

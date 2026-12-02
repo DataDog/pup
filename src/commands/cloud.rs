@@ -7,8 +7,7 @@ use datadog_api_client::datadogV2::api_aws_integration::{
 use datadog_api_client::datadogV2::api_aws_logs_integration::AWSLogsIntegrationAPI;
 use datadog_api_client::datadogV2::api_oci_integration::OCIIntegrationAPI;
 use datadog_api_client::datadogV2::model::{
-    AWSAccountCreateRequest, AWSAccountUpdateRequest, AWSEventBridgeCreateRequest,
-    AWSEventBridgeDeleteRequest, CreateTenancyConfigRequest, UpdateTenancyConfigRequest,
+    CreateTenancyConfigRequest, UpdateTenancyConfigRequest,
 };
 
 use crate::config::Config;
@@ -40,50 +39,12 @@ pub async fn aws_get(cfg: &Config, config_id: &str) -> Result<()> {
     formatter::output(cfg, &resp)
 }
 
-pub async fn aws_create(cfg: &Config, file: &str) -> Result<()> {
-    let api = make_aws_api(cfg);
-    let body: AWSAccountCreateRequest = crate::util::read_json_file(file)?;
-    let resp = api
-        .create_aws_account(body)
-        .await
-        .map_err(|e| anyhow::anyhow!("failed to create AWS account: {e:?}"))?;
-    formatter::output(cfg, &resp)
-}
-
-pub async fn aws_update(cfg: &Config, config_id: &str, file: &str) -> Result<()> {
-    let api = make_aws_api(cfg);
-    let body: AWSAccountUpdateRequest = crate::util::read_json_file(file)?;
-    let resp = api
-        .update_aws_account(config_id.to_string(), body)
-        .await
-        .map_err(|e| anyhow::anyhow!("failed to update AWS account: {e:?}"))?;
-    formatter::output(cfg, &resp)
-}
-
-pub async fn aws_delete(cfg: &Config, config_id: &str) -> Result<()> {
-    let api = make_aws_api(cfg);
-    api.delete_aws_account(config_id.to_string())
-        .await
-        .map_err(|e| anyhow::anyhow!("failed to delete AWS account: {e:?}"))?;
-    println!("AWS account config '{config_id}' deleted.");
-    Ok(())
-}
-
 pub async fn aws_namespaces_list(cfg: &Config) -> Result<()> {
     let api = make_aws_api(cfg);
     let resp = api
         .list_aws_namespaces()
         .await
         .map_err(|e| anyhow::anyhow!("failed to list AWS namespaces: {e:?}"))?;
-    formatter::output(cfg, &resp)
-}
-
-pub async fn aws_external_id_create(cfg: &Config) -> Result<()> {
-    let api = make_aws_api(cfg);
-    let resp = api
-        .create_new_aws_external_id()
-        .await
-        .map_err(|e| anyhow::anyhow!("failed to generate AWS external ID: {e:?}"))?;
     formatter::output(cfg, &resp)
 }
 
@@ -124,26 +85,6 @@ pub async fn aws_event_bridge_list(cfg: &Config) -> Result<()> {
         .list_aws_event_bridge_sources()
         .await
         .map_err(|e| anyhow::anyhow!("failed to list AWS EventBridge sources: {e:?}"))?;
-    formatter::output(cfg, &resp)
-}
-
-pub async fn aws_event_bridge_create(cfg: &Config, file: &str) -> Result<()> {
-    let api = make_aws_api(cfg);
-    let body: AWSEventBridgeCreateRequest = crate::util::read_json_file(file)?;
-    let resp = api
-        .create_aws_event_bridge_source(body)
-        .await
-        .map_err(|e| anyhow::anyhow!("failed to create AWS EventBridge source: {e:?}"))?;
-    formatter::output(cfg, &resp)
-}
-
-pub async fn aws_event_bridge_delete(cfg: &Config, file: &str) -> Result<()> {
-    let api = make_aws_api(cfg);
-    let body: AWSEventBridgeDeleteRequest = crate::util::read_json_file(file)?;
-    let resp = api
-        .delete_aws_event_bridge_source(body)
-        .await
-        .map_err(|e| anyhow::anyhow!("failed to delete AWS EventBridge source: {e:?}"))?;
     formatter::output(cfg, &resp)
 }
 
@@ -324,14 +265,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cloud_aws_get_and_delete() {
+    async fn test_cloud_aws_read_commands() {
         let _lock = lock_env().await;
         let mut s = mockito::Server::new_async().await;
         let cfg = test_config(&s.url());
         mock_all(&mut s, r#"{"data": {}}"#).await;
         let _ = super::aws_get(&cfg, "cfg-id").await;
-        let _ = super::aws_delete(&cfg, "cfg-id").await;
-        let _ = super::aws_external_id_create(&cfg).await;
         let _ = super::aws_event_bridge_list(&cfg).await;
         let _ = super::aws_iam_permissions(&cfg, "standard").await;
         assert!(super::aws_iam_permissions(&cfg, "bogus").await.is_err());

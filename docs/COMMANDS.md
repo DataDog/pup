@@ -72,7 +72,7 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | llm-obs | projects (create, list), experiments (create, list, update, delete, summary, events (list, get, submit), metric-values, dimension-values), datasets (create, list, batch-update, clone, restore, records, records-add, records-all, records-full), spans (search), patterns (configs (list, get, create, update), runs (list, status), topics, topics-with-points, points), agent-insights (list, get, update-status, submit-feedback), annotation-queues (create, list, update, delete, interactions (add, delete, list), schema (get, update), annotations (upsert, delete)), model-pricing | src/commands/llm_obs.rs | ✅ |
 | reference-tables | list, get, create, batch-query | src/commands/reference_tables.rs | ✅ |
 | network | flows list, devices (list, get, interfaces, tags), interfaces (list, update) | src/commands/network.rs | ✅ |
-| cloud | aws (list, get, create, update, delete, namespaces, external-id, iam-permissions, event-bridge, logs services; v2 API), gcp, azure, oci | src/commands/cloud.rs | ✅ |
+| cloud | aws, gcp, azure, oci | src/commands/cloud.rs | ✅ |
 | integrations | list (--configured, --available, --broken, --manageable, --search), slack, pagerduty, webhooks, jira, servicenow, google-chat, ms-teams, okta, cloudflare, databricks, elastic-cloud, snowflake, twilio, confluent-cloud, fastly, statuspage | src/commands/integrations.rs | ✅ |
 | misc | ip-ranges, status | src/commands/misc.rs | ✅ |
 | cases | create, get, search, count, aggregate, assign, unassign, archive, update-*, comments, watchers, links, views, types, custom-attributes, projects (automation-rules, notification-rules, favorites), jira, servicenow, incidents, notebooks, insights, move | src/commands/cases.rs | ✅ |

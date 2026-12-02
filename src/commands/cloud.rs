@@ -14,10 +14,6 @@ use datadog_api_client::datadogV2::model::{
 use crate::config::Config;
 use crate::formatter;
 
-// ---------------------------------------------------------------------------
-// AWS integration (v2: /api/v2/integration/aws/*)
-// ---------------------------------------------------------------------------
-
 fn make_aws_api(cfg: &Config) -> AWSIntegrationAPI {
     crate::make_api!(AWSIntegrationAPI, cfg)
 }

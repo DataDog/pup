@@ -23,7 +23,8 @@ const NODE_DOWNLOAD_URL: &str = "https://nodejs.org/en/download";
 // Every scope AI Setup needs, including ones already in pup's defaults: a session made
 // from a custom `scopes` config can lack them, and needs_login only checks this list.
 pub const LOGIN_EXTRA_SCOPES: &str = "api_keys_read,apm_read,hosts_read,incident_read,\
-    logs_read_data,metrics_read,product_analytics_apps_write,rum_apps_read,rum_apps_write";
+    integrations_read,logs_read_data,manage_integrations,metrics_read,\
+    product_analytics_apps_write,repo_info_read,rum_apps_read,rum_apps_write";
 const TELEMETRY_TIMEOUT: Duration = Duration::from_secs(2);
 const TELEMETRY_EVENT: &str = "setup_prerequisite_missing";
 const TELEMETRY_SERVICE: &str = "setup-cli";
@@ -878,6 +879,7 @@ mod tests {
         let no_rum_write = without("rum_apps_write");
         let no_pa_write = without("product_analytics_apps_write");
         let no_api_keys = without("api_keys_read");
+        let no_repo_info_read = without("repo_info_read");
         let cases = [
             (None, false),
             (Some(all.as_str()), false),
@@ -885,6 +887,7 @@ mod tests {
             (Some(no_rum_write.as_str()), true),
             (Some(no_pa_write.as_str()), true),
             (Some(no_api_keys.as_str()), true),
+            (Some(no_repo_info_read.as_str()), true),
             (Some("apm_read dashboards_read"), true),
             (Some(""), true),
         ];

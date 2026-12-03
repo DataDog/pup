@@ -243,7 +243,7 @@ pub async fn connections_get(cfg: &Config, connection_id: &str) -> Result<()> {
     formatter::output(cfg, &resp)
 }
 
-#[cfg(not(generated_op = "workflows.connections.create"))]
+#[cfg(not(generated_op = "action.connections.create"))]
 pub async fn connections_create(cfg: &Config, file: &str) -> Result<()> {
     let body: datadog_api_client::datadogV2::model::CreateActionConnectionRequest =
         util::read_json_file(file)?;
@@ -255,7 +255,7 @@ pub async fn connections_create(cfg: &Config, file: &str) -> Result<()> {
     formatter::output(cfg, &resp)
 }
 
-#[cfg(not(generated_op = "workflows.connections.update"))]
+#[cfg(not(generated_op = "action.connections.update"))]
 pub async fn connections_update(cfg: &Config, connection_id: &str, file: &str) -> Result<()> {
     let body: datadog_api_client::datadogV2::model::UpdateActionConnectionRequest =
         util::read_json_file(file)?;
@@ -344,7 +344,7 @@ mod tests {
             .contains("failed to parse JSON"));
     }
 
-    #[cfg(not(generated_op = "workflows.connections.create"))]
+    #[cfg(not(generated_op = "action.connections.create"))]
     #[tokio::test]
     async fn test_connections_create_file_auth_and_errors() {
         let _lock = lock_env().await;
@@ -393,7 +393,7 @@ mod tests {
         cleanup_env();
     }
 
-    #[cfg(not(generated_op = "workflows.connections.update"))]
+    #[cfg(not(generated_op = "action.connections.update"))]
     #[tokio::test]
     async fn test_connections_update_file_auth_and_errors() {
         let _lock = lock_env().await;

@@ -8,10 +8,10 @@ const CONNECTIONS: &str = "/api/v2/actions/connections";
 const GROUPS: &str = "/api/v2/actions/connections/groups";
 const POLICIES: &str = "/api/v2/actions/execution-policies";
 #[cfg(not(all(
-    generated_op = "action-platform.app-key-registrations.list",
-    generated_op = "action-platform.app-key-registrations.get",
-    generated_op = "action-platform.app-key-registrations.register",
-    generated_op = "action-platform.app-key-registrations.unregister"
+    generated_op = "action.app-key-registrations.list",
+    generated_op = "action.app-key-registrations.get",
+    generated_op = "action.app-key-registrations.register",
+    generated_op = "action.app-key-registrations.unregister"
 )))]
 const APP_KEYS: &str = "/api/v2/actions/app_key_registrations";
 const CATALOG: &str = "/api/v2/workflow_actions";
@@ -221,12 +221,12 @@ pub(crate) async fn connections_list(cfg: &Config, page: Page) -> Result<()> {
 impl ConnectionGroups {
     fn operation(self) -> Result<Operation> {
         Ok(match self {
-            Self::List(page) => Operation::new("GET", format!("{GROUPS}/")).query(page.query()),
+            Self::List(page) => Operation::new("GET", GROUPS).query(page.query()),
             Self::Get {
                 connection_group_id,
                 query,
             } => Operation::new("GET", member(GROUPS, &connection_group_id)?).query(query.values),
-            Self::Create { file } => Operation::new("POST", format!("{GROUPS}/")).file(file),
+            Self::Create { file } => Operation::new("POST", GROUPS).file(file),
             Self::Update {
                 connection_group_id,
                 file,
@@ -286,6 +286,9 @@ impl Runners {
 impl crate::ActionPlatformActions {
     pub(crate) async fn run(self, cfg: &Config) -> Result<()> {
         let operation = match self {
+            Self::Connections { action } => {
+                return crate::run_action_platform_connections(cfg, action).await
+            }
             Self::ConnectionGroups { action } => action.operation()?,
             Self::ExecutionPolicies { action } => action.operation()?,
             Self::Catalog { action } => {
@@ -298,12 +301,10 @@ impl crate::ActionPlatformActions {
                 return action.operation()?.run(&api_cfg).await;
             }
             Self::SavedActions { action } => action.operation()?,
-            Self::Runners { action } => action.operation()?,
+            Self::PrivateActionRunners { action } => action.operation()?,
             Self::AppKeyRegistrations { action } => return action.run(cfg).await,
-            #[cfg(generated_tag = "action-platform")]
-            Self::Generated(action) => {
-                return crate::generated::action_platform::run(cfg, action).await
-            }
+            #[cfg(generated_tag = "action")]
+            Self::Generated(action) => return crate::generated::action::run(cfg, action).await,
         };
         operation.run(cfg).await
     }
@@ -312,7 +313,7 @@ impl crate::ActionPlatformActions {
 impl crate::AppKeyRegistrationActions {
     async fn run(self, cfg: &Config) -> Result<()> {
         match self {
-            #[cfg(not(generated_op = "action-platform.app-key-registrations.list"))]
+            #[cfg(not(generated_op = "action.app-key-registrations.list"))]
             Self::List {
                 page_size,
                 page_number,
@@ -332,27 +333,27 @@ impl crate::AppKeyRegistrationActions {
                     .run(cfg)
                     .await
             }
-            #[cfg(not(generated_op = "action-platform.app-key-registrations.get"))]
+            #[cfg(not(generated_op = "action.app-key-registrations.get"))]
             Self::Get { app_key_id } => {
                 Operation::new("GET", member(APP_KEYS, &app_key_id)?)
                     .run(cfg)
                     .await
             }
-            #[cfg(not(generated_op = "action-platform.app-key-registrations.register"))]
+            #[cfg(not(generated_op = "action.app-key-registrations.register"))]
             Self::Register { app_key_id } => {
                 Operation::new("PUT", member(APP_KEYS, &app_key_id)?)
                     .run(cfg)
                     .await
             }
-            #[cfg(not(generated_op = "action-platform.app-key-registrations.unregister"))]
+            #[cfg(not(generated_op = "action.app-key-registrations.unregister"))]
             Self::Unregister { app_key_id } => {
                 Operation::new("DELETE", member(APP_KEYS, &app_key_id)?)
                     .run(cfg)
                     .await
             }
-            #[cfg(generated_subtag = "action-platform/app-key-registrations")]
+            #[cfg(generated_subtag = "action/app-key-registrations")]
             Self::Generated(action) => {
-                crate::generated::action_platform::app_key_registrations::run(cfg, action).await
+                crate::generated::action::app_key_registrations::run(cfg, action).await
             }
         }
     }
@@ -365,33 +366,14 @@ mod tests {
     use clap::Parser;
     use mockito::Matcher;
 
-    struct Invocation(crate::Commands);
-
-    impl Invocation {
-        async fn run(self, cfg: &Config) -> Result<()> {
-            match self.0 {
-                crate::Commands::ActionPlatform { action } => action.run(cfg).await,
-                crate::Commands::Workflows {
-                    action:
-                        crate::WorkflowActions::Connections {
-                            action: crate::WorkflowConnectionActions::List(page),
-                        },
-                } => connections_list(cfg, page).await,
-                _ => panic!("unexpected command"),
-            }
-        }
-    }
-
-    fn parse(args: &[&str]) -> Invocation {
-        let prefix = if args[0] == "connections" {
-            "workflows"
-        } else {
-            "action-platform"
-        };
+    fn parse(args: &[&str]) -> crate::ActionPlatformActions {
         let cli =
-            crate::Cli::try_parse_from(["pup", prefix].into_iter().chain(args.iter().copied()))
+            crate::Cli::try_parse_from(["pup", "action"].into_iter().chain(args.iter().copied()))
                 .unwrap();
-        Invocation(cli.command)
+        match cli.command {
+            crate::Commands::ActionPlatform { action } => action,
+            _ => panic!("expected action"),
+        }
     }
 
     fn cases() -> Vec<(Vec<&'static str>, &'static str, &'static str)> {
@@ -404,7 +386,7 @@ mod tests {
             (
                 vec!["connection-groups", "list"],
                 "GET",
-                "/api/v2/actions/connections/groups/",
+                "/api/v2/actions/connections/groups",
             ),
             (
                 vec!["connection-groups", "get", "id"],
@@ -414,7 +396,7 @@ mod tests {
             (
                 vec!["connection-groups", "create"],
                 "POST",
-                "/api/v2/actions/connections/groups/",
+                "/api/v2/actions/connections/groups",
             ),
             (
                 vec!["connection-groups", "update", "id"],
@@ -458,9 +440,13 @@ mod tests {
                 "DELETE",
                 "/api/v2/saved_action/id",
             ),
-            (vec!["runners", "list"], "GET", "/api/v2/on_prem_runners"),
             (
-                vec!["runners", "delete", "id"],
+                vec!["private-action-runners", "list"],
+                "GET",
+                "/api/v2/on_prem_runners",
+            ),
+            (
+                vec!["private-action-runners", "delete", "id"],
                 "DELETE",
                 "/api/v2/on_prem_runners/id",
             ),
@@ -500,6 +486,19 @@ mod tests {
             r#"{"tags":["env:prod"]}"#,
         );
         for oauth in [false, true] {
+            for prefix in ["action", "workflows"] {
+                for tail in [
+                    vec!["list"],
+                    vec!["get", "id"],
+                    vec!["delete", "id"],
+                    vec!["create", "--file", "connection.json"],
+                    vec!["update", "id", "--file", "connection.json"],
+                ] {
+                    let mut args = vec!["pup", prefix, "connections"];
+                    args.extend(tail);
+                    assert!(crate::Cli::try_parse_from(args).is_ok());
+                }
+            }
             for (args, method, path) in cases() {
                 let success = match method {
                     "DELETE" => 204,
@@ -567,27 +566,21 @@ mod tests {
     fn action_platform_exposes_only_requested_commands() {
         crate::cli_command().debug_assert();
         for verb in ["create", "post", "update", "put", "patch", "delete"] {
-            assert!(crate::Cli::try_parse_from([
-                "pup",
-                "action-platform",
-                "execution-policies",
-                verb
-            ])
-            .is_err());
+            assert!(
+                crate::Cli::try_parse_from(["pup", "action", "execution-policies", verb]).is_err()
+            );
         }
         for (group, verb) in [
             ("connection-groups", "resolve"),
-            ("connections", "create"),
-            ("connections", "update"),
-            ("runners", "create"),
-            ("runners", "update"),
+            ("private-action-runners", "create"),
+            ("private-action-runners", "update"),
             ("saved-actions", "get"),
         ] {
-            assert!(crate::Cli::try_parse_from(["pup", "action-platform", group, verb]).is_err());
+            assert!(crate::Cli::try_parse_from(["pup", "action", group, verb]).is_err());
         }
         for (args, method, path) in cases() {
             assert!(path.starts_with("/api/v2/"));
-            let full_path = format!("action-platform {} {}", args[0], args[1]);
+            let full_path = format!("action {} {}", args[0], args[1]);
             assert_eq!(
                 crate::is_write_command(&full_path, args[1]),
                 method != "GET",
@@ -595,31 +588,17 @@ mod tests {
             );
         }
         for args in [
+            vec!["pup", "action", "connections", "list", "--page-size", "0"],
             vec![
                 "pup",
-                "action-platform",
-                "connections",
-                "list",
-                "--page-size",
-                "0",
-            ],
-            vec![
-                "pup",
-                "action-platform",
-                "runners",
+                "action",
+                "private-action-runners",
                 "list",
                 "--query",
                 "missing-equals",
             ],
-            vec![
-                "pup",
-                "action-platform",
-                "catalog",
-                "list",
-                "--query",
-                "=value",
-            ],
-            vec!["pup", "action-platform", "saved-actions", "create"],
+            vec!["pup", "action", "catalog", "list", "--query", "=value"],
+            vec!["pup", "action", "saved-actions", "create"],
         ] {
             assert!(crate::Cli::try_parse_from(args).is_err());
         }
@@ -678,7 +657,7 @@ mod tests {
                 continue;
             }
             // Generated handlers rely on CLI dispatch's write guard; this test calls fallbacks directly.
-            if cfg!(generated_subtag = "action-platform/app-key-registrations")
+            if cfg!(generated_subtag = "action/app-key-registrations")
                 && args[0] == "app-key-registrations"
             {
                 continue;
@@ -743,7 +722,10 @@ mod tests {
             )
             .create_async()
             .await;
-        assert!(parse(&["runners", "delete", "id"]).run(&cfg).await.is_err());
+        assert!(parse(&["private-action-runners", "delete", "id"])
+            .run(&cfg)
+            .await
+            .is_err());
         mock.assert_async().await;
         redirected.assert_async().await;
         cleanup_env();

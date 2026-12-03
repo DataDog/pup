@@ -22,7 +22,7 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | Domain | Subcommands | File | Status |
 |--------|-------------|------|--------|
 | acp | serve | src/commands/acp.rs | ✅ |
-| action-platform | connection-groups, app-key-registrations, execution-policies (list, get), catalog, saved-actions, runners (list, delete) | src/commands/action_platform.rs | ✅ |
+| action | connections, connection-groups, app-key-registrations, execution-policies (list, get), catalog, saved-actions, private-action-runners (list, delete) | src/commands/action_platform.rs | ✅ |
 | auth | login, logout, status, token, refresh | src/commands/auth.rs | ✅ |
 | metrics | query, list, search, timeseries, metadata, tags, submit | src/commands/metrics.rs | ✅ |
 | logs | search, list, aggregate, patterns, saved-views (list, get, create, delete) | src/commands/logs.rs | ✅ |
@@ -494,17 +494,17 @@ creates a stored artifact and is blocked by `--read-only`.
 
 ## Action Platform
 
-Action Platform operations use `pup action-platform`, with the existing connection commands under `pup workflows connections`:
+Action Platform operations use `pup action`:
 
 | Group | Commands |
 | --- | --- |
-| `workflows connections` | `list`, `get`, `create`, `update`, `delete` |
+| `connections` | `list`, `get`, `create`, `update`, `delete` |
 | `connection-groups` | `list`, `get`, `create`, `update`, `delete` |
 | `app-key-registrations` | `list`, `get`, `register`, `unregister` |
 | `execution-policies` | `list`, `get` (preview access required) |
 | `catalog` | `list`, `get` (bundle manifest) |
 | `saved-actions` | `list`, `create`, `update`, `delete` |
-| `runners` | `list`, `delete` |
+| `private-action-runners` | `list`, `delete` |
 
 List commands accept `--page-size` and `--page-number` where supported by the API.
 Use repeatable `--query 'NAME=VALUE'` options for filters and includes; query values
@@ -515,20 +515,23 @@ sent as supplied, including any `data` and `meta` wrapper the API expects.
 it does not create an application key.
 
 ```bash
-pup workflows connections list --page-size 20 --query 'filter[search]=production'
-pup action-platform connection-groups get GROUP_ID
-pup workflows connections create --file connection.json
-pup workflows connections update CONNECTION_ID --file connection.json
-pup --read-only action-platform execution-policies list
-pup action-platform saved-actions create --file saved-action.json
-pup action-platform runners delete RUNNER_ID
+pup action connections list --page-size 20 --query 'filter[search]=production'
+pup action connection-groups get GROUP_ID
+pup action connections create --file connection.json
+pup action connections update CONNECTION_ID --file connection.json
+pup --read-only action execution-policies list
+pup action saved-actions create --file saved-action.json
+pup action private-action-runners delete RUNNER_ID
 ```
+
+The existing `pup workflows connections` commands remain available as compatibility aliases.
 
 All commands use `/api/v2/` routes. Execution policies only expose reads;
 `--read-only` also blocks mutations in the other groups. API permissions and
 preview access are enforced by the server.
 
-Use API/application keys or OAuth. For OAuth, request the additional scopes for
+For API/application key authentication, the application key must have Actions API
+access enabled. OAuth uses the caller's allowed scopes. Request the additional scopes for
 the operations you need with `pup auth login --extra-scopes SCOPES`: connection
 groups use `connection_groups_read`/`connection_groups_write`, execution policies
 use `execution_groups_read`, and runners use `on_prem_runner_read`/`on_prem_runner_write`.

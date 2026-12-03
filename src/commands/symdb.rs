@@ -76,7 +76,7 @@ pub async fn search(
             Ok(())
         }
         SymdbView::ProbeLocations => {
-            let mut collector = ProbeCollector::new();
+            let mut collector = ProbeCollector::new(service, allow_partial);
             print_lines(&collector.collect(cfg, &data).await?);
 
             // Re-poll while any service-version is still indexing.
@@ -138,22 +138,45 @@ fn collect_names(data: &serde_json::Value) -> Vec<String> {
     names
 }
 
+/// A class found by a search, in the service version the search found it in.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ClassInVersion {
+    version: Option<String>,
+    name: String,
+}
+
+/// Fetch the children of the classes named `class.name` in `class.version`.
+async fn fetch_children(
+    cfg: &Config,
+    service: &str,
+    allow_partial: bool,
+    class: &ClassInVersion,
+) -> Result<serde_json::Value> {
+    let mut params: Vec<(&str, &str)> = vec![("service", service), ("scope_name", &class.name)];
+    if let Some(v) = &class.version {
+        params.push(("version", v));
+    }
+    if allow_partial {
+        params.push(("allow_partial", "true"));
+    }
+    fetch(cfg, "/api/unstable/symdb-api/v2/scopes/children", &params).await
+}
+
 #[cfg(feature = "native")]
-async fn fetch_children_bulk(cfg: &Config, scope_ids: &[&str]) -> Vec<Result<serde_json::Value>> {
+async fn fetch_children_bulk(
+    cfg: &Config,
+    service: &str,
+    allow_partial: bool,
+    classes: &[ClassInVersion],
+) -> Vec<Result<serde_json::Value>> {
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(20));
-    let futs: Vec<_> = scope_ids
+    let futs: Vec<_> = classes
         .iter()
-        .map(|id| {
-            let id = id.to_string();
+        .map(|class| {
             let sem = sem.clone();
             async move {
                 let _permit = sem.acquire().await;
-                fetch(
-                    cfg,
-                    &format!("/api/unstable/symdb-api/v2/scopes/{id}/children"),
-                    &[],
-                )
-                .await
+                fetch_children(cfg, service, allow_partial, class).await
             }
         })
         .collect();
@@ -161,17 +184,15 @@ async fn fetch_children_bulk(cfg: &Config, scope_ids: &[&str]) -> Vec<Result<ser
 }
 
 #[cfg(not(feature = "native"))]
-async fn fetch_children_bulk(cfg: &Config, scope_ids: &[&str]) -> Vec<Result<serde_json::Value>> {
-    let mut results = Vec::with_capacity(scope_ids.len());
-    for id in scope_ids {
-        results.push(
-            fetch(
-                cfg,
-                &format!("/api/unstable/symdb-api/v2/scopes/{id}/children"),
-                &[],
-            )
-            .await,
-        );
+async fn fetch_children_bulk(
+    cfg: &Config,
+    service: &str,
+    allow_partial: bool,
+    classes: &[ClassInVersion],
+) -> Vec<Result<serde_json::Value>> {
+    let mut results = Vec::with_capacity(classes.len());
+    for class in classes {
+        results.push(fetch_children(cfg, service, allow_partial, class).await);
     }
     results
 }
@@ -194,16 +215,20 @@ fn format_probe_location(scope: &serde_json::Value, type_name: &str, method_name
 }
 
 /// Tracks state across polls so we don't re-fetch children for classes we've already expanded.
-struct ProbeCollector {
+struct ProbeCollector<'a> {
+    service: &'a str,
+    allow_partial: bool,
     seen_locations: HashSet<String>,
-    seen_class_ids: HashSet<String>,
+    seen_classes: HashSet<ClassInVersion>,
 }
 
-impl ProbeCollector {
-    fn new() -> Self {
+impl<'a> ProbeCollector<'a> {
+    fn new(service: &'a str, allow_partial: bool) -> Self {
         Self {
+            service,
+            allow_partial,
             seen_locations: HashSet::new(),
-            seen_class_ids: HashSet::new(),
+            seen_classes: HashSet::new(),
         }
     }
 
@@ -214,12 +239,13 @@ impl ProbeCollector {
         };
 
         let mut lines: Vec<String> = Vec::new();
-        let mut new_class_ids: Vec<&str> = Vec::new();
+        let mut new_classes: Vec<ClassInVersion> = Vec::new();
 
         for item in items {
             let Some(scopes) = item["attributes"]["scopes"].as_array() else {
                 continue;
             };
+            let version = item["attributes"]["version"].as_str();
             for s in scopes {
                 let scope_type = s["scope"]["scope_type"].as_str().unwrap_or("");
                 let pl = &s["probe_location"];
@@ -234,9 +260,13 @@ impl ProbeCollector {
                         }
                     }
                 } else if scope_type == "CLASS" {
-                    if let Some(id) = s["scope"]["id"].as_str() {
-                        if self.seen_class_ids.insert(id.to_string()) {
-                            new_class_ids.push(id);
+                    if let Some(name) = s["scope"]["name"].as_str() {
+                        let class = ClassInVersion {
+                            version: version.map(String::from),
+                            name: name.to_string(),
+                        };
+                        if self.seen_classes.insert(class.clone()) {
+                            new_classes.push(class);
                         }
                     }
                 }
@@ -244,8 +274,9 @@ impl ProbeCollector {
         }
 
         // Fetch children only for newly discovered classes.
-        if !new_class_ids.is_empty() {
-            let results = fetch_children_bulk(cfg, &new_class_ids).await;
+        if !new_classes.is_empty() {
+            let results =
+                fetch_children_bulk(cfg, self.service, self.allow_partial, &new_classes).await;
 
             for result in results {
                 let Ok(children) = result else { continue };
@@ -499,6 +530,50 @@ mod tests {
             true,
         )
         .await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_probe_collector_expands_classes_by_name() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let children = s
+            .mock("GET", "/api/unstable/symdb-api/v2/scopes/children")
+            .match_query(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::UrlEncoded("service".into(), "my-service".into()),
+                mockito::Matcher::UrlEncoded("scope_name".into(), "com.example.Vets".into()),
+                mockito::Matcher::UrlEncoded("version".into(), "v1".into()),
+                mockito::Matcher::UrlEncoded("allow_partial".into(), "true".into()),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"data": [{"attributes": {"scopes": [{"scope": {"name": "list", "scope_type": "METHOD"}, "probe_location": {"type_name": "com.example.Vets", "method_name": "list"}}]}}]}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        // Two copies of the class are expanded with a single request.
+        let search = serde_json::json!({
+            "data": [{
+                "attributes": {
+                    "version": "v1",
+                    "scopes": [
+                        {"scope": {"id": "a", "name": "com.example.Vets", "scope_type": "CLASS"}, "probe_location": null},
+                        {"scope": {"id": "b", "name": "com.example.Vets", "scope_type": "CLASS"}, "probe_location": null}
+                    ]
+                }
+            }]
+        });
+
+        let mut collector = ProbeCollector::new("my-service", true);
+        let lines = collector.collect(&cfg, &search).await.unwrap();
+
+        assert_eq!(lines, vec!["com.example.Vets:list"]);
+        // Classes already expanded aren't fetched again on the next poll.
+        assert!(collector.collect(&cfg, &search).await.unwrap().is_empty());
+        children.assert_async().await;
         cleanup_env();
     }
 

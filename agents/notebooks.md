@@ -1,5 +1,5 @@
 ---
-description: Work with Datadog notebooks, sections and widgets using `pup notebooks`.
+description: Work with Datadog notebooks, sections, tasks, and widgets using `pup notebooks`.
 ---
 
 # Datadog Notebooks
@@ -13,7 +13,7 @@ Choose by intent:
 - Change notebook metadata: `update`
 - Replace notebook or section content: `replace`
 - Add Markdown to the end of a notebook or section: `append`, optionally `--section`
-- Inspect or change document resources by ID: `sections`, `widgets`
+- Inspect or change document resources by ID: `sections`, `tasks`, `widgets`
 - Upload or download notebook images: `images`
 - Manage notebook page annotations: `annotations`
 - Clear content or remove a section: `remove`, optionally `--section`
@@ -22,11 +22,12 @@ Choose by intent:
 Inspect the relevant command or group with `--help`. Consult top-level help when
 the command family is unclear.
 
-Use direct JSON widget patches for changes to those resources. Use
-`replace` for intentional prose or structural edits, including insertion,
+Use JSON task and widget patches for changes to those resources. `tasks` supports
+`--checked`/`--unchecked`; `check`, `uncheck`, and `update --text` build JSON patches.
+Use `replace` for intentional prose or structural edits, including insertion,
 removal, or reordering of widget fences. Full-notebook Markdown includes a title H1
 and its notebook ID in frontmatter. `get --include
-sections,widgets` includes related resources in one JSON read. Select
+sections,tasks,widgets` includes related resources in one JSON read. Select
 structured output for metadata updates, resource collections, or filtering.
 JSON uses Pup's default envelope; use `get --output markdown` to save a document and `--no-envelope` to save a raw JSON:API resource.
 `document_revision` is optional advisory UUID context; writes apply to HEAD.
@@ -66,8 +67,8 @@ read Markdown through `--file` or stdin. With `--file-json`, `create` takes a
 notebook resource; content commands take an `operations` array with an `op`,
 optional `scope`, and `data` (`remove` omits `data`). `replace --title` combines
 a title change with a document write.
-`widgets update --file` reads JSON and PATCHes the resource
-directly. Legacy cell JSON and old command forms are errors; use the documented
+`tasks update --file` and `widgets update --file` read JSON and update the selected
+resource. Legacy cell JSON and old command forms are errors; use the documented
 replacement rather than assuming compatibility. Content writes return the full
 updated notebook, including section-scoped writes and section deletion.
 Section reads return only the requested section.

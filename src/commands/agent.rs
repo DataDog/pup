@@ -92,13 +92,18 @@ pub fn returns_for(full_path: &str) -> serde_json::Value {
             "jq_root": ".",
             "notes": ["Successful deletion returns data: null in Pup's envelope; --no-envelope prints null."]
         }),
-        "notebooks search" | "notebooks sections list" | "notebooks widgets list" => {
-            notebook_returns(true, false)
-        }
+        "notebooks search"
+        | "notebooks sections list"
+        | "notebooks tasks list"
+        | "notebooks widgets list" => notebook_returns(true, false),
         "notebooks create" | "notebooks get" | "notebooks append" => notebook_returns(false, true),
         "notebooks replace" | "notebooks remove" => notebook_returns(false, true),
         "notebooks update"
         | "notebooks sections get"
+        | "notebooks tasks get"
+        | "notebooks tasks check"
+        | "notebooks tasks uncheck"
+        | "notebooks tasks update"
         | "notebooks widgets get"
         | "notebooks widgets update" => notebook_returns(false, false),
         _ => generic_returns(),
@@ -124,7 +129,7 @@ fn notebook_returns(collection: bool, document: bool) -> serde_json::Value {
         "properties": {
             "id": {"type": "string"},
             "type": {"type": "string"},
-            "attributes": {"type": "object", "description": "Semantic notebook, section or widget attributes. Notebook documents carry markdown; widget definitions include definition.title."}
+            "attributes": {"type": "object", "description": "Semantic notebook, section, task, or widget attributes. Notebook documents carry markdown; widget definitions include definition.title."}
         }
     });
     serde_json::json!({

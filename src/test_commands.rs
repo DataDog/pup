@@ -225,6 +225,7 @@ fn test_is_write_command_name_writes() {
     assert!(crate::is_write_command_name("create"));
     assert!(crate::is_write_command_name("clone"));
     assert!(crate::is_write_command_name("update"));
+    assert!(crate::is_write_command_name("uncheck"));
     assert!(crate::is_write_command_name("cancel"));
     assert!(crate::is_write_command_name("trigger"));
     assert!(crate::is_write_command_name("submit"));
@@ -268,6 +269,15 @@ fn test_is_write_command_name_reads() {
     assert!(!crate::is_write_command_name("status"));
     assert!(!crate::is_write_command_name("dispatch"));
     assert!(!crate::is_write_command_name("check"));
+}
+
+#[test]
+fn test_notebook_task_check_is_scoped_as_a_write() {
+    assert!(crate::is_write_command("notebooks tasks check", "check"));
+    assert!(!crate::is_write_command(
+        "apm adaptive-sampling check",
+        "check"
+    ));
 }
 
 #[test]

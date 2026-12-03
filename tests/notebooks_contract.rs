@@ -310,6 +310,37 @@ fn document_output_defaults_to_the_v2_json_envelope() {
 }
 
 #[test]
+fn empty_task_write_acknowledgments_print_null_without_followup_reads() {
+    for (status, body) in [(204, ""), (200, ""), (200, r#"{"data":null}"#)] {
+        let mut server = mockito::Server::new();
+        let patch = server
+            .mock("PATCH", "/api/v2/notebooks/123/tasks/task_1")
+            .match_header("accept", "application/vnd.api+json")
+            .match_body(Matcher::Json(json!({"data": {
+                "type": "notebook_tasks", "id": "task_1", "attributes": {"checked": true},
+            }})))
+            .with_status(status)
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(body)
+            .create();
+        let get = server.mock("GET", Matcher::Any).expect(0).create();
+        let mut command = pup_command(&server);
+        command.args(["notebooks", "tasks", "check", "123", "task_1"]);
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(payload["status"], "success");
+        assert!(payload["data"].is_null());
+        patch.assert();
+        get.assert();
+    }
+}
+
+#[test]
 fn widget_schema_discovery_returns_notebook_ready_definitions() {
     let mut types_command = local_pup_command();
     types_command.args(["notebooks", "widgets", "types"]);
@@ -935,6 +966,10 @@ fn mutations_fail_closed_in_read_only_mode() {
         vec!["append", "123", "--", "# Blocked"],
         vec!["remove", "123"],
         vec!["delete", "123"],
+        vec!["tasks", "check", "123", "task_1"],
+        vec!["tasks", "uncheck", "123", "task_1"],
+        vec!["tasks", "update", "123", "task_1", "--text", "Blocked"],
+        vec!["tasks", "update", "123", "task_1", "--file", "-"],
         vec!["widgets", "update", "123", "widget_1", "--file", "-"],
     ] {
         let mut command = pup_command(&server);
@@ -1417,31 +1452,336 @@ fn section_write_rejects_a_section_only_response_without_reading_or_retrying() {
 }
 
 #[test]
-fn related_resource_reads_forward_includes_and_section_fields() {
+fn task_json_update_is_one_patch_to_the_task_resource() {
     let mut server = mockito::Server::new();
-    let get = server.mock("GET", "/api/v2/notebooks/123")
-        .match_query(Matcher::AllOf(vec![Matcher::UrlEncoded("include".into(), "sections,widgets".into()),Matcher::UrlEncoded("fields[notebook_sections]".into(), "heading,markdown".into())]))
+    let patch = server.mock("PATCH", "/api/v2/notebooks/123/tasks/task_1")
+        .match_body(Matcher::Json(json!({"data":{"type":"notebook_tasks","id":"task_1","attributes":{"text":"Verified", "checked":true,"document_revision":"123e4567-e89b-12d3-a456-426614174456"}}})))
         .with_header("content-type", "application/vnd.api+json")
-        .with_body(r#"{"data":{"type":"notebooks","id":"123","attributes":{}},"included":[{"type":"notebook_sections","id":"sec_1","attributes":{"heading":"Hello"}}]}"#).create();
+        .with_body(r#"{"data":{"type":"notebook_tasks","id":"task_1","attributes":{"text":"Verified","checked":true}}}"#).create();
+    let other = server
+        .mock("PATCH", "/api/v2/notebooks/123")
+        .expect(0)
+        .create();
     let mut command = pup_command(&server);
     command.args([
         "notebooks",
-        "get",
+        "tasks",
+        "update",
         "123",
-        "--include",
-        "sections,widgets",
-        "--section-fields",
-        "heading,markdown",
+        "task_1",
+        "--file",
+        "-",
     ]);
+    let output = finish_with_stdin(command, br#"{"data":{"type":"notebook_tasks","id":"task_1","attributes":{"text":"Verified","checked":true,"position":3,"document_revision":"123e4567-e89b-12d3-a456-426614174456"},"links":{"self":"/api/v2/notebooks/123/tasks/task_1"},"relationships":{"notebook":{"data":{"type":"notebooks","id":"123"}}}}}"#);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["data"]["id"], "task_1");
+    assert_eq!(
+        value["data"]["attributes"],
+        json!({"text":"Verified","checked":true})
+    );
+    patch.assert();
+    other.assert();
+}
+
+fn task_resource(id: &str, checked: bool) -> Value {
+    json!({"type":"notebook_tasks", "id":id, "attributes": {
+        "text":"Task", "checked":checked, "position":1,
+        "document_revision":"123e4567-e89b-12d3-a456-426614174456",
+    }})
+}
+
+#[test]
+fn task_lists_preserve_document_order_and_apply_both_filters_and_shorthand() {
+    for (args, expected) in [
+        (vec!["list", "123"], vec!["task_b", "task_a", "task_c"]),
+        (vec!["123"], vec!["task_b", "task_a", "task_c"]),
+        (vec!["list", "123", "--checked"], vec!["task_a"]),
+        (vec!["list", "123", "--unchecked"], vec!["task_b", "task_c"]),
+        (vec!["123", "--unchecked"], vec!["task_b", "task_c"]),
+    ] {
+        let mut server = mockito::Server::new();
+        let get = server.mock("GET", "/api/v2/notebooks/123/tasks")
+            .match_header("prefer", Matcher::Missing)
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(json!({"data":[
+                task_resource("task_b", false), task_resource("task_a", true), task_resource("task_c", false),
+            ]}).to_string()).create();
+        let mut command = pup_command(&server);
+        command.args(["notebooks", "tasks"]).args(&args);
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let ids: Vec<_> = value["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| task["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, expected, "{args:?}");
+        get.assert();
+    }
+}
+
+#[test]
+fn task_filters_reject_malformed_states_instead_of_hiding_tasks() {
+    for flag in ["--checked", "--unchecked"] {
+        let mut server = mockito::Server::new();
+        let get = server.mock("GET", "/api/v2/notebooks/123/tasks")
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(json!({"data":[{"type":"notebook_tasks","id":"task_1","attributes":{"text":"Unknown"}}]}).to_string()).create();
+        let mut command = pup_command(&server);
+        command.args(["notebooks", "tasks", "123", flag]);
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("data[0].attributes.checked"));
+        get.assert();
+    }
+}
+
+#[test]
+fn task_get_check_uncheck_and_plain_text_updates_print_the_target_resource() {
+    for (method, args, attributes) in [
+        ("GET", vec!["get", "123", "task_1"], None),
+        (
+            "PATCH",
+            vec!["check", "123", "task_1"],
+            Some(json!({"checked":true})),
+        ),
+        (
+            "PATCH",
+            vec!["uncheck", "123", "task_1"],
+            Some(json!({"checked":false})),
+        ),
+        (
+            "PATCH",
+            vec!["update", "123", "task_1", "--text", "**Plain text**"],
+            Some(json!({"text":"**Plain text**"})),
+        ),
+        (
+            "PATCH",
+            vec!["update", "123", "task_1", "--text", ""],
+            Some(json!({"text":""})),
+        ),
+    ] {
+        let mut server = mockito::Server::new();
+        let mut expected = task_resource("task_1", true);
+        let mut request = server
+            .mock(method, "/api/v2/notebooks/123/tasks/task_1")
+            .match_header("accept", "application/vnd.api+json");
+        if let Some(attributes) = attributes {
+            request = request.match_body(Matcher::Json(json!({"data":{
+                "type":"notebook_tasks", "id":"task_1", "attributes":attributes,
+            }})));
+            expected["attributes"]
+                .as_object_mut()
+                .unwrap()
+                .extend(attributes.as_object().unwrap().clone());
+        }
+        let request = request
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(json!({"data":expected}).to_string())
+            .create();
+        let unexpected = server.mock("POST", Matcher::Any).expect(0).create();
+        let mut command = pup_command(&server);
+        command.args(["notebooks", "tasks"]).args(&args);
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["status"], "success");
+        assert_eq!(value["data"], expected);
+        request.assert();
+        unexpected.assert();
+    }
+}
+
+#[test]
+fn task_paths_encode_both_ids() {
+    let mut server = mockito::Server::new();
+    let get = server
+        .mock("GET", "/api/v2/notebooks/12%2F3/tasks/task%2Fone%3F%23")
+        .with_header("content-type", "application/vnd.api+json")
+        .with_body(json!({"data":task_resource("task/one?#",false)}).to_string())
+        .create();
+    let mut command = pup_command(&server);
+    command.args(["notebooks", "tasks", "get", "12/3", "task/one?#"]);
     let output = command.output().unwrap();
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["included"][0]["id"], "sec_1");
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["data"]["id"], "task/one?#");
     get.assert();
+}
+
+#[test]
+fn task_reads_and_writes_reject_wrong_resource_ids_and_shapes() {
+    for method in ["GET", "PATCH"] {
+        for data in [
+            json!({"type":"notebook_tasks","id":"other"}),
+            json!({"type":"notebook_tasks"}),
+            json!([task_resource("task_1", true)]),
+            json!({"type":"notebook_widgets","id":"task_1"}),
+            Value::Null,
+        ] {
+            if method == "PATCH" && data.is_null() {
+                continue; // Empty write acknowledgments are supported separately.
+            }
+            let mut server = mockito::Server::new();
+            let request = server
+                .mock(method, "/api/v2/notebooks/123/tasks/task_1")
+                .with_header("content-type", "application/vnd.api+json")
+                .with_body(json!({"data":data}).to_string())
+                .create();
+            let mut command = pup_command(&server);
+            let action = if method == "GET" { "get" } else { "check" };
+            command.args(["notebooks", "tasks", action, "123", "task_1"]);
+            let output = command.output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{method}: {data}");
+            assert!(output.stdout.is_empty());
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                error.contains("task") || error.contains("resource type"),
+                "{error}"
+            );
+            if method == "PATCH" {
+                assert!(
+                    error.contains("the server returned a successful status"),
+                    "{error}"
+                );
+            }
+            request.assert();
+        }
+    }
+}
+
+#[test]
+fn task_api_errors_propagate_without_success_output() {
+    for (method, args, status) in [
+        ("GET", vec!["list", "123"], 403),
+        ("GET", vec!["get", "123", "missing"], 404),
+        ("PATCH", vec!["check", "123", "task_1"], 403),
+        ("PATCH", vec!["uncheck", "123", "task_1"], 404),
+        (
+            "PATCH",
+            vec!["update", "123", "task_1", "--text", "Changed"],
+            422,
+        ),
+    ] {
+        let mut server = mockito::Server::new();
+        let path = if args[0] == "list" {
+            "/api/v2/notebooks/123/tasks".to_string()
+        } else {
+            format!("/api/v2/notebooks/123/tasks/{}", args[2])
+        };
+        let request = server
+            .mock(method, path.as_str())
+            .with_status(status)
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(r#"{"errors":[{"detail":"task request rejected"}]}"#)
+            .create();
+        let mut command = pup_command(&server);
+        command.args(["notebooks", "tasks"]).args(&args);
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("task request rejected"), "{error}");
+        assert!(
+            !error.contains("the server returned a successful status"),
+            "{error}"
+        );
+        request.assert();
+    }
+}
+
+#[test]
+fn piped_task_writes_require_approval_before_sending_requests() {
+    for args in [
+        vec!["check", "123", "task_1"],
+        vec!["uncheck", "123", "task_1"],
+        vec!["update", "123", "task_1", "--text", "Changed"],
+        vec!["update", "123", "task_1", "--file", "-"],
+    ] {
+        let mut server = mockito::Server::new();
+        let request = server.mock("PATCH", Matcher::Any).expect(0).create();
+        let mut command = local_pup_command();
+        command
+            .env("PUP_MOCK_SERVER", server.url())
+            .args(["--no-agent", "notebooks", "tasks"])
+            .args(&args);
+        for key in ["DD_AUTO_APPROVE", "DD_CLI_AUTO_APPROVE", "PUP_AUTO_APPROVE"] {
+            command.env_remove(key);
+        }
+        let output = finish_with_stdin(command, b"yes\nMust not be confirmation");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("requires --yes"));
+        request.assert();
+    }
+}
+
+#[test]
+fn related_resource_reads_forward_includes_and_section_fields() {
+    for include in ["sections,widgets", "sections,tasks,widgets"] {
+        let mut server = mockito::Server::new();
+        let mut included =
+            vec![json!({"type":"notebook_sections","id":"sec_1","attributes":{"heading":"Hello"}})];
+        if include.contains("tasks") {
+            included.push(task_resource("task_1", false));
+        }
+        let get = server
+            .mock("GET", "/api/v2/notebooks/123")
+            .match_query(Matcher::AllOf(vec![
+                Matcher::UrlEncoded("include".into(), include.into()),
+                Matcher::UrlEncoded(
+                    "fields[notebook_sections]".into(),
+                    "heading,markdown".into(),
+                ),
+            ]))
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(
+                json!({"data":{"type":"notebooks","id":"123","attributes":{}},"included":included})
+                    .to_string(),
+            )
+            .create();
+        let mut command = pup_command(&server);
+        command.args([
+            "notebooks",
+            "get",
+            "123",
+            "--include",
+            include,
+            "--section-fields",
+            "heading,markdown",
+        ]);
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["included"], json!(included));
+        get.assert();
+    }
+    let mut server = mockito::Server::new();
+    let get = server.mock("GET", Matcher::Any).expect(0).create();
     let mut command = pup_command(&server);
     command.args(["notebooks", "get", "123", "--section-fields", "markdown"]);
     let output = command.output().unwrap();

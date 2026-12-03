@@ -19,7 +19,7 @@ const JSON_MEDIA_TYPE: &str = "application/json";
 const MARKDOWN_MEDIA_TYPE: &str = "text/markdown";
 const MAX_NOTEBOOK_RESULTS: usize = 1000;
 
-/// Work with Datadog notebooks, sections and widgets.
+/// Work with Datadog notebooks, sections, tasks, and widgets.
 #[derive(Subcommand, Debug)]
 pub(crate) enum NotebookActions {
     /// Search notebook names and contents
@@ -104,6 +104,13 @@ pub(crate) enum NotebookActions {
     ///   pup notebooks sections list 123
     #[command(verbatim_doc_comment)]
     Sections(SectionsArgs),
+    /// Read and mutate notebook tasks
+    ///
+    /// A notebook ID directly after `tasks` defaults to list and accepts filters:
+    ///   pup notebooks tasks 123 --unchecked
+    /// Writes print the returned task, or null for an empty acknowledgment.
+    #[command(verbatim_doc_comment)]
+    Tasks(TasksArgs),
     /// Read and mutate notebook widgets
     ///
     /// A notebook ID directly after `widgets` defaults to list:
@@ -222,7 +229,7 @@ pub(crate) struct GetArgs {
     #[arg(long, value_name = "SECTION_ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     section: Option<String>,
     /// Include related JSON resources in the same read
-    #[arg(long, value_delimiter = ',', value_parser = ["sections", "widgets"], conflicts_with_all = ["section", "markdown_output"])]
+    #[arg(long, value_delimiter = ',', value_parser = ["sections", "tasks", "widgets"], conflicts_with_all = ["section", "markdown_output"])]
     include: Vec<String>,
     /// Select fields on included or individually selected sections
     #[arg(long, value_delimiter = ',', value_parser = ["heading", "level", "path", "position", "markdown", "document_revision", "notebook"], conflicts_with = "markdown_output")]
@@ -357,6 +364,74 @@ enum SectionCommands {
         #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
         section_id: String,
     },
+}
+
+#[derive(Args, Debug)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+pub(crate) struct TasksArgs {
+    #[command(subcommand)]
+    command: Option<TaskCommands>,
+    #[command(flatten)]
+    list: TaskListArgs,
+}
+
+#[derive(Subcommand, Debug)]
+enum TaskCommands {
+    /// List tasks in document order
+    List(TaskListArgs),
+    /// Get one task
+    Get(TaskTarget),
+    /// Mark a task checked
+    Check(TaskTarget),
+    /// Mark a task unchecked
+    Uncheck(TaskTarget),
+    /// Update task text or checked state
+    ///
+    /// --file requires data.type "notebook_tasks", a data.id matching TASK_ID,
+    /// and data.attributes.text, checked, or both. document_revision is optional
+    /// advisory context in data.attributes. Text replaces all inline content
+    /// with plain text; an empty string clears it and Markdown is stored literally.
+    /// Example (use the target task's ID):
+    ///   {"data":{"type":"notebook_tasks","id":"task_abc",
+    ///            "attributes":{"checked":true}}}
+    #[command(verbatim_doc_comment)]
+    Update(TaskUpdateArgs),
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("change").required(true).args(["text", "file"])))]
+struct TaskUpdateArgs {
+    #[command(flatten)]
+    target: TaskTarget,
+    /// Replacement plain text; an empty string clears the task text
+    #[arg(long, conflicts_with = "file")]
+    text: Option<String>,
+    /// JSON:API task patch or fetched task resource; use - for standard input
+    #[arg(long, value_name = "PATH")]
+    file: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct TaskTarget {
+    /// Notebook ID
+    #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    notebook_id: String,
+    /// Task ID
+    #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    task_id: String,
+}
+
+#[derive(Args, Debug)]
+struct TaskListArgs {
+    /// Notebook ID
+    #[arg(required = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    notebook_id: Option<String>,
+    /// Return only checked tasks
+    #[arg(long, conflicts_with = "unchecked")]
+    checked: bool,
+    /// Return only unchecked tasks
+    #[arg(long, conflicts_with = "checked")]
+    unchecked: bool,
 }
 
 #[derive(Args, Debug)]
@@ -521,6 +596,7 @@ pub(crate) async fn run(
             Ok(Outcome::Success)
         }
         NotebookActions::Sections(args) => app.sections(args.into_command()?).await,
+        NotebookActions::Tasks(args) => app.tasks(args.into_command()).await,
         NotebookActions::Widgets(args) => app.widgets(args.into_command()?).await,
     }
 }
@@ -1033,6 +1109,55 @@ impl App<'_> {
         Ok(Outcome::Success)
     }
 
+    async fn tasks(&self, command: TaskCommands) -> Result<Outcome> {
+        self.ensure_structured_output()?;
+        let confirmation = match &command {
+            TaskCommands::Check(_) => Some(("Check notebook task", false)),
+            TaskCommands::Uncheck(_) => Some(("Uncheck notebook task", false)),
+            TaskCommands::Update(args) => {
+                Some(("Update notebook task", args.file.as_deref() == Some("-")))
+            }
+            _ => None,
+        };
+        if let Some((confirmation, payload_from_stdin)) = confirmation {
+            if !util_ext::confirm_mutation(self.cfg, confirmation, payload_from_stdin)? {
+                return Ok(Outcome::Success);
+            }
+        }
+        match command {
+            TaskCommands::List(args) => {
+                let notebook_id = args
+                    .notebook_id
+                    .as_deref()
+                    .expect("clap requires a notebook ID for task lists");
+                let path = format!("{}/tasks", notebook_path(notebook_id));
+                let mut response = self
+                    .jsonapi_request("GET", &path, None, None, "notebook_tasks")
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("task list returned an empty response"))?;
+                filter_tasks(&mut response, &args)?;
+                output_jsonapi(self.cfg, &response)?;
+            }
+            TaskCommands::Get(target) => self.print_task(&target).await?,
+            TaskCommands::Check(target) => {
+                self.patch_task(&target, json!({"checked": true})).await?;
+            }
+            TaskCommands::Uncheck(target) => {
+                self.patch_task(&target, json!({"checked": false})).await?;
+            }
+            TaskCommands::Update(args) => {
+                let attributes = if let Some(text) = args.text {
+                    json!({"text": text})
+                } else {
+                    let file = args.file.as_deref().expect("clap requires task input");
+                    task_update_attributes(&document::read_file_bytes(file)?, &args.target.task_id)?
+                };
+                self.patch_task(&args.target, attributes).await?;
+            }
+        }
+        Ok(Outcome::Success)
+    }
+
     async fn widgets(&self, command: WidgetCommands) -> Result<Outcome> {
         self.ensure_structured_output()?;
         match command {
@@ -1181,6 +1306,48 @@ impl App<'_> {
         String::from_utf8(response.bytes).context("notebook Markdown response was not valid UTF-8")
     }
 
+    async fn print_task(&self, target: &TaskTarget) -> Result<()> {
+        let path = task_path(target);
+        let response = self
+            .jsonapi_request("GET", &path, None, None, "notebook_tasks")
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("{path} returned an empty response"))?;
+        validate_task_response(&response, &target.task_id)?;
+        output_jsonapi(self.cfg, &response)
+    }
+
+    async fn patch_task(&self, target: &TaskTarget, attributes: Value) -> Result<()> {
+        let body = serde_json::to_vec(&json!({
+            "data": {
+                "type": "notebook_tasks",
+                "id": target.task_id,
+                "attributes": attributes,
+            },
+        }))?;
+        let path = task_path(target);
+        let response = self
+            .request(
+                "PATCH",
+                &path,
+                Some(body),
+                Some(JSONAPI_MEDIA_TYPE),
+                JSONAPI_MEDIA_TYPE,
+            )
+            .await?;
+        let response = decode_jsonapi_response(response, &path, "notebook_tasks")
+            .map_err(applied_write_context)?;
+        match response {
+            Some(response) => {
+                if !response["data"].is_null() {
+                    validate_task_response(&response, &target.task_id)
+                        .map_err(applied_write_context)?;
+                }
+                output_jsonapi(self.cfg, &response)
+            }
+            None => formatter::output(self.cfg, &Value::Null),
+        }
+    }
+
     async fn print_jsonapi(
         &self,
         method: &str,
@@ -1257,6 +1424,12 @@ impl SectionsArgs {
     }
 }
 
+impl TasksArgs {
+    fn into_command(self) -> TaskCommands {
+        self.command.unwrap_or(TaskCommands::List(self.list))
+    }
+}
+
 impl WidgetsArgs {
     fn into_command(self) -> Result<WidgetCommands> {
         match self.command {
@@ -1286,6 +1459,14 @@ fn section_path(notebook_id: &str, section_id: &str) -> String {
         "{}/sections/{}",
         notebook_path(notebook_id),
         util_ext::percent_encode(section_id)
+    )
+}
+
+fn task_path(target: &TaskTarget) -> String {
+    format!(
+        "{}/tasks/{}",
+        notebook_path(&target.notebook_id),
+        util_ext::percent_encode(&target.task_id)
     )
 }
 
@@ -1674,6 +1855,88 @@ fn apply_document_title(input: &mut DocumentInput, title: &str) -> Result<()> {
     let document = document::with_title(markdown, title)?;
     *input = DocumentInput::Json(normalize_notebook_json(document)?);
     Ok(())
+}
+
+fn validate_task_response(response: &Value, task_id: &str) -> Result<()> {
+    let task = response
+        .get("data")
+        .and_then(Value::as_object)
+        .ok_or_else(|| anyhow::anyhow!("task response must contain a data object"))?;
+    if task.get("id").and_then(Value::as_str) != Some(task_id) {
+        bail!(
+            "task response data.id must match requested task {task_id:?}; got {}",
+            task.get("id").unwrap_or(&Value::Null)
+        );
+    }
+    Ok(())
+}
+
+fn filter_tasks(response: &mut Value, args: &TaskListArgs) -> Result<()> {
+    let tasks = response
+        .get_mut("data")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| anyhow::anyhow!("task list response did not contain data[]"))?;
+    if args.checked || args.unchecked {
+        for (index, task) in tasks.iter().enumerate() {
+            if task
+                .pointer("/attributes/checked")
+                .and_then(Value::as_bool)
+                .is_none()
+            {
+                bail!("task list response data[{index}].attributes.checked must be a boolean to filter tasks");
+            }
+        }
+    }
+    tasks.retain(|task| {
+        let checked = task.pointer("/attributes/checked").and_then(Value::as_bool);
+        if args.checked && checked != Some(true) {
+            return false;
+        }
+        if args.unchecked && checked != Some(false) {
+            return false;
+        }
+        true
+    });
+    Ok(())
+}
+
+fn task_update_attributes(bytes: &[u8], task_id: &str) -> Result<Value> {
+    let value: Value = serde_json::from_slice(bytes).context("failed to parse task JSON")?;
+    let data = &value["data"];
+    if data["type"].as_str() != Some("notebook_tasks") {
+        bail!("task JSON data.type must be notebook_tasks");
+    }
+    if data["id"].as_str() != Some(task_id) {
+        bail!(
+            "task JSON data.id must match target task {task_id:?}; got {}",
+            data["id"]
+        );
+    }
+    let mut attributes = data["attributes"]
+        .as_object()
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("task JSON must contain data.attributes"))?;
+    attributes.remove("position");
+    if let Some(field) = attributes
+        .keys()
+        .find(|key| !matches!(key.as_str(), "text" | "checked" | "document_revision"))
+    {
+        bail!("unknown task attribute {field:?}");
+    }
+    if attributes
+        .get("text")
+        .is_some_and(|value| !value.is_string())
+        || attributes
+            .get("checked")
+            .is_some_and(|value| !value.is_boolean())
+    {
+        bail!("task text must be a string and checked must be a boolean");
+    }
+    if !attributes.contains_key("text") && !attributes.contains_key("checked") {
+        bail!("task update requires text or checked");
+    }
+    normalize_optional_document_revision(&mut attributes, "task JSON")?;
+    Ok(Value::Object(attributes))
 }
 
 fn normalize_widget_update(bytes: &[u8], widget_id: &str) -> Result<Vec<u8>> {
@@ -2260,6 +2523,8 @@ mod tests {
             vec!["pup", "notebooks", "diff", "123", "--file", "doc.md"],
             vec!["pup", "notebooks", "sections", "123"],
             vec!["pup", "notebooks", "sections", "list", "123"],
+            vec!["pup", "notebooks", "tasks", "123", "--checked"],
+            vec!["pup", "notebooks", "tasks", "check", "123", "task_1"],
             vec!["pup", "notebooks", "widgets", "123"],
             vec!["pup", "notebooks", "widgets", "types"],
             vec!["pup", "notebooks", "widgets", "schema", "timeseries"],
@@ -2375,6 +2640,18 @@ mod tests {
                 "doc.md",
                 "--file-json",
                 "doc.json",
+            ],
+            vec![
+                "pup",
+                "notebooks",
+                "tasks",
+                "update",
+                "123",
+                "task_1",
+                "--text",
+                "T",
+                "--file",
+                "task.json",
             ],
         ] {
             assert!(
@@ -2499,6 +2776,9 @@ mod tests {
             vec!["widgets", ""],
             vec!["widgets", "get", "123", ""],
             vec!["widgets", "update", "123", "", "--file", "widget.json"],
+            vec!["tasks", ""],
+            vec!["tasks", "get", "123", ""],
+            vec!["tasks", "check", "", "task_1"],
         ] {
             assert!(
                 crate::Cli::try_parse_from(["pup", "notebooks"].into_iter().chain(args.clone()))
@@ -2657,6 +2937,35 @@ mod tests {
             .unwrap();
             assert!(parse_notebook_json(&bytes).is_err());
         }
+    }
+
+    #[test]
+    fn task_json_round_trips_writable_attributes_and_rejects_bad_updates() {
+        let resource = |attributes: Value| {
+            serde_json::to_vec(&json!({"data": {"type": "notebook_tasks", "id": "task_1", "attributes": attributes}})).unwrap()
+        };
+        assert_eq!(
+            task_update_attributes(
+                &resource(json!({"text": "Done", "checked": true, "position": 2})),
+                "task_1"
+            )
+            .unwrap(),
+            json!({"text": "Done", "checked": true})
+        );
+        assert_eq!(
+            task_update_attributes(&resource(json!({"text": ""})), "task_1").unwrap(),
+            json!({"text": ""})
+        );
+        for attributes in [
+            json!({"checked": "yes"}),
+            json!({"text": null}),
+            json!({"position": 2}),
+            json!({"text": "Hi", "assignees": []}),
+            json!({"checked": true, "document_revision": "bad"}),
+        ] {
+            assert!(task_update_attributes(&resource(attributes), "task_1").is_err());
+        }
+        assert!(task_update_attributes(&resource(json!({"checked": true})), "other").is_err());
     }
 
     #[test]
@@ -3085,7 +3394,11 @@ mod tests {
                 "expected \"notebooks\"",
             ),
             (
-                json!({"data": [{"type": "notebooks", "id": "1"}, {"type": "notebook_sections", "id": "2"}]}),
+                json!({"data": {"type": "notebook_tasks", "id": "1"}}),
+                "expected \"notebooks\"",
+            ),
+            (
+                json!({"data": [{"type": "notebooks", "id": "1"}, {"type": "notebook_tasks", "id": "2"}]}),
                 "expected \"notebooks\"",
             ),
         ] {
@@ -3279,6 +3592,70 @@ mod tests {
         .unwrap();
         append.assert_async().await;
         cleanup_env();
+    }
+
+    #[test]
+    fn task_filters_keep_only_requested_states_and_require_a_collection() {
+        let source = json!({"data": [
+            {"id": "checked", "attributes": {"checked": true}},
+            {"id": "unchecked", "attributes": {"checked": false}},
+        ]});
+        for (checked, unchecked, expected) in [
+            (false, false, vec!["checked", "unchecked"]),
+            (true, false, vec!["checked"]),
+            (false, true, vec!["unchecked"]),
+        ] {
+            let args = TaskListArgs {
+                notebook_id: Some("123".into()),
+                checked,
+                unchecked,
+            };
+            let mut response = source.clone();
+            filter_tasks(&mut response, &args).unwrap();
+            let ids: Vec<_> = response["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|task| task["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, expected);
+        }
+        for attributes in [
+            json!({}),
+            json!({"checked": null}),
+            json!({"checked": "false"}),
+        ] {
+            let response = json!({"data": [{"id": "unknown", "attributes": attributes}]});
+            for (checked, unchecked) in [(true, false), (false, true), (false, false)] {
+                let args = TaskListArgs {
+                    notebook_id: Some("123".into()),
+                    checked,
+                    unchecked,
+                };
+                let mut response = response.clone();
+                let result = filter_tasks(&mut response, &args);
+                if checked || unchecked {
+                    assert!(result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("data[0].attributes.checked"));
+                } else {
+                    result.unwrap();
+                    assert_eq!(response["data"].as_array().unwrap().len(), 1);
+                }
+            }
+        }
+        let args = TaskListArgs {
+            notebook_id: Some("123".into()),
+            checked: false,
+            unchecked: false,
+        };
+        for mut response in [json!({}), json!({"data": null}), json!({"data": {}})] {
+            assert!(filter_tasks(&mut response, &args)
+                .unwrap_err()
+                .to_string()
+                .contains("data[]"));
+        }
     }
 
     #[test]

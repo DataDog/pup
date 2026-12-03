@@ -85,7 +85,7 @@ list of commands as built.
 | SLOs | ✅ | `slos list`, `slos get`, `slos delete`, `slos status` | Full CRUD plus V2 status query |
 | Synthetics | ✅ | `synthetics tests`, `synthetics locations`, `synthetics suites` | Tests, locations, and V2 suites management |
 | Downtimes | ✅ | `downtime list`, `downtime get`, `downtime cancel` | Full downtime management |
-| Notebooks | ✅ | `notebooks search`, `create`, `get`, `update`, `replace`, `append`, `remove`, `diff`, `delete`; `sections`, `widgets`, `images`, `annotations` | Markdown documents and JSON resource operations |
+| Notebooks | ✅ | `notebooks search`, `create`, `get`, `update`, `replace`, `append`, `remove`, `diff`, `delete`; `sections`, `tasks`, `widgets`, `images`, `annotations` | Markdown documents and JSON resource operations |
 | Status Pages | ✅ | `status-pages pages`, `status-pages components`, `status-pages degradations` | **New** — Pages, components, and degradation management |
 | Powerpacks | ❌ | - | Not yet implemented |
 | Workflow Automation | ✅ | `workflows get`, `workflows create`, `workflows update`, `workflows delete`, `workflows run`, `workflows instances` | Full CRUD plus run and instance management (list, get, cancel) |

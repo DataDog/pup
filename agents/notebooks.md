@@ -12,6 +12,7 @@ Choose by intent:
 - Create notebooks: `create`
 - Change notebook metadata: `update`
 - Replace notebook or section content: `replace`
+- Replace exact prose with match-count checks: `edit`
 - Add Markdown to the end of a notebook or section: `append`, optionally `--section`
 - Inspect or change document resources by ID: `sections`, `tasks`, `widgets`
 - Upload or download notebook images: `images`
@@ -24,7 +25,7 @@ the command family is unclear.
 
 Use JSON task and widget patches for changes to those resources. `tasks` supports
 `--checked`/`--unchecked`; `check`, `uncheck`, and `update --text` build JSON patches.
-Use `replace` for intentional prose or structural edits, including insertion,
+Use `replace` for intentional structural edits, including insertion,
 removal, or reordering of widget fences. Full-notebook Markdown includes a title H1
 and its notebook ID in frontmatter. `get --include
 sections,tasks,widgets` includes related resources in one JSON read. Select
@@ -66,7 +67,8 @@ cleared and unrelated content is still present.
 read Markdown through `--file` or stdin. With `--file-json`, `create` takes a
 notebook resource; content commands take an `operations` array with an `op`,
 optional `scope`, and `data` (`remove` omits `data`). `replace --title` combines
-a title change with a document write.
+a title change with a document write. `edit --file-json` accepts 1–100 ordered
+`edit` operations; missing sections or wrong match counts reject the batch.
 `tasks update --file` and `widgets update --file` read JSON and update the selected
 resource. Legacy cell JSON and old command forms are errors; use the documented
 replacement rather than assuming compatibility. Content writes return the full

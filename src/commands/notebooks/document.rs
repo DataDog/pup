@@ -60,6 +60,25 @@ pub(super) fn read_file_bytes(file: &str) -> Result<Vec<u8>> {
     crate::util_ext::read_file_bytes(file).with_context(|| format!("failed to read {file:?}"))
 }
 
+pub(super) fn document_revision_from_file(path: &str) -> Result<String> {
+    let bytes =
+        read_file_bytes(path).with_context(|| format!("failed to read base Markdown {path:?}"))?;
+    let markdown = std::str::from_utf8(&bytes).context("base Markdown must be valid UTF-8")?;
+    document_revision(markdown)
+}
+
+fn document_revision(markdown: &str) -> Result<String> {
+    let (metadata, _) = parse_frontmatter(markdown)?
+        .ok_or_else(|| anyhow::anyhow!("base Markdown must contain YAML mapping frontmatter"))?;
+    let revision = metadata
+        .get("document_revision")
+        .and_then(serde_norway::Value::as_str)
+        .ok_or_else(|| {
+            anyhow::anyhow!("base Markdown frontmatter must contain a document_revision string")
+        })?;
+    validate_document_revision(revision)
+}
+
 pub(super) fn validate_document_revision(revision: &str) -> Result<String> {
     let revision = revision.trim();
     crate::util_ext::parse_uuid(revision, "document revision")?;
@@ -188,6 +207,31 @@ pub(super) fn write_unified_diff(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base_revision_uses_yaml_mapping_validation() {
+        let revision = "123e4567-e89b-12d3-a456-426614174456";
+        for markdown in [
+            format!("---\ndocument_revision: {revision}\n---\n# Body"),
+            format!("\u{feff}---\n{{document_revision: '{revision}'}}\n---\n"),
+        ] {
+            assert_eq!(document_revision(&markdown).unwrap(), revision);
+        }
+        for markdown in [
+            "# Body",
+            "",
+            "---\n[one, two]\n---\n",
+            "---\ntitle: Demo\n---\n",
+            "---\ndocument_revision: bad\n---\n",
+            "---\ndocument_revision: 42\n---\n",
+            "---\ndocument_revision: null\n---\n",
+            "---\ndocument_revision: one\ndocument_revision: two\n---\n",
+            "---\ndocument_revision: [unterminated\n---\n",
+            "---\n{}",
+        ] {
+            assert!(document_revision(markdown).is_err(), "accepted {markdown}");
+        }
+    }
 
     #[test]
     fn bom_prefixed_frontmatter_is_normalized_without_changing_the_body() {

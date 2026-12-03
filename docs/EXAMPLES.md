@@ -972,6 +972,19 @@ pup notebooks get 12345 --include sections,tasks,widgets
 pup notebooks get 12345 --include sections --section-fields heading,markdown
 ```
 
+### Replace exact prose
+
+Edits require exactly one match by default. Batches run in order; each edit sees
+previous results, and a wrong count or missing section rejects the whole batch.
+`--base notebook.md` or `--revision UUID` adds advisory revision context.
+
+```bash
+pup notebooks edit 12345 -- "teh service" "the service"
+pup notebooks edit 12345 --section sec_abc --expect 2 -- "pending" "resolved"
+# JSON request: {"operations":[{"op":"edit","data":{"old_text":"teh","new_text":"the"}}]}
+pup notebooks edit 12345 --file-json edits.json
+```
+
 ### Work with tasks and widgets
 
 Task writes print the returned resource, or `null` for an empty acknowledgment.

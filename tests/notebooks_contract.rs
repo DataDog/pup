@@ -198,6 +198,13 @@ fn document_json_responses_require_a_single_resource_with_a_nonempty_matching_id
             "notebooks",
             Some("123"),
         ),
+        (
+            "POST",
+            "/api/v2/notebooks/123/content",
+            vec!["edit", "123", "--", "old", "new"],
+            "notebooks",
+            Some("123"),
+        ),
     ] {
         let invalid_responses = if args[0] == "replace" {
             vec![
@@ -256,6 +263,16 @@ fn successful_status_with_jsonapi_errors_preserves_server_details() {
             "POST",
             "/api/v2/notebooks/123/content",
             vec!["replace", "123", "--", "Body"],
+        ),
+        (
+            "POST",
+            "/api/v2/notebooks/123/content",
+            vec!["edit", "123", "--", "old", "new"],
+        ),
+        (
+            "POST",
+            "/api/v2/notebooks/123/content",
+            vec!["edit", "123", "--output", "markdown", "--", "old", "new"],
         ),
     ] {
         let mut server = mockito::Server::new();
@@ -966,6 +983,7 @@ fn mutations_fail_closed_in_read_only_mode() {
         vec!["append", "123", "--", "# Blocked"],
         vec!["remove", "123"],
         vec!["delete", "123"],
+        vec!["edit", "123", "--", "old", "new"],
         vec!["tasks", "check", "123", "task_1"],
         vec!["tasks", "uncheck", "123", "task_1"],
         vec!["tasks", "update", "123", "task_1", "--text", "Blocked"],
@@ -2334,6 +2352,398 @@ fn delete_uses_shared_output_and_reports_failed_requests() {
 }
 
 #[test]
+fn guarded_edit_stdin_sources_require_approval_before_consuming_input() {
+    for args in [
+        vec!["--file-json", "-"],
+        vec!["--base", "-", "--", "old", "new"],
+    ] {
+        let mut server = mockito::Server::new();
+        let post = server.mock("POST", Matcher::Any).expect(0).create();
+        let mut command = local_pup_command();
+        command
+            .env("PUP_MOCK_SERVER", server.url())
+            .args(["--no-agent", "notebooks", "edit", "123"])
+            .args(&args);
+        for key in ["DD_AUTO_APPROVE", "DD_CLI_AUTO_APPROVE", "PUP_AUTO_APPROVE"] {
+            command.env_remove(key);
+        }
+        let output = finish_with_stdin(command, b"yes\nMust not be confirmation");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("requires --yes"));
+        post.assert();
+    }
+}
+
+#[test]
+fn guarded_edit_valid_first_and_invalid_second_operation_sends_no_request() {
+    let mut server = mockito::Server::new();
+    let post = server.mock("POST", Matcher::Any).expect(0).create();
+    let get = server.mock("GET", Matcher::Any).expect(0).create();
+    let input = json!({"operations":[
+        {"op":"edit","data":{"old_text":"one","new_text":"two"}},
+        {"op":"edit","data":{"old_text":"two","new_text":42}},
+    ]});
+    let mut command = pup_command(&server);
+    command.args(["notebooks", "edit", "123", "--file-json", "-"]);
+    let output = finish_with_stdin(command, &serde_json::to_vec(&input).unwrap());
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("operation 1 data.new_text must be a string"),
+        "{error}"
+    );
+    post.assert();
+    get.assert();
+}
+
+#[test]
+fn guarded_inline_edits_preserve_multiline_unicode_dashes_and_noop_text() {
+    for (old, new) in [
+        ("héllo\n世界", "γειά\n🌍"),
+        ("- old", "--new"),
+        ("unchanged", "unchanged"),
+    ] {
+        let mut server = mockito::Server::new();
+        let resource =
+            json!({"data":{"type":"notebooks","id":"123","attributes":{"markdown":new}}});
+        let post = server
+            .mock("POST", "/api/v2/notebooks/123/content")
+            .match_body(Matcher::Json(json!({"operations":[{"op":"edit","data":{
+                "old_text":old,"new_text":new,"expected_match_count":1,
+            }}]})))
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(resource.to_string())
+            .create();
+        let mut command = pup_command(&server);
+        command.args(["notebooks", "edit", "123", "--", old, new]);
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(response["data"], resource["data"]);
+        post.assert();
+    }
+}
+
+#[test]
+fn guarded_inline_edits_read_advisory_revision_from_stdin() {
+    let mut server = mockito::Server::new();
+    let revision = "123e4567-e89b-12d3-a456-426614174456";
+    let post = server
+        .mock("POST", "/api/v2/notebooks/123/content")
+        .match_body(Matcher::Json(json!({"operations":[{"op":"edit","data":{
+            "old_text":"old","new_text":"new","expected_match_count":1,
+        }}],"document_revision":revision})))
+        .with_header("content-type", "application/vnd.api+json")
+        .with_body(r#"{"data":{"type":"notebooks","id":"123","attributes":{"markdown":"new"}}}"#)
+        .create();
+    let mut command = pup_command(&server);
+    command.args([
+        "notebooks",
+        "edit",
+        "123",
+        "--base",
+        "-",
+        "--",
+        "old",
+        "new",
+    ]);
+    let output = finish_with_stdin(
+        command,
+        format!("---\ndocument_revision: {revision}\n---\n# Saved\n").as_bytes(),
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    post.assert();
+}
+
+#[test]
+fn guarded_prose_edits_send_one_lenient_request_with_optional_scope_and_revision() {
+    let revision = "123e4567-e89b-12d3-a456-426614174456";
+    let updated = "---\nid: '123'\n---\n# Updated\n";
+    for (flags, count, section, revision) in [
+        (vec![], 1, None, None),
+        (vec!["--expect", "1"], 1, None, None),
+        (vec!["--expect", "2"], 2, None, None),
+        (vec!["--section", "sec_1"], 1, Some("sec_1"), None),
+        (vec!["--revision", revision], 1, None, Some(revision)),
+    ] {
+        let mut server = mockito::Server::new();
+        let mut body = json!({"operations":[{"op":"edit","data":{
+            "old_text":"- pending", "new_text":"", "expected_match_count":count,
+        }}]});
+        if let Some(section) = section {
+            body["operations"][0]["scope"] = json!({"type":"notebook_sections","id":section});
+        }
+        if let Some(revision) = revision {
+            body["document_revision"] = json!(revision);
+        }
+        let post = server
+            .mock("POST", "/api/v2/notebooks/123/content")
+            .match_header("content-type", "application/json")
+            .match_header("accept", "text/markdown")
+            .match_header("prefer", "handling=lenient")
+            .match_body(Matcher::Json(body))
+            .with_header("content-type", "text/markdown")
+            .with_body(updated)
+            .create();
+        let reads = server.mock("GET", Matcher::Any).expect(0).create();
+        let mut command = pup_command(&server);
+        command
+            .args(["notebooks", "edit", "123", "--output", "markdown"])
+            .args(&flags)
+            .args(["--", "- pending", ""]);
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{flags:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, updated.as_bytes());
+        post.assert();
+        reads.assert();
+    }
+}
+
+#[test]
+fn guarded_inline_edits_read_revision_from_exported_yaml() {
+    let mut server = mockito::Server::new();
+    let revision = "123e4567-e89b-12d3-a456-426614174456";
+    let path =
+        std::env::temp_dir().join(format!("pup-notebook-edit-base-{}.md", std::process::id()));
+    std::fs::write(
+        &path,
+        format!("\u{feff}---\n{{document_revision: '{revision}'}}\n---\n# Saved\n"),
+    )
+    .unwrap();
+    let edits = json!([
+        {"op":"edit","data":{"old_text":"one", "new_text":"three", "expected_match_count":2},
+         "scope":{"type":"notebook_sections", "id":"sec_1"}},
+    ]);
+    let post = server
+        .mock("POST", "/api/v2/notebooks/123/content")
+        .match_header("accept", "application/vnd.api+json")
+        .match_header("prefer", "handling=lenient")
+        .match_body(Matcher::Json(
+            json!({"operations":edits, "document_revision":revision}),
+        ))
+        .with_status(200)
+        .with_header("content-type", "application/vnd.api+json")
+        .with_body(r#"{"data":{"type":"notebooks","id":"123","attributes":{"markdown":"three"}}}"#)
+        .create();
+    let reads = server.mock("GET", Matcher::Any).expect(0).create();
+    let mut command = pup_command(&server);
+    command
+        .args(["notebooks", "edit", "123", "--base"])
+        .arg(&path)
+        .args([
+            "--section",
+            "sec_1",
+            "--expect",
+            "2",
+            "--jq",
+            ".data.attributes.markdown",
+            "--",
+            "one",
+            "three",
+        ]);
+    let output = command.output().unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let payload: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(payload["status"], "success");
+    assert_eq!(payload["data"], "three");
+    post.assert();
+    reads.assert();
+}
+
+#[test]
+fn guarded_edit_invalid_inputs_fail_before_network() {
+    let mut server = mockito::Server::new();
+    let posts = server.mock("POST", Matcher::Any).expect(0).create();
+    let reads = server.mock("GET", Matcher::Any).expect(0).create();
+    for args in [
+        vec!["--file", "edits.json"],
+        vec!["--file", "edits.json", "--", "old", "new"],
+    ] {
+        let output = pup_command(&server)
+            .args(["notebooks", "edit", "123"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("unexpected argument '--file'"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    for (args, input, expected) in [
+        (vec!["--", "", "new"], "", "OLD text must not be empty"),
+        (
+            vec!["--base", "-", "--", "old", "new"],
+            "",
+            "YAML mapping frontmatter",
+        ),
+        (
+            vec!["--base", "-", "--", "old", "new"],
+            "---\n[one, two]\n---\n",
+            "YAML mapping frontmatter",
+        ),
+        (
+            vec!["--revision", "bad", "--", "old", "new"],
+            "",
+            "document revision",
+        ),
+        (
+            vec!["--file-json", "-"],
+            "{\"operations\":[]}",
+            "at least one operation",
+        ),
+        (
+            vec!["--file-json", "-"],
+            "not json",
+            "failed to parse content operations JSON",
+        ),
+        (
+            vec!["--file-json", "-"],
+            r#"[{"old_text":"old","new_text":"new"}]"#,
+            "must be an object containing operations[]",
+        ),
+        (
+            vec!["--file-json", "-"],
+            r#"{"operations":[{"op":"edit","data":{"old_text":"old","new_text":"new"},"scope":{"type":"notebooks","id":"other"}}]}"#,
+            "notebook ID must match",
+        ),
+        (
+            vec!["--output", "markdown", "--jq", ".", "--", "old", "new"],
+            "",
+            "--jq requires structured",
+        ),
+    ] {
+        let mut command = pup_command(&server);
+        command.args(["notebooks", "edit", "123"]).args(args);
+        let output = finish_with_stdin(command, input.as_bytes());
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    posts.assert();
+    reads.assert();
+}
+
+#[test]
+fn guarded_edit_failures_do_not_retry_or_replace_the_document() {
+    for (status, content_type, response, expected, section) in [
+        (
+            409,
+            "application/vnd.api+json",
+            r#"{"errors":[{"code":"match_count_mismatch","detail":"expected 1 exact match, found 0"}]}"#,
+            "match_count_mismatch",
+            None,
+        ),
+        (
+            409,
+            "application/vnd.api+json",
+            r#"{"errors":[{"code":"scope_not_found","detail":"requested section is unavailable"}]}"#,
+            "scope_not_found",
+            Some("missing"),
+        ),
+        (
+            404,
+            "application/vnd.api+json",
+            r#"{"errors":[{"detail":"notebook not found"}]}"#,
+            "notebook not found",
+            None,
+        ),
+        (
+            412,
+            "application/vnd.api+json",
+            r#"{"errors":[{"detail":"precondition failed"}]}"#,
+            "precondition failed",
+            None,
+        ),
+        (
+            422,
+            "application/vnd.api+json",
+            r#"{"errors":[{"detail":"invalid edit"}]}"#,
+            "invalid edit",
+            None,
+        ),
+        (
+            500,
+            "application/vnd.api+json",
+            r#"{"errors":[{"detail":"internal edit error"}]}"#,
+            "internal edit error",
+            None,
+        ),
+        (
+            503,
+            "text/html",
+            "<html>temporarily unavailable</html>",
+            "temporarily unavailable",
+            None,
+        ),
+        (
+            204,
+            "application/vnd.api+json",
+            "",
+            "server returned a successful status",
+            None,
+        ),
+    ] {
+        let mut server = mockito::Server::new();
+        let mut body = json!({"operations":[{"op":"edit","data":{
+            "old_text":"old","new_text":"new","expected_match_count":1,
+        }}]});
+        if let Some(section) = section {
+            body["operations"][0]["scope"] = json!({"type":"notebook_sections","id":section});
+        }
+        let post = server
+            .mock("POST", "/api/v2/notebooks/123/content")
+            .match_header("prefer", "handling=lenient")
+            .match_body(Matcher::Json(body))
+            .with_status(status)
+            .with_header("content-type", content_type)
+            .with_body(response)
+            .create();
+        let reads = server.mock("GET", Matcher::Any).expect(0).create();
+        let replacement = server.mock("PATCH", Matcher::Any).expect(0).create();
+        let mut command = pup_command(&server);
+        command.args(["notebooks", "edit", "123"]);
+        if let Some(section) = section {
+            command.args(["--section", section]);
+        }
+        command.args(["--", "old", "new"]);
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(expected), "{status}: {error}");
+        post.assert();
+        reads.assert();
+        replacement.assert();
+    }
+}
+
+#[test]
 fn json_create_accepts_a_document_h1_without_an_explicit_title() {
     let mut server = mockito::Server::new();
     let markdown = "# Notes\n\n# Notes\n\nBody with `code` and **formatting**.\n";
@@ -2822,11 +3232,99 @@ fn replacement_with_explicit_title_keeps_the_combined_document_write() {
 }
 
 #[test]
+fn canonical_edit_operations_preserve_literal_text_order_and_context() {
+    let mut server = mockito::Server::new();
+    let literal = "---\ntitle: literal\n---\n# Replacement\n\n";
+    let input = json!({
+        "document_revision":"123e4567-e89b-12d3-a456-426614174456",
+        "reasoning":{"explanation":"Apply requested prose corrections"},
+        "operations":[
+            {"op":"edit","scope":{"type":"notebooks","id":"123"},"data":{"old_text":"old","new_text":literal}},
+            {"op":"edit","scope":{"type":"notebook_sections","id":"sec_1"},"data":{"old_text":"pending","new_text":"","expected_match_count":2}},
+        ]
+    });
+    let write = server
+        .mock("POST", "/api/v2/notebooks/123/content")
+        .match_header("content-type", "application/json")
+        .match_header("accept", "application/vnd.api+json")
+        .match_header("prefer", "handling=lenient")
+        .match_query(Matcher::Missing)
+        .match_body(Matcher::Json(input.clone()))
+        .with_header("content-type", "application/vnd.api+json")
+        .with_body(
+            json!({"data":{"type":"notebooks","id":"123","attributes":{"markdown":literal}}})
+                .to_string(),
+        )
+        .expect(2)
+        .create();
+    let reads = server.mock("GET", Matcher::Any).expect(0).create();
+    let old_endpoint = server
+        .mock("POST", "/api/v2/notebooks/123/content/edits")
+        .expect(0)
+        .create();
+    let path = std::env::temp_dir().join(format!(
+        "pup-notebook-edit-operations-{}.json",
+        std::process::id()
+    ));
+    let bytes = serde_json::to_vec(&input).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    for source in [std::path::Path::new("-"), path.as_path()] {
+        let mut command = pup_command(&server);
+        command
+            .args(["notebooks", "edit", "123", "--file-json"])
+            .arg(source);
+        let output = if source == std::path::Path::new("-") {
+            finish_with_stdin(command, &bytes)
+        } else {
+            command.output().unwrap()
+        };
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+    for (bad, expected) in [
+        (
+            json!({"data":{"type":"notebook_content_edits","attributes":{"edits":[{"old_text":"old","new_text":"new"}]}}}),
+            "operations array",
+        ),
+        (
+            json!({"operations":[{"op":"edit","data":{"old_text":"a","new_text":"b"}},{"op":"append","data":{"markdown":"c"}}]}),
+            "operation 1 op must be",
+        ),
+        (
+            json!({"operations":vec![json!({"op":"edit","data":{"old_text":"a","new_text":"b"}});101]}),
+            "at most 100",
+        ),
+        (
+            json!({"operations":[{"op":"edit","data":{"old_text":"a","new_text":"b","expected_match_count":0}}]}),
+            "positive integer",
+        ),
+    ] {
+        let mut command = pup_command(&server);
+        command.args(["notebooks", "edit", "123", "--file-json", "-"]);
+        let output = finish_with_stdin(command, &serde_json::to_vec(&bad).unwrap());
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(expected), "{error}");
+    }
+    write.assert();
+    reads.assert();
+    old_endpoint.assert();
+}
+
+#[test]
 fn strict_content_writes_request_api_validation_and_preserve_api_results() {
-    for action in ["create", "replace", "append", "remove"] {
+    for action in ["create", "replace", "append", "edit", "remove"] {
         let input = match action {
             "create" => {
                 json!({"data":{"type":"notebooks","attributes":{"title":"Notes","markdown":"# Notes\nBody"}}})
+            }
+            "edit" => {
+                json!({"operations":[{"op":"edit","data":{"old_text":"old","new_text":"new"}}]})
             }
             "remove" => json!({"operations":[{"op":"remove"}]}),
             _ => json!({"operations":[{"op":action,"data":{"markdown":"Body"}}]}),
@@ -2922,6 +3420,12 @@ fn strict_markdown_create_and_inline_edits_select_strict_handling() {
         (
             vec!["append", "123", "--", "Body"],
             json!({"operations":[{"op":"append","data":{"markdown":"Body"}}]}).to_string(),
+            "application/json",
+        ),
+        (
+            vec!["edit", "123", "--", "old", "new"],
+            json!({"operations":[{"op":"edit","data":{"old_text":"old","new_text":"new","expected_match_count":1}}]})
+                .to_string(),
             "application/json",
         ),
         (

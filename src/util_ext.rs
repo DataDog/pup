@@ -3,6 +3,8 @@
 //! generated command modules (only `util::read_json_file` is) -- kept here as pup-
 //! owned code the generator never touches.
 
+#[cfg(not(feature = "browser"))]
+use std::io::IsTerminal;
 use std::io::{BufRead, Read, Write};
 
 use anyhow::{bail, Result};
@@ -34,6 +36,40 @@ fn confirm_from(mut reader: impl BufRead, prompt: &str) -> Result<bool> {
     let mut input = String::new();
     reader.read_line(&mut input)?;
     Ok(input.trim() == "yes")
+}
+
+/// Confirm a remote mutation using Pup's resolved approval and read-only state.
+///
+/// Native builds refuse to consume piped stdin as a confirmation response. Browser
+/// builds use the host-provided virtual stdin. Commands that read
+/// their payload from stdin must be invoked with `--yes` or another approval
+/// source resolved by the top-level configuration loader.
+pub fn confirm_mutation(
+    cfg: &crate::config::Config,
+    action: &str,
+    payload_from_stdin: bool,
+) -> Result<bool> {
+    if cfg.read_only {
+        bail!("write operation is blocked in read-only mode");
+    }
+    if cfg.auto_approve {
+        return Ok(true);
+    }
+    let requires_yes = cfg!(feature = "browser") && payload_from_stdin;
+    #[cfg(not(feature = "browser"))]
+    let requires_yes = requires_yes || !std::io::stdin().is_terminal();
+    if requires_yes {
+        bail!("a piped mutation requires --yes");
+    }
+    let prompt = format!("{action}?");
+    #[cfg(feature = "browser")]
+    let confirmed = confirm_from(crate::browser_io::stdin_cursor(), &prompt)?;
+    #[cfg(not(feature = "browser"))]
+    let confirmed = confirm_from(std::io::stdin().lock(), &prompt)?;
+    if !confirmed {
+        eprintln!("Operation cancelled.");
+    }
+    Ok(confirmed)
 }
 
 fn parse_relative_duration_millis(input: &str) -> Result<i64> {
@@ -301,18 +337,6 @@ impl ElapsedTimer {
     }
 }
 
-/// Print a text document to stdout, terminated by at least one newline.
-///
-/// Shared by the commands that emit raw Markdown rather than a formatted
-/// payload, so a body that already ends in a newline does not gain a blank
-/// line on the way out.
-pub fn print_text_document(text: &str) {
-    print!("{text}");
-    if !text.ends_with('\n') {
-        println!();
-    }
-}
-
 // ---- JSON diff helpers ----
 
 /// Read-only server-managed fields that are stripped before diffing a monitor.
@@ -393,15 +417,6 @@ pub const READONLY_SLO_FIELDS: &[&str] = &[
     "creator",
     "overall_status",
     "overall_status_modified",
-];
-
-/// Read-only server-managed fields that are stripped before diffing a notebook.
-pub const READONLY_NOTEBOOK_FIELDS: &[&str] = &[
-    "data.id",
-    "data.type",
-    "data.attributes.author",
-    "data.attributes.created",
-    "data.attributes.modified",
 ];
 
 /// Read-only server-managed fields that are stripped before diffing an observability pipeline.

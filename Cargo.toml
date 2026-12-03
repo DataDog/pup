@@ -100,6 +100,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "unbounded_depth"] }
 serde_stacker = "0.1"
 serde_norway = "0.9"
+similar = "2"
 
 # HTTP — stream feature omitted on wasm32 (wasm-streams pulls in wasm-bindgen,
 # incompatible with wasm32-wasip1; bytes_stream() calls are all cfg(not(wasm32)))

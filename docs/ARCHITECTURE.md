@@ -245,7 +245,7 @@ rum
 Global flags available on all commands:
 - `--config` - Config file path
 - `--site` - Datadog site
-- `--output` - Output format (json, yaml, table)
+- `--output` - Output format (json, table, yaml, csv, tsv, or markdown where supported)
 - `--verbose` - Enable debug logging
 - `--yes` - Skip confirmations
 

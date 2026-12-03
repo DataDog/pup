@@ -55,6 +55,8 @@ fn discovery_works_without_credentials_and_ignores_untrusted_sessions() {
         &["skills", "list"],
         &["dashboards", "widgets", "types"],
         &["dashboards", "widgets", "schema", "timeseries"],
+        &["notebooks", "widgets", "types"],
+        &["notebooks", "widgets", "schema", "timeseries"],
     ];
     for expired in [false, true] {
         if expired {
@@ -94,7 +96,17 @@ fn discovery_does_not_consult_session_sites() {
     ).unwrap();
     for args in [
         vec!["dashboards", "widgets", "types"],
+        vec!["notebooks", "widgets", "types"],
         vec!["--org", "fixture", "dashboards", "widgets", "types"],
+        vec!["--org", "fixture", "notebooks", "widgets", "types"],
+        vec![
+            "--org",
+            "fixture",
+            "notebooks",
+            "widgets",
+            "schema",
+            "timeseries",
+        ],
     ] {
         let output = fixture.run(&args, "");
         assert!(
@@ -135,6 +147,15 @@ fn expired_session_discovery_never_attempts_refresh() {
     for args in [
         vec!["--org", "fixture", "agent", "surface"],
         vec!["--org", "fixture", "dashboards", "widgets", "types"],
+        vec!["--org", "fixture", "notebooks", "widgets", "types"],
+        vec![
+            "--org",
+            "fixture",
+            "notebooks",
+            "widgets",
+            "schema",
+            "timeseries",
+        ],
     ] {
         let output = fixture.run(&args, &site);
         assert!(
@@ -186,6 +207,34 @@ fn local_output_options_and_errors_survive() {
     );
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("unknown widget type"));
+
+    let output = fixture.run(
+        &[
+            "--no-envelope",
+            "--jq",
+            ".template",
+            "notebooks",
+            "widgets",
+            "schema",
+            "timeseries",
+        ],
+        "untrusted.invalid",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let template: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(template["type"], "timeseries");
+
+    let output = fixture.run(
+        &["notebooks", "widgets", "schema", "unknown-fixture"],
+        "untrusted.invalid",
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("unknown or unavailable notebook widget type"));
 }
 
 #[test]
@@ -219,6 +268,20 @@ fn api_commands_keep_authentication_and_site_trust_gates() {
     for args in [
         &["dashboards", "list"][..],
         &["dashboards", "delete", "fixture"][..],
+        &["notebooks", "search"][..],
+        &["notebooks", "get", "fixture"][..],
+        &["notebooks", "delete", "fixture"][..],
+        &["notebooks", "widgets", "list", "fixture"][..],
+        &["notebooks", "widgets", "get", "fixture", "widget"][..],
+        &[
+            "notebooks",
+            "widgets",
+            "update",
+            "fixture",
+            "widget",
+            "--file",
+            "missing.json",
+        ][..],
     ] {
         let output = fixture.run(args, "datadoghq.com");
         assert!(!output.status.success());
@@ -246,6 +309,18 @@ fn authenticated_api_reads_and_writes_still_dispatch() {
             "/api/v1/dashboard/fixture",
             vec!["--yes", "dashboards", "delete", "fixture"],
             r#"{"deleted_dashboard_id":"fixture"}"#,
+        ),
+        (
+            "GET",
+            "/api/v2/notebooks/fixture",
+            vec!["notebooks", "get", "fixture"],
+            r##"{"data":{"type":"notebooks","id":"fixture","attributes":{"title":"Fixture","markdown":"# Fixture"}}}"##,
+        ),
+        (
+            "DELETE",
+            "/api/v1/notebooks/fixture",
+            vec!["--yes", "notebooks", "delete", "fixture"],
+            r#"{}"#,
         ),
     ] {
         let mock = server

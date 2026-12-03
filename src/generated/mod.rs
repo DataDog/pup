@@ -6,7 +6,6 @@
 
 pub mod authn_mappings;
 pub mod datastores;
-pub mod domain_allowlist;
 pub mod downtime;
 pub mod rum;
 pub mod security;
@@ -28,11 +27,6 @@ pub enum GeneratedCommand {
         #[command(subcommand)]
         action: datastores::Command,
     },
-    /// Manage domain_allowlist resources
-    DomainAllowlist {
-        #[command(subcommand)]
-        action: domain_allowlist::Command,
-    },
     /// Manage sensitive_data_scanner resources
     SensitiveDataScanner {
         #[command(subcommand)]
@@ -43,7 +37,6 @@ pub enum GeneratedCommand {
 pub async fn run(cfg: &Config, command: GeneratedCommand) -> Result<()> {
     match command {
         GeneratedCommand::Datastores { action } => datastores::run(cfg, action).await,
-        GeneratedCommand::DomainAllowlist { action } => domain_allowlist::run(cfg, action).await,
         GeneratedCommand::SensitiveDataScanner { action } => {
             sensitive_data_scanner::run(cfg, action).await
         }

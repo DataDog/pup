@@ -501,7 +501,12 @@ mod tests {
         );
         for oauth in [false, true] {
             for (args, method, path) in cases() {
-                for status in [if method == "DELETE" { 204 } else { 200 }, 403] {
+                let success = match method {
+                    "DELETE" => 204,
+                    "PUT" => 201,
+                    _ => 200,
+                };
+                for status in [success, 403] {
                     let mut cfg = test_config(&server.url());
                     cfg.read_only = method == "GET";
                     if oauth {
@@ -527,6 +532,8 @@ mod tests {
                     }
                     let body = if status == 403 {
                         r#"{"errors":["forbidden"]}"#
+                    } else if args[1] == "list" {
+                        r#"{"data":[]}"#
                     } else {
                         r#"{"data":{"type":"app_key_registration","id":"id"}}"#
                     };
@@ -668,6 +675,12 @@ mod tests {
         cfg.read_only = true;
         for (args, method, _) in cases() {
             if method == "GET" {
+                continue;
+            }
+            // Generated handlers rely on CLI dispatch's write guard; this test calls fallbacks directly.
+            if cfg!(generated_subtag = "action-platform/app-key-registrations")
+                && args[0] == "app-key-registrations"
+            {
                 continue;
             }
             let mut invocation = args.clone();

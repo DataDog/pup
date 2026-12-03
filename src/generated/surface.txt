@@ -82,6 +82,7 @@ rum/retention-filters
 rum/retention-quotas
 rum/teams-ownership
 security
+security.agent-events.search
 security.dynamic-severity.affecting
 security.dynamic-severity.create
 security.dynamic-severity.delete
@@ -100,6 +101,7 @@ security.findings.create-servicenow-tickets
 security.findings.detach-case
 security.findings.mute
 security.findings.override-severity
+security/agent-events
 security/dynamic-severity
 security/findings
 sensitive-data-scanner

@@ -379,7 +379,8 @@ steps) bypass `format_and_print` and do not honor `--jq`.
 - Document JSON output contains full notebook resources with string IDs in Pup's envelope.
   Successful deletion returns `data: null`.
 - `search` is the primary discovery command; `list` remains an alias. Adds section
-  scoping, JSON widget updates, and `--strict` validation for content writes.
+  scoping, JSON widget updates, `create --private`, and `--strict` validation for
+  content writes.
 
 See the [usage examples](EXAMPLES.md#notebooks) and `pup notebooks --help` for
 current commands and inputs.

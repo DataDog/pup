@@ -33,7 +33,7 @@ JSON uses Pup's default envelope; use `get --output markdown` to save a document
 
 Match notebook metadata to the user's request. A title, timeframe, and content
 are sufficient for creation; add tags, templates, or access restrictions when
-the task calls for them.
+the task calls for them. Use `create --private` to restrict access to the current user.
 
 Notebook Markdown adds a few conventions to GFM:
 

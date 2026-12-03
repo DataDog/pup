@@ -12,6 +12,8 @@ use crate::{formatter, raw_client, util_ext};
 
 const NOTEBOOKS_BASE: &str = "/api/v2/notebooks";
 const NOTEBOOKS_SEARCH: &str = "/api/v2/notebooks/search";
+const CURRENT_USER: &str = "/api/v2/current_user";
+const RESTRICTION_POLICIES_BASE: &str = "/api/v2/restriction_policy";
 const JSONAPI_MEDIA_TYPE: &str = "application/vnd.api+json";
 const JSON_MEDIA_TYPE: &str = "application/json";
 const MARKDOWN_MEDIA_TYPE: &str = "text/markdown";
@@ -28,7 +30,8 @@ pub(crate) enum NotebookActions {
     /// Reads Markdown after --, from --file, or stdin. Supply a leading H1 title,
     /// --title, or a legacy frontmatter title. --file-json accepts a JSON:API resource.
     /// --title without an explicit Markdown source creates an empty notebook;
-    /// use --file - to combine a title with piped Markdown. Writes the created notebook.
+    /// use --file - to combine a title with piped Markdown. Use --private to
+    /// restrict the new notebook to the current user. Writes the created notebook.
     #[command(
         verbatim_doc_comment,
         override_usage = "pup notebooks create [OPTIONS] [-- <MARKDOWN>]\n       \
@@ -184,6 +187,12 @@ pub(crate) struct DocumentCreateArgs {
     /// Print only the created notebook ID (legacy compatibility)
     #[arg(long = "markdown", hide = true)]
     markdown_output: bool,
+    /// Restrict the new notebook to the current user
+    ///
+    /// Restricts an empty notebook before writing content. Body-only input leaves
+    /// its title empty; use --title or a leading H1 to name it.
+    #[arg(long)]
+    private: bool,
     /// Set the notebook title; an empty string explicitly leaves it untitled
     #[arg(long, value_name = "TITLE", conflicts_with = "file_json")]
     title: Option<String>,
@@ -587,7 +596,11 @@ impl App<'_> {
             args.markdown.is_some() || args.file.is_some() || args.file_json.is_some();
         if !util_ext::confirm_mutation(
             self.cfg,
-            "Create a notebook",
+            if args.private {
+                "Create a private notebook"
+            } else {
+                "Create a notebook"
+            },
             (args.title.is_none() || has_explicit_document)
                 && document_input_uses_stdin(
                     args.markdown.as_deref(),
@@ -615,17 +628,132 @@ impl App<'_> {
                 bail!("create JSON requires string data.attributes.markdown");
             }
         }
+        if args.private {
+            self.create_private_notebook(input).await?;
+        } else {
+            let content_type = input.content_type();
+            self.write_document_response(
+                "POST",
+                NOTEBOOKS_BASE,
+                Some(input.into_body(None)?),
+                Some(content_type),
+                "notebooks",
+                None,
+            )
+            .await?;
+        }
+        Ok(Outcome::Success)
+    }
+
+    async fn create_private_notebook(&self, input: DocumentInput) -> Result<()> {
+        let current_user = self
+            .request("GET", CURRENT_USER, None, None, JSONAPI_MEDIA_TYPE)
+            .await?;
+        let current_user = decode_json_response(current_user, "current user")?
+            .ok_or_else(|| anyhow::anyhow!("current user returned an empty response"))?;
+        let user_id = current_user_uuid(&current_user)?;
+
+        let notebook_id = self
+            .jsonapi_request(
+                "POST",
+                NOTEBOOKS_BASE,
+                Some(serde_json::to_vec(&json!({"data": {
+                    "type": "notebooks",
+                    "attributes": {"title": "", "markdown": ""},
+                }}))?),
+                Some(JSONAPI_MEDIA_TYPE),
+                "notebooks",
+            )
+            .await
+            .and_then(|response| {
+                let response = response.ok_or_else(|| anyhow::anyhow!("the server returned an empty notebook response"))?;
+                document_resource_id(&response)
+            })
+            .map_err(|error| {
+                if error.downcast_ref::<raw_client::HttpError>().is_some_and(|error| {
+                    matches!(error.status, 400 | 401 | 403 | 404 | 409 | 422 | 429)
+                }) {
+                    error
+                } else {
+                    error.context("an unrestricted empty notebook may have been created; inspect recent notebooks with `pup notebooks search` before retrying create")
+                }
+            })?;
+        let resource_id = format!("notebook:{notebook_id}");
+        let policy = json!({
+            "data": {
+                "type": "restriction_policy",
+                "id": resource_id,
+                "attributes": {
+                    "bindings": [{
+                        "relation": "editor",
+                        "principals": [format!("user:{user_id}")],
+                    }],
+                },
+            },
+        });
+        let policy_path = format!(
+            "{RESTRICTION_POLICIES_BASE}/notebook:{}",
+            util_ext::percent_encode(&notebook_id)
+        );
+        let policy_body = serde_json::to_vec(&policy)?;
+        if let Err(error) = self
+            .request(
+                "POST",
+                &policy_path,
+                Some(policy_body),
+                Some(JSON_MEDIA_TYPE),
+                JSON_MEDIA_TYPE,
+            )
+            .await
+            .and_then(|response| {
+                validate_private_policy_response(response, &resource_id, &format!("user:{user_id}"))
+            })
+        {
+            return Err(self.rollback_empty_notebook(&notebook_id, error).await);
+        }
+
+        let initialization_context = || {
+            format!(
+            "created private notebook {notebook_id}, but initialization could not be confirmed; \
+             inspect it with `pup notebooks get {notebook_id}` before retrying. \
+             Reuse this ID with `pup notebooks replace {notebook_id}` for content and \
+             `pup notebooks update {notebook_id}` for metadata, or delete it with \
+             `pup notebooks delete {notebook_id}`"
+        )
+        };
         let content_type = input.content_type();
+        let update_body = input
+            .into_body(Some(&notebook_id))
+            .with_context(initialization_context)?;
         self.write_document_response(
-            "POST",
-            NOTEBOOKS_BASE,
-            Some(input.into_body(None)?),
+            "PATCH",
+            &notebook_path(&notebook_id),
+            Some(update_body),
             Some(content_type),
             "notebooks",
-            None,
+            Some(&notebook_id),
         )
-        .await?;
-        Ok(Outcome::Success)
+        .await
+        .with_context(initialization_context)
+    }
+
+    async fn rollback_empty_notebook(
+        &self,
+        notebook_id: &str,
+        policy_error: anyhow::Error,
+    ) -> anyhow::Error {
+        match self.delete_notebook_by_id(notebook_id).await {
+            Ok(()) => policy_error.context(format!(
+                "could not confirm restrictions for notebook {notebook_id}; the cleanup request returned a successful status. \
+                 No requested content was sent. Verify deletion with `pup notebooks get {notebook_id}` before retrying create"
+            )),
+            Err(rollback_error) => policy_error.context(format!(
+                "could not confirm restrictions or cleanup for notebook {notebook_id}; \
+                 its existence and restriction state are unknown. No requested content was sent. \
+                 Inspect it with `pup notebooks get {notebook_id}` or delete it with \
+                 `pup notebooks delete {notebook_id}`. Cleanup error: {rollback_error:#}"
+            )),
+        }
     }
 
     async fn get(&self, args: GetArgs) -> Result<Outcome> {
@@ -1847,6 +1975,58 @@ fn document_resource_id(response: &Value) -> Result<String> {
         .ok_or_else(|| anyhow::anyhow!("document response did not contain a nonempty data.id"))
 }
 
+fn validate_private_policy_response(
+    response: raw_client::HttpResponse,
+    resource_id: &str,
+    principal: &str,
+) -> Result<()> {
+    let response =
+        decode_jsonapi_response(response, "restriction policy", "restriction_policy")?
+            .ok_or_else(|| anyhow::anyhow!("restriction policy returned an empty response"))?;
+    if response.pointer("/data/id").and_then(Value::as_str) != Some(resource_id) {
+        bail!("restriction policy response did not match {resource_id:?}");
+    }
+    let bindings = response
+        .pointer("/data/attributes/bindings")
+        .and_then(Value::as_array)
+        .ok_or_else(|| anyhow::anyhow!("restriction policy response did not contain bindings"))?;
+    let mut can_edit = false;
+    for binding in bindings {
+        let relation = binding.get("relation").and_then(Value::as_str);
+        if !matches!(relation, Some("editor" | "viewer")) {
+            bail!("restriction policy response contained an unexpected relation");
+        }
+        let principals = binding
+            .get("principals")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                anyhow::anyhow!("restriction policy response did not contain principals")
+            })?;
+        if principals
+            .iter()
+            .any(|value| value.as_str() != Some(principal))
+        {
+            bail!("restriction policy response granted access beyond the current user");
+        }
+        can_edit |= relation == Some("editor") && !principals.is_empty();
+    }
+    if !can_edit {
+        bail!("restriction policy response did not confirm editor access for the current user");
+    }
+    Ok(())
+}
+
+fn current_user_uuid(response: &Value) -> Result<String> {
+    response
+        .pointer("/data/attributes/uuid")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            anyhow::anyhow!("current user response did not contain data.attributes.uuid")
+        })
+}
+
 fn write_stdout(bytes: &[u8]) -> Result<()> {
     #[cfg(feature = "browser")]
     let mut stdout = crate::browser_io::StdoutWriter;
@@ -2072,6 +2252,7 @@ mod tests {
             vec!["pup", "notebooks", "list"],
             vec!["pup", "notebooks", "create", "--", "# Demo"],
             vec!["pup", "notebooks", "create", "--title", "Demo"],
+            vec!["pup", "notebooks", "create", "--private", "--", "# Secret"],
             vec!["pup", "notebooks", "create", "--file-json", "notebook.json"],
             vec!["pup", "notebooks", "get", "123", "--section", "sec_abc"],
             vec!["pup", "notebooks", "update", "123", "--title", "Renamed"],
@@ -3097,6 +3278,458 @@ mod tests {
         .await
         .unwrap();
         append.assert_async().await;
+        cleanup_env();
+    }
+
+    #[test]
+    fn private_policy_acknowledgment_requires_the_target_and_only_the_current_user() {
+        let policy = |id: &str, bindings: Value| {
+            json!({"data": {
+                "type": "restriction_policy", "id": id, "attributes": {"bindings": bindings},
+            }})
+        };
+        let editor = json!({"relation":"editor", "principals":["user:user-42"]});
+        let response = |value: Value| raw_client::HttpResponse {
+            content_type: JSON_MEDIA_TYPE.into(),
+            bytes: serde_json::to_vec(&value).unwrap(),
+        };
+        for bindings in [
+            json!([editor]),
+            json!([{"relation":"viewer","principals":[]}, editor]),
+            json!([editor, {"relation":"viewer","principals":["user:user-42"]}]),
+        ] {
+            validate_private_policy_response(
+                response(policy("notebook:98765", bindings)),
+                "notebook:98765",
+                "user:user-42",
+            )
+            .unwrap();
+        }
+        for document in [
+            policy("notebook:other", json!([editor])),
+            policy("notebook:98765", json!([])),
+            policy(
+                "notebook:98765",
+                json!([{"relation":"editor","principals":[]}]),
+            ),
+            policy(
+                "notebook:98765",
+                json!([{"relation":"viewer","principals":["user:user-42"]}]),
+            ),
+            policy(
+                "notebook:98765",
+                json!([editor, {"relation":"viewer","principals":["org:all"]}]),
+            ),
+            policy(
+                "notebook:98765",
+                json!([{"relation":"editor","principals":["user:user-42","user:other"]}]),
+            ),
+            policy(
+                "notebook:98765",
+                json!([{"relation":"owner","principals":["user:user-42"]}]),
+            ),
+            policy(
+                "notebook:98765",
+                json!([{"relation":"editor","principals":null}]),
+            ),
+            policy(
+                "notebook:98765",
+                json!([{"relation":"editor","principals":[42]}]),
+            ),
+            json!({"data":{"type":"restriction_policy","id":"notebook:98765"}}),
+            json!({"data":{"type":"notebooks","id":"notebook:98765"}}),
+        ] {
+            assert!(
+                validate_private_policy_response(
+                    response(document.clone()),
+                    "notebook:98765",
+                    "user:user-42"
+                )
+                .is_err(),
+                "{document}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn private_create_never_creates_without_a_current_user() {
+        let _lock = lock_env().await;
+        for (status, body) in [
+            (503, r#"{"errors":["unavailable"]}"#),
+            (204, ""),
+            (200, r#"{"data":{"attributes":{}}}"#),
+            (200, r#"{"data":{"attributes":{"uuid":""}}}"#),
+        ] {
+            let mut server = mockito::Server::new_async().await;
+            let cfg = test_config(&server.url());
+            let user = server
+                .mock("GET", CURRENT_USER)
+                .with_status(status)
+                .with_header("content-type", JSON_MEDIA_TYPE)
+                .with_body(body)
+                .create_async()
+                .await;
+            let post = server
+                .mock("POST", Matcher::Any)
+                .expect(0)
+                .create_async()
+                .await;
+            let patch = server
+                .mock("PATCH", Matcher::Any)
+                .expect(0)
+                .create_async()
+                .await;
+            let app = App {
+                cfg: &cfg,
+                output: OutputMode::Structured,
+                jq_flag_passed: false,
+                strict: false,
+            };
+            let error = app
+                .create_private_notebook(DocumentInput::Markdown(b"# Secret".to_vec()))
+                .await
+                .unwrap_err();
+            if status == 503 {
+                assert_eq!(
+                    error
+                        .downcast_ref::<raw_client::HttpError>()
+                        .unwrap()
+                        .status,
+                    503
+                );
+            } else {
+                assert!(error.to_string().contains("current user"), "{error:#}");
+            }
+            user.assert_async().await;
+            post.assert_async().await;
+            patch.assert_async().await;
+            cleanup_env();
+        }
+    }
+
+    #[tokio::test]
+    async fn private_create_stops_when_the_document_resource_id_is_unknown() {
+        let _lock = lock_env().await;
+        for (status, body) in [
+            (201, ""),
+            (204, ""),
+            (201, r#"{"data":{"type":"notebooks"}}"#),
+            (201, r#"{"data":{"type":"notebooks","id":""}}"#),
+        ] {
+            let mut server = mockito::Server::new_async().await;
+            let cfg = test_config(&server.url());
+            let user = server
+                .mock("GET", CURRENT_USER)
+                .with_header("content-type", JSON_MEDIA_TYPE)
+                .with_body(r#"{"data":{"attributes":{"uuid":"user-42"}}}"#)
+                .create_async()
+                .await;
+            let create = server
+                .mock("POST", NOTEBOOKS_BASE)
+                .with_status(status)
+                .with_header("content-type", JSONAPI_MEDIA_TYPE)
+                .with_body(body)
+                .create_async()
+                .await;
+            let policy = server
+                .mock(
+                    "POST",
+                    Matcher::Regex("^/api/v2/restriction_policy/".into()),
+                )
+                .expect(0)
+                .create_async()
+                .await;
+            let patch = server
+                .mock("PATCH", Matcher::Any)
+                .expect(0)
+                .create_async()
+                .await;
+            let app = App {
+                cfg: &cfg,
+                output: OutputMode::Structured,
+                jq_flag_passed: false,
+                strict: false,
+            };
+            let error = app
+                .create_private_notebook(DocumentInput::Markdown(b"# Secret".to_vec()))
+                .await
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("an unrestricted empty notebook may have been created"),
+                "{error:#}"
+            );
+            user.assert_async().await;
+            create.assert_async().await;
+            policy.assert_async().await;
+            patch.assert_async().await;
+            cleanup_env();
+        }
+    }
+
+    #[tokio::test]
+    async fn private_create_restricts_empty_notebook_before_initialization() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let steps = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record_response = |step: &'static str, body: &str| {
+            let steps = steps.clone();
+            let body = body.as_bytes().to_vec();
+            move |_: &mockito::Request| {
+                steps.lock().unwrap().push(step);
+                body.clone()
+            }
+        };
+        let current_user = server
+            .mock("GET", CURRENT_USER)
+            .with_status(200)
+            .with_header("content-type", JSON_MEDIA_TYPE)
+            .with_body_from_request(record_response(
+                "current_user",
+                r#"{"data":{"type":"users","attributes":{"uuid":"user-42"}}}"#,
+            ))
+            .create_async()
+            .await;
+        let create = server
+            .mock("POST", NOTEBOOKS_BASE)
+            .match_header("content-type", JSONAPI_MEDIA_TYPE)
+            .match_header("prefer", "handling=lenient")
+            .match_header("accept", JSONAPI_MEDIA_TYPE)
+            .match_body(Matcher::Json(json!({"data": {
+                "type": "notebooks", "attributes": {"title": "", "markdown": ""},
+            }})))
+            .with_status(201)
+            .with_header("content-type", JSONAPI_MEDIA_TYPE)
+            .with_body_from_request(record_response(
+                "empty_create",
+                r#"{"data":{"type":"notebooks","id":"98765","attributes":{"markdown":""}}}"#,
+            ))
+            .create_async()
+            .await;
+        let policy = server
+            .mock("POST", "/api/v2/restriction_policy/notebook:98765")
+            .match_body(Matcher::Json(json!({
+                "data": {
+                    "type": "restriction_policy",
+                    "id": "notebook:98765",
+                    "attributes": {"bindings": [{"relation": "editor", "principals": ["user:user-42"]}]},
+                },
+            })))
+            .with_status(200)
+            .with_header("content-type", JSON_MEDIA_TYPE)
+            .with_body_from_request(record_response("restrict", r#"{"data":{"type":"restriction_policy","id":"notebook:98765","attributes":{"bindings":[{"relation":"editor","principals":["user:user-42"]}]}}}"#))
+            .create_async()
+            .await;
+        let update = server
+            .mock("PATCH", "/api/v2/notebooks/98765")
+            .match_header("content-type", MARKDOWN_MEDIA_TYPE)
+            .match_header("prefer", "handling=lenient")
+            .match_body("# Secret")
+            .with_status(200)
+            .with_header("content-type", MARKDOWN_MEDIA_TYPE)
+            .with_body_from_request(record_response(
+                "initialize",
+                "---\nid: \"98765\"\n---\n# Secret\n",
+            ))
+            .create_async()
+            .await;
+        let app = App {
+            cfg: &cfg,
+            output: OutputMode::Markdown,
+            jq_flag_passed: false,
+            strict: false,
+        };
+        app.create_private_notebook(DocumentInput::Markdown(b"# Secret".to_vec()))
+            .await
+            .unwrap();
+        current_user.assert_async().await;
+        create.assert_async().await;
+        policy.assert_async().await;
+        update.assert_async().await;
+        assert_eq!(
+            *steps.lock().unwrap(),
+            ["current_user", "empty_create", "restrict", "initialize"]
+        );
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn private_create_rolls_back_when_restriction_fails() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        server
+            .mock("GET", CURRENT_USER)
+            .with_status(200)
+            .with_header("content-type", JSON_MEDIA_TYPE)
+            .with_body(r#"{"data":{"attributes":{"uuid":"user-42"}}}"#)
+            .create_async()
+            .await;
+        server
+            .mock("POST", NOTEBOOKS_BASE)
+            .with_status(201)
+            .with_header("content-type", JSONAPI_MEDIA_TYPE)
+            .with_body(r#"{"data":{"type":"notebooks","id":"98765"}}"#)
+            .create_async()
+            .await;
+        let policy = server
+            .mock("POST", "/api/v2/restriction_policy/notebook:98765")
+            .with_status(403)
+            .with_header("content-type", JSON_MEDIA_TYPE)
+            .with_body(r#"{"errors":[{"detail":"denied"}]}"#)
+            .create_async()
+            .await;
+        let rollback = server
+            .mock("DELETE", "/api/v1/notebooks/98765")
+            .with_status(204)
+            .create_async()
+            .await;
+        let no_content = server
+            .mock("PATCH", Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let app = App {
+            cfg: &cfg,
+            output: OutputMode::Markdown,
+            jq_flag_passed: false,
+            strict: false,
+        };
+        let error = app
+            .create_private_notebook(DocumentInput::Markdown(b"# Secret".to_vec()))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cleanup request returned a successful status"),
+            "got: {error}"
+        );
+        assert_eq!(
+            error
+                .downcast_ref::<raw_client::HttpError>()
+                .unwrap()
+                .status,
+            403
+        );
+        policy.assert_async().await;
+        rollback.assert_async().await;
+        no_content.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn private_create_rollback_failure_preserves_the_policy_error() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let rollback = server
+            .mock("DELETE", "/api/v1/notebooks/98765")
+            .with_status(401)
+            .with_header("content-type", JSON_MEDIA_TYPE)
+            .with_body(r#"{"errors":["cannot delete"]}"#)
+            .create_async()
+            .await;
+        let app = App {
+            cfg: &cfg,
+            output: OutputMode::Markdown,
+            jq_flag_passed: false,
+            strict: false,
+        };
+        let policy_error = raw_client::http_error(
+            403,
+            "POST",
+            "restriction_policy/notebook:98765",
+            "cannot restrict",
+            &reqwest::header::HeaderMap::new(),
+        );
+        let error = app
+            .rollback_empty_notebook("98765", policy_error.into())
+            .await;
+        assert_eq!(
+            error
+                .downcast_ref::<raw_client::HttpError>()
+                .unwrap()
+                .status,
+            403
+        );
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("existence and restriction state are unknown"),
+            "{message}"
+        );
+        assert!(message.contains("cannot delete"), "{message}");
+        assert!(message.contains("cannot restrict"), "{message}");
+        rollback.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn private_create_retains_the_restricted_notebook_when_initialization_fails() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        server
+            .mock("GET", CURRENT_USER)
+            .with_status(200)
+            .with_header("content-type", JSON_MEDIA_TYPE)
+            .with_body(r#"{"data":{"attributes":{"uuid":"user-42"}}}"#)
+            .create_async()
+            .await;
+        server
+            .mock("POST", NOTEBOOKS_BASE)
+            .with_status(201)
+            .with_header("content-type", JSONAPI_MEDIA_TYPE)
+            .with_body(r#"{"data":{"type":"notebooks","id":"98765"}}"#)
+            .create_async()
+            .await;
+        server
+            .mock("POST", "/api/v2/restriction_policy/notebook:98765")
+            .with_status(200)
+            .with_header("content-type", JSON_MEDIA_TYPE)
+            .with_body(r#"{"data":{"type":"restriction_policy","id":"notebook:98765","attributes":{"bindings":[{"relation":"editor","principals":["user:user-42"]}]}}}"#)
+            .create_async()
+            .await;
+        let update = server
+            .mock("PATCH", "/api/v2/notebooks/98765")
+            .with_status(400)
+            .with_header("content-type", JSON_MEDIA_TYPE)
+            .with_body(r#"{"errors":[{"detail":"invalid document"}]}"#)
+            .create_async()
+            .await;
+        let unexpected_rollback = server
+            .mock("DELETE", "/api/v1/notebooks/98765")
+            .expect(0)
+            .with_status(204)
+            .create_async()
+            .await;
+        let app = App {
+            cfg: &cfg,
+            output: OutputMode::Markdown,
+            jq_flag_passed: false,
+            strict: false,
+        };
+        let error = app
+            .create_private_notebook(DocumentInput::Markdown(b"# Invalid".to_vec()))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains(
+                "created private notebook 98765, but initialization could not be confirmed"
+            ),
+            "got: {error}"
+        );
+        assert_eq!(
+            error
+                .downcast_ref::<raw_client::HttpError>()
+                .unwrap()
+                .status,
+            400
+        );
+        update.assert_async().await;
+        unexpected_rollback.assert_async().await;
         cleanup_env();
     }
 }

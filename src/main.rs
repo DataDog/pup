@@ -920,8 +920,11 @@ enum Commands {
     ///   • View cloud metrics
     ///
     /// EXAMPLES:
-    ///   # List AWS integrations
+    ///   # List AWS integrations (v2 API)
     ///   pup cloud aws list
+    ///
+    ///   # List available AWS CloudWatch namespaces
+    ///   pup cloud aws namespaces list
     ///
     ///   # List GCP integrations
     ///   pup cloud gcp list
@@ -7191,7 +7194,63 @@ enum CloudActions {
 
 #[derive(Subcommand)]
 enum CloudAwsActions {
-    /// List AWS integrations
+    /// List AWS account integrations (v2 API)
+    List {
+        #[arg(long, help = "Filter by AWS account ID")]
+        aws_account_id: Option<String>,
+    },
+    /// Get an AWS account integration by config ID
+    Get { config_id: String },
+    /// List available AWS CloudWatch namespaces
+    Namespaces {
+        #[command(subcommand)]
+        action: CloudAwsNamespacesActions,
+    },
+    /// Show the IAM permissions required by the AWS integration
+    IamPermissions {
+        #[arg(
+            long,
+            default_value = "all",
+            help = "Permission set: all, standard, resource-collection"
+        )]
+        scope: String,
+    },
+    /// Manage Amazon EventBridge sources
+    EventBridge {
+        #[command(subcommand)]
+        action: CloudAwsEventBridgeActions,
+    },
+    /// AWS log collection
+    Logs {
+        #[command(subcommand)]
+        action: CloudAwsLogsActions,
+    },
+}
+
+#[derive(Subcommand)]
+enum CloudAwsNamespacesActions {
+    /// List available AWS CloudWatch namespaces
+    List,
+}
+
+#[derive(Subcommand)]
+enum CloudAwsEventBridgeActions {
+    /// List EventBridge sources
+    List,
+}
+
+#[derive(Subcommand)]
+enum CloudAwsLogsActions {
+    /// AWS services that support log collection
+    Services {
+        #[command(subcommand)]
+        action: CloudAwsLogsServicesActions,
+    },
+}
+
+#[derive(Subcommand)]
+enum CloudAwsLogsServicesActions {
+    /// List AWS services that can send logs to Datadog
     List,
 }
 
@@ -18765,7 +18824,32 @@ async fn dispatch_parsed(
             cfg.validate_auth()?;
             match action {
                 CloudActions::Aws { action } => match action {
-                    CloudAwsActions::List => commands::cloud::aws_list(&cfg).await?,
+                    CloudAwsActions::List { aws_account_id } => {
+                        commands::cloud::aws_list(&cfg, aws_account_id).await?;
+                    }
+                    CloudAwsActions::Get { config_id } => {
+                        commands::cloud::aws_get(&cfg, &config_id).await?;
+                    }
+                    CloudAwsActions::Namespaces { action } => match action {
+                        CloudAwsNamespacesActions::List => {
+                            commands::cloud::aws_namespaces_list(&cfg).await?;
+                        }
+                    },
+                    CloudAwsActions::IamPermissions { scope } => {
+                        commands::cloud::aws_iam_permissions(&cfg, &scope).await?;
+                    }
+                    CloudAwsActions::EventBridge { action } => match action {
+                        CloudAwsEventBridgeActions::List => {
+                            commands::cloud::aws_event_bridge_list(&cfg).await?;
+                        }
+                    },
+                    CloudAwsActions::Logs { action } => match action {
+                        CloudAwsLogsActions::Services { action } => match action {
+                            CloudAwsLogsServicesActions::List => {
+                                commands::cloud::aws_logs_services_list(&cfg).await?;
+                            }
+                        },
+                    },
                 },
                 CloudActions::Gcp { action } => match action {
                     CloudGcpActions::List => commands::cloud::gcp_list(&cfg).await?,

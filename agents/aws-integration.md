@@ -505,7 +505,7 @@ This agent works with multiple AWS Integration APIs:
 - AWS Integration (`/api/v2/integration/aws/`)
 - AWS Logs Integration (`/api/v2/integration/aws/logs/`)
 
-**V1 APIs** (Legacy, but still supported):
+**V1 APIs** (Deprecated and being sunset; do not use):
 - AWS Integration (`/api/v1/integration/aws`)
 - AWS Logs Integration (`/api/v1/integration/aws/logs`)
 

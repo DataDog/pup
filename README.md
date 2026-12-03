@@ -122,7 +122,7 @@ list of commands as built.
 | Infrastructure | ✅ | `infrastructure hosts list`, `infrastructure hosts get` | Host inventory management |
 | Tags | ✅ | `tags list`, `tags get`, `tags add`, `tags update`, `tags delete` | Host tag operations |
 | Network | ✅ | `network flows list`, `network devices`, `network interfaces` | Network flows, device inventory, interface tags |
-| Cloud (AWS) | ✅ | `cloud aws list`, `cloud aws cloud-auth persona-mappings` | AWS integration management with persona mapping CRUD |
+| Cloud (AWS) | ✅ | `cloud aws list/get`, `cloud aws namespaces`, `cloud aws iam-permissions`, `cloud aws event-bridge list`, `cloud aws logs services`, `cloud aws cloud-auth persona-mappings` | AWS integration (v2 API) with persona mapping CRUD |
 | Cloud (GCP) | ✅ | `cloud gcp list` | GCP integration management |
 | Cloud (Azure) | ✅ | `cloud azure list` | Azure integration management |
 | Cloud (OCI) | ✅ | `cloud oci` | Oracle Cloud tenancy configs and products |

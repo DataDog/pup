@@ -22,6 +22,7 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | Domain | Subcommands | File | Status |
 |--------|-------------|------|--------|
 | acp | serve | src/commands/acp.rs | ✅ |
+| action-platform | connection-groups, app-key-registrations, execution-policies (list, get), catalog, saved-actions, runners (list, delete) | src/commands/action_platform.rs | ✅ |
 | auth | login, logout, status, token, refresh | src/commands/auth.rs | ✅ |
 | metrics | query, list, search, timeseries, metadata, tags, submit | src/commands/metrics.rs | ✅ |
 | logs | search, list, aggregate, patterns, saved-views (list, get, create, delete) | src/commands/logs.rs | ✅ |
@@ -83,7 +84,7 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | skills | list, install, path (positional `<platform>`: claude/cursor/codex/opencode/windsurf/gemini/pi/devin/hermes/all; `--name`, `--type`, `--project` for project-local scope; bundled skills include supplementary references) | src/commands/skills.rs | ✅ |
 | runbooks | list, describe, run, import, validate | src/commands/runbooks.rs | ✅ |
 | setup | (all arguments passed to AI Setup, run from npm with npx; needs Node.js 22+) | src/commands/setup.rs | ✅ |
-| workflows | get, create, update, diff, delete, run, instances (list, get, cancel), connections (get, create, update, delete) | src/commands/workflows.rs | ✅ |
+| workflows | get, create, update, diff, delete, run, instances (list, get, cancel), connections (list, get, create, update, delete) | src/commands/workflows.rs | ✅ |
 | investigations | list, get, trigger | src/commands/investigations.rs | ✅ |
 | change-requests | create, get, update, create-branch, decisions (update, delete) | src/commands/change_management.rs | ✅ |
 | change-stories | list | src/commands/change_stories.rs | ✅ |
@@ -490,3 +491,51 @@ such as `notebook_id` for notebook-local datasets or `template_variables`:
 
 The backend validates supported widget types and data access. This command
 creates a stored artifact and is blocked by `--read-only`.
+
+## Action Platform
+
+Action Platform operations use `pup action-platform`, with the existing connection commands under `pup workflows connections`:
+
+| Group | Commands |
+| --- | --- |
+| `workflows connections` | `list`, `get`, `create`, `update`, `delete` |
+| `connection-groups` | `list`, `get`, `create`, `update`, `delete` |
+| `app-key-registrations` | `list`, `get`, `register`, `unregister` |
+| `execution-policies` | `list`, `get` (preview access required) |
+| `catalog` | `list`, `get` (bundle manifest) |
+| `saved-actions` | `list`, `create`, `update`, `delete` |
+| `runners` | `list`, `delete` |
+
+List commands accept `--page-size` and `--page-number` where supported by the API.
+Use repeatable `--query 'NAME=VALUE'` options for filters and includes; query values
+are URL-encoded. The catalog accepts query parameters without pagination.
+Create and update take a JSON request file with `--file`. The request is
+sent as supplied, including any `data` and `meta` wrapper the API expects.
+`register` grants an existing application key access to Action Platform APIs;
+it does not create an application key.
+
+```bash
+pup workflows connections list --page-size 20 --query 'filter[search]=production'
+pup action-platform connection-groups get GROUP_ID
+pup workflows connections create --file connection.json
+pup workflows connections update CONNECTION_ID --file connection.json
+pup --read-only action-platform execution-policies list
+pup action-platform saved-actions create --file saved-action.json
+pup action-platform runners delete RUNNER_ID
+```
+
+All commands use `/api/v2/` routes. Execution policies only expose reads;
+`--read-only` also blocks mutations in the other groups. API permissions and
+preview access are enforced by the server.
+
+Use API/application keys or OAuth. For OAuth, request the additional scopes for
+the operations you need with `pup auth login --extra-scopes SCOPES`: connection
+groups use `connection_groups_read`/`connection_groups_write`, execution policies
+use `execution_groups_read`, and runners use `on_prem_runner_read`/`on_prem_runner_write`.
+Connection deletion needs `connections_write`. App key lookups need
+`org_app_keys_read`; registration changes need the existing app key management
+permissions. Saved action reads/writes need `workflows_read`/`workflows_write`.
+
+Connection-group resolution is not exposed: its route currently requires a
+browser session. The action catalog accepts API/application keys; its current
+route does not accept a standard OAuth bearer token.

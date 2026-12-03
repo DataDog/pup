@@ -127,6 +127,26 @@ fn sort_subcommands_by_name(command: clap::Command) -> clap::Command {
 pub(crate) fn cli_command() -> clap::Command {
     #[allow(unused_mut)]
     let mut cmd = sort_subcommands_by_name(Cli::command());
+    #[cfg(generated_tag = "action-platform")]
+    {
+        cmd = cmd.mut_subcommand("action-platform", sort_subcommands_by_name);
+    }
+    #[cfg(generated_tag = "workflows")]
+    {
+        cmd = cmd.mut_subcommand("workflows", sort_subcommands_by_name);
+    }
+    #[cfg(generated_subtag = "workflows/connections")]
+    {
+        cmd = cmd.mut_subcommand("workflows", |c| {
+            c.mut_subcommand("connections", sort_subcommands_by_name)
+        });
+    }
+    #[cfg(generated_subtag = "action-platform/app-key-registrations")]
+    {
+        cmd = cmd.mut_subcommand("action-platform", |c| {
+            c.mut_subcommand("app-key-registrations", sort_subcommands_by_name)
+        });
+    }
     #[cfg(generated_tag = "authn-mappings")]
     {
         cmd = cmd.mut_subcommand("authn-mappings", sort_subcommands_by_name);
@@ -170,6 +190,14 @@ pub(crate) fn cli_command() -> clap::Command {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Manage Action Platform connections, catalog, saved actions and runners
+    ///
+    /// Execution policies expose only list and get. Preview and feature-flag
+    /// restrictions still apply. Use --query NAME=VALUE for API filters.
+    ActionPlatform {
+        #[command(subcommand)]
+        action: ActionPlatformActions,
+    },
     /// Start a local ACP server that proxies to Datadog Bits AI
     ///
     /// Spawns an HTTP server implementing the Agent Communication Protocol (ACP).
@@ -4807,6 +4835,67 @@ enum EventActions {
     Get { event_id: i64 },
 }
 
+#[derive(Subcommand)]
+enum ActionPlatformActions {
+    /// Manage connection groups
+    ConnectionGroups {
+        #[command(subcommand)]
+        action: commands::action_platform::ConnectionGroups,
+    },
+    /// Read execution policies (EP-first V2)
+    ExecutionPolicies {
+        #[command(subcommand)]
+        action: commands::action_platform::ExecutionPolicies,
+    },
+    /// Browse the action catalog and bundle manifests
+    Catalog {
+        #[command(subcommand)]
+        action: commands::action_platform::Catalog,
+    },
+    /// Manage saved actions
+    SavedActions {
+        #[command(subcommand)]
+        action: commands::action_platform::SavedActions,
+    },
+    /// List and delete private action runners
+    Runners {
+        #[command(subcommand)]
+        action: commands::action_platform::Runners,
+    },
+    /// Register existing app keys for Action Platform API access
+    AppKeyRegistrations {
+        #[command(subcommand)]
+        action: AppKeyRegistrationActions,
+    },
+    #[cfg(generated_tag = "action-platform")]
+    #[command(flatten)]
+    Generated(crate::generated::action_platform::Command),
+}
+
+#[derive(Subcommand)]
+enum AppKeyRegistrationActions {
+    /// List App Key Registrations
+    #[cfg(not(generated_op = "action-platform.app-key-registrations.list"))]
+    List {
+        #[arg(long)]
+        page_size: Option<i64>,
+        #[arg(long)]
+        page_number: Option<i64>,
+    },
+    /// Get an existing App Key Registration
+    #[cfg(not(generated_op = "action-platform.app-key-registrations.get"))]
+    Get { app_key_id: String },
+    /// Register a new App Key
+    #[cfg(not(generated_op = "action-platform.app-key-registrations.register"))]
+    Register { app_key_id: String },
+    /// Unregister an App Key
+    #[cfg(not(generated_op = "action-platform.app-key-registrations.unregister"))]
+    Unregister { app_key_id: String },
+    #[cfg(generated_subtag = "action-platform/app-key-registrations")]
+    #[command(flatten)]
+    Generated(crate::generated::action_platform::app_key_registrations::Command),
+}
+
 // ---- Downtime ----
 #[derive(Subcommand)]
 enum DowntimeActions {
@@ -5769,18 +5858,25 @@ enum WorkflowActions {
         #[command(subcommand)]
         action: WorkflowConnectionActions,
     },
+    #[cfg(generated_tag = "workflows")]
+    #[command(flatten)]
+    Generated(crate::generated::workflows::Command),
 }
 
 #[derive(Subcommand)]
 enum WorkflowConnectionActions {
+    /// List action connections with pagination and filters
+    List(commands::action_platform::Page),
     /// Get an action connection by ID
     Get { connection_id: String },
     /// Create an action connection from a JSON file
+    #[cfg(not(generated_op = "workflows.connections.create"))]
     Create {
         #[arg(long)]
         file: String,
     },
     /// Update an action connection from a JSON file
+    #[cfg(not(generated_op = "workflows.connections.update"))]
     Update {
         connection_id: String,
         #[arg(long)]
@@ -5788,6 +5884,9 @@ enum WorkflowConnectionActions {
     },
     /// Delete an action connection
     Delete { connection_id: String },
+    #[cfg(generated_subtag = "workflows/connections")]
+    #[command(flatten)]
+    Generated(crate::generated::workflows::connections::Command),
 }
 
 #[derive(Subcommand)]
@@ -18087,6 +18186,10 @@ async fn execute_cli(
                 }
             }
         }
+        Commands::ActionPlatform { action } => {
+            cfg.validate_auth()?;
+            action.run(&cfg).await?;
+        }
         // --- Downtime ---
         Commands::Downtime { action } => {
             cfg.validate_auth()?;
@@ -22541,12 +22644,17 @@ async fn execute_cli(
                 }
             },
             WorkflowActions::Connections { action } => match action {
+                WorkflowConnectionActions::List(page) => {
+                    commands::action_platform::connections_list(&cfg, page).await?;
+                }
                 WorkflowConnectionActions::Get { connection_id } => {
                     commands::workflows::connections_get(&cfg, &connection_id).await?;
                 }
+                #[cfg(not(generated_op = "workflows.connections.create"))]
                 WorkflowConnectionActions::Create { file } => {
                     commands::workflows::connections_create(&cfg, &file).await?;
                 }
+                #[cfg(not(generated_op = "workflows.connections.update"))]
                 WorkflowConnectionActions::Update {
                     connection_id,
                     file,
@@ -22556,7 +22664,15 @@ async fn execute_cli(
                 WorkflowConnectionActions::Delete { connection_id } => {
                     commands::workflows::connections_delete(&cfg, &connection_id).await?;
                 }
+                #[cfg(generated_subtag = "workflows/connections")]
+                WorkflowConnectionActions::Generated(action) => {
+                    crate::generated::workflows::connections::run(&cfg, action).await?;
+                }
             },
+            #[cfg(generated_tag = "workflows")]
+            WorkflowActions::Generated(action) => {
+                crate::generated::workflows::run(&cfg, action).await?;
+            }
         },
         // --- Generated ---
         Commands::Generated(action) => {

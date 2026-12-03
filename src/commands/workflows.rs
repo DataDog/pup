@@ -243,6 +243,7 @@ pub async fn connections_get(cfg: &Config, connection_id: &str) -> Result<()> {
     formatter::output(cfg, &resp)
 }
 
+#[cfg(not(generated_op = "workflows.connections.create"))]
 pub async fn connections_create(cfg: &Config, file: &str) -> Result<()> {
     let body: datadog_api_client::datadogV2::model::CreateActionConnectionRequest =
         util::read_json_file(file)?;
@@ -254,6 +255,7 @@ pub async fn connections_create(cfg: &Config, file: &str) -> Result<()> {
     formatter::output(cfg, &resp)
 }
 
+#[cfg(not(generated_op = "workflows.connections.update"))]
 pub async fn connections_update(cfg: &Config, connection_id: &str, file: &str) -> Result<()> {
     let body: datadog_api_client::datadogV2::model::UpdateActionConnectionRequest =
         util::read_json_file(file)?;
@@ -340,6 +342,107 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("failed to parse JSON"));
+    }
+
+    #[cfg(not(generated_op = "workflows.connections.create"))]
+    #[tokio::test]
+    async fn test_connections_create_file_auth_and_errors() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let request = r#"{"data":{"attributes":{"integration":{"credentials":{"account_id":"123456789123","role":"MyRoleUpdated","type":"AWSAssumeRole"},"type":"AWS"},"name":"My AWS Connection","tags":["env:prod","team:action-platform"]},"type":"action_connection"}}"#;
+        let file = write_temp_json("pup_connections_create.json", request);
+        for oauth in [false, true] {
+            for status in [201, 403] {
+                let mut cfg = test_config(&server.url());
+                let mut mock = server
+                    .mock("POST", "/api/v2/actions/connections")
+                    .match_body(mockito::Matcher::PartialJson(
+                        serde_json::from_str(request).unwrap(),
+                    ));
+                if oauth {
+                    cfg.api_key = None;
+                    cfg.app_key = None;
+                    cfg.access_token = Some("test-oauth".into());
+                    mock = mock.match_header("authorization", "Bearer test-oauth");
+                } else {
+                    mock = mock
+                        .match_header("DD-API-KEY", "test-api-key")
+                        .match_header("DD-APPLICATION-KEY", "test-app-key");
+                }
+                let response = if status == 403 {
+                    r#"{"errors":["forbidden"]}"#
+                } else {
+                    r#"{"data":{"id":"00000000-0000-0000-0000-000000000001","type":"action_connection","attributes":{"name":"My AWS Connection","tags":["env:prod","team:action-platform"],"integration":{"type":"AWS"}}}}"#
+                };
+                let mock = mock
+                    .with_status(status)
+                    .with_body(response)
+                    .create_async()
+                    .await;
+                let result = super::connections_create(&cfg, file.to_str().unwrap()).await;
+                assert_eq!(result.is_ok(), status < 400, "{result:?}");
+                mock.assert_async().await;
+            }
+        }
+        std::fs::write(&file, "invalid JSON").unwrap();
+        let cfg = test_config(&server.url());
+        assert!(super::connections_create(&cfg, file.to_str().unwrap())
+            .await
+            .is_err());
+        std::fs::remove_file(file).unwrap();
+        cleanup_env();
+    }
+
+    #[cfg(not(generated_op = "workflows.connections.update"))]
+    #[tokio::test]
+    async fn test_connections_update_file_auth_and_errors() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let request = r#"{"data":{"attributes":{"integration":{"type":"AWS"},"name":"My AWS Connection","tags":["env:prod","team:action-platform"]},"type":"action_connection"}}"#;
+        let file = write_temp_json("pup_connections_update.json", request);
+        for oauth in [false, true] {
+            for status in [200, 403] {
+                let mut cfg = test_config(&server.url());
+                let mut mock = server
+                    .mock("PATCH", "/api/v2/actions/connections/conn-id")
+                    .match_body(mockito::Matcher::PartialJson(
+                        serde_json::from_str(request).unwrap(),
+                    ));
+                if oauth {
+                    cfg.api_key = None;
+                    cfg.app_key = None;
+                    cfg.access_token = Some("test-oauth".into());
+                    mock = mock.match_header("authorization", "Bearer test-oauth");
+                } else {
+                    mock = mock
+                        .match_header("DD-API-KEY", "test-api-key")
+                        .match_header("DD-APPLICATION-KEY", "test-app-key");
+                }
+                let response = if status == 403 {
+                    r#"{"errors":["forbidden"]}"#
+                } else {
+                    r#"{"data":{"id":"00000000-0000-0000-0000-000000000003","type":"action_connection","attributes":{"name":"My AWS Connection","tags":["env:prod","team:action-platform"],"integration":{"type":"AWS"}}}}"#
+                };
+                let mock = mock
+                    .with_status(status)
+                    .with_body(response)
+                    .create_async()
+                    .await;
+                let result =
+                    super::connections_update(&cfg, "conn-id", file.to_str().unwrap()).await;
+                assert_eq!(result.is_ok(), status < 400, "{result:?}");
+                mock.assert_async().await;
+            }
+        }
+        std::fs::write(&file, "invalid JSON").unwrap();
+        let cfg = test_config(&server.url());
+        assert!(
+            super::connections_update(&cfg, "conn-id", file.to_str().unwrap())
+                .await
+                .is_err()
+        );
+        std::fs::remove_file(file).unwrap();
+        cleanup_env();
     }
 
     #[tokio::test]

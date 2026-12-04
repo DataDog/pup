@@ -212,8 +212,8 @@ pub(crate) fn cli_command() -> clap::Command {
 enum Commands {
     /// Manage Action Platform connections, catalog, saved actions and runners
     ///
-    /// Execution policies expose only list and get. Preview and feature-flag
-    /// restrictions still apply. Use the explicit filter options shown by --help.
+    /// Execution policies expose only list and get.
+    /// Use the explicit filter options shown by --help.
     #[command(name = "action")]
     ActionPlatform {
         #[command(subcommand)]

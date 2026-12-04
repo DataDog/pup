@@ -4839,11 +4839,6 @@ enum ActionPlatformActions {
         #[command(subcommand)]
         action: ActionPlatformConnectionActions,
     },
-    /// Manage connection groups
-    ConnectionGroups {
-        #[command(subcommand)]
-        action: commands::action_platform::ConnectionGroups,
-    },
     /// Read execution policies (EP-first V2)
     ExecutionPolicies {
         #[command(subcommand)]

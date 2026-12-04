@@ -22,7 +22,7 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | Domain | Subcommands | File | Status |
 |--------|-------------|------|--------|
 | acp | serve | src/commands/acp.rs | ✅ |
-| action | connections, connection-groups, app-key-registrations, execution-policies (list, get), catalog, saved-actions, private-action-runners (list, delete) | src/commands/action_platform.rs | ✅ |
+| action | connections, app-key-registrations, execution-policies (list, get), catalog, saved-actions, private-action-runners (list, delete) | src/commands/action_platform.rs | ✅ |
 | auth | login, logout, status, token, refresh | src/commands/auth.rs | ✅ |
 | metrics | query, list, search, timeseries, metadata, tags, submit | src/commands/metrics.rs | ✅ |
 | logs | search, list, aggregate, patterns, saved-views (list, get, create, delete) | src/commands/logs.rs | ✅ |
@@ -499,7 +499,6 @@ Action Platform operations use `pup action`:
 | Group | Commands |
 | --- | --- |
 | `connections` | `list`, `get`, `create`, `update`, `delete` |
-| `connection-groups` | `list`, `get`, `create`, `update`, `delete` |
 | `app-key-registrations` | `list`, `get`, `register`, `unregister` |
 | `execution-policies` | `list`, `get` (preview access required) |
 | `catalog` | `list`, `get` (bundle manifest) |
@@ -516,7 +515,6 @@ it does not create an application key.
 
 ```bash
 pup action connections list --page-size 20 --query 'filter[search]=production'
-pup action connection-groups get GROUP_ID
 pup action connections create --file connection.json
 pup action connections update CONNECTION_ID --file connection.json
 pup --read-only action execution-policies list
@@ -532,9 +530,7 @@ preview access are enforced by the server.
 
 For API/application key authentication, the application key must have Actions API
 access enabled. OAuth uses the caller's allowed scopes. Request the additional scopes for
-the operations you need with `pup auth login --extra-scopes SCOPES`: connection
-groups use `connection_groups_read`/`connection_groups_write`, execution policies
-use `execution_groups_read`, and runners use `on_prem_runner_read`/`on_prem_runner_write`.
+the operations you need with `pup auth login --extra-scopes SCOPES`: execution policies use `execution_groups_read`, and runners use `on_prem_runner_read`/`on_prem_runner_write`.
 Connection deletion needs `connections_write`. App key lookups need
 `org_app_keys_read`; registration changes need the existing app key management
 permissions. Saved action reads/writes need `workflows_read`/`workflows_write`.

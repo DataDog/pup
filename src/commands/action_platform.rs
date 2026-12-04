@@ -5,7 +5,6 @@ use crate::config::Config;
 use crate::{formatter, raw_client, util, util_ext};
 
 const CONNECTIONS: &str = "/api/v2/actions/connections";
-const GROUPS: &str = "/api/v2/actions/connections/groups";
 const POLICIES: &str = "/api/v2/actions/execution-policies";
 #[cfg(not(all(
     generated_op = "action.app-key-registrations.list",
@@ -54,31 +53,6 @@ impl Page {
         }
         query
     }
-}
-
-#[derive(Subcommand)]
-pub(crate) enum ConnectionGroups {
-    /// List connection groups
-    List(Page),
-    /// Get a connection group
-    Get {
-        connection_group_id: String,
-        #[command(flatten)]
-        query: Query,
-    },
-    /// Create a connection group from a JSON request file
-    Create {
-        #[arg(long)]
-        file: String,
-    },
-    /// Update a connection group from a JSON request file
-    Update {
-        connection_group_id: String,
-        #[arg(long)]
-        file: String,
-    },
-    /// Delete a connection group
-    Delete { connection_group_id: String },
 }
 
 #[derive(Subcommand)]
@@ -218,26 +192,6 @@ pub(crate) async fn connections_list(cfg: &Config, page: Page) -> Result<()> {
         .await
 }
 
-impl ConnectionGroups {
-    fn operation(self) -> Result<Operation> {
-        Ok(match self {
-            Self::List(page) => Operation::new("GET", GROUPS).query(page.query()),
-            Self::Get {
-                connection_group_id,
-                query,
-            } => Operation::new("GET", member(GROUPS, &connection_group_id)?).query(query.values),
-            Self::Create { file } => Operation::new("POST", GROUPS).file(file),
-            Self::Update {
-                connection_group_id,
-                file,
-            } => Operation::new("PATCH", member(GROUPS, &connection_group_id)?).file(file),
-            Self::Delete {
-                connection_group_id,
-            } => Operation::new("DELETE", member(GROUPS, &connection_group_id)?),
-        })
-    }
-}
-
 impl ExecutionPolicies {
     fn operation(self) -> Result<Operation> {
         Ok(match self {
@@ -289,7 +243,6 @@ impl crate::ActionPlatformActions {
             Self::Connections { action } => {
                 return crate::run_action_platform_connections(cfg, action).await
             }
-            Self::ConnectionGroups { action } => action.operation()?,
             Self::ExecutionPolicies { action } => action.operation()?,
             Self::Catalog { action } => {
                 if !cfg.has_api_keys() {
@@ -382,31 +335,6 @@ mod tests {
                 vec!["connections", "list"],
                 "GET",
                 "/api/v2/actions/connections",
-            ),
-            (
-                vec!["connection-groups", "list"],
-                "GET",
-                "/api/v2/actions/connections/groups",
-            ),
-            (
-                vec!["connection-groups", "get", "id"],
-                "GET",
-                "/api/v2/actions/connections/groups/id",
-            ),
-            (
-                vec!["connection-groups", "create"],
-                "POST",
-                "/api/v2/actions/connections/groups",
-            ),
-            (
-                vec!["connection-groups", "update", "id"],
-                "PATCH",
-                "/api/v2/actions/connections/groups/id",
-            ),
-            (
-                vec!["connection-groups", "delete", "id"],
-                "DELETE",
-                "/api/v2/actions/connections/groups/id",
             ),
             (
                 vec!["execution-policies", "list"],
@@ -571,6 +499,11 @@ mod tests {
             );
         }
         for (group, verb) in [
+            ("connection-groups", "list"),
+            ("connection-groups", "get"),
+            ("connection-groups", "create"),
+            ("connection-groups", "update"),
+            ("connection-groups", "delete"),
             ("connection-groups", "resolve"),
             ("private-action-runners", "create"),
             ("private-action-runners", "update"),

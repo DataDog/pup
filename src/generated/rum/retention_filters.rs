@@ -50,6 +50,19 @@ pub enum Command {
         /// RUM application ID.
         app_id: String,
     },
+    /// List RUM retention filter recommendations
+    ///
+    /// List the suggested retention filters for a RUM application. Suggestions include static recommendations
+    /// and, when available, dynamic recommendations based on the application's RUM data. The response also
+    /// identifies recommendations that existing filters already cover.
+    ///
+    /// Use this endpoint to find retention filter suggestions. To inspect saved filters, use the
+    /// list retention filters endpoint. Listing recommendations does not create or modify any filters.
+    Suggestions {
+        /// The ID of the RUM application to get recommendations for.
+        #[arg(id = "app_id", value_name = "APP_ID")]
+        application_id: uuid::Uuid,
+    },
     /// Order RUM retention filters
     ///
     /// Order RUM retention filters for a RUM application.
@@ -81,6 +94,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
         Command::Delete { app_id, rf_id } => delete(cfg, app_id, rf_id).await,
         Command::Get { app_id, rf_id } => get(cfg, app_id, rf_id).await,
         Command::List { app_id } => list(cfg, app_id).await,
+        Command::Suggestions { application_id } => suggestions(cfg, application_id).await,
         Command::Order { app_id, file } => order(cfg, app_id, &file).await,
         Command::Update {
             app_id,
@@ -146,6 +160,34 @@ pub async fn list(cfg: &Config, app_id: String) -> Result<()> {
     formatter::output_with_meta(cfg, &resp, &meta)
 }
 
+/// List RUM retention filter recommendations
+///
+/// List the suggested retention filters for a RUM application. Suggestions include static recommendations
+/// and, when available, dynamic recommendations based on the application's RUM data. The response also
+/// identifies recommendations that existing filters already cover.
+///
+/// Use this endpoint to find retention filter suggestions. To inspect saved filters, use the
+/// list retention filters endpoint. Listing recommendations does not create or modify any filters.
+pub async fn suggestions(cfg: &Config, application_id: uuid::Uuid) -> Result<()> {
+    let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
+    let resp = api
+        .list_rum_retention_filter_recommendations(application_id)
+        .await
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "failed to list_rum_retention_filter_recommendations: {:?}",
+                e
+            )
+        })?;
+    let count = resp.data.len();
+    let meta = formatter::Metadata {
+        count: Some(count),
+        command: Some("rum retention-filters suggestions".to_string()),
+        ..Default::default()
+    };
+    formatter::output_with_meta(cfg, &resp, &meta)
+}
+
 /// Order RUM retention filters
 ///
 /// Order RUM retention filters for a RUM application.
@@ -203,6 +245,17 @@ mod tests {
         let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"cross_product_sampling": {"trace_enabled": true, "trace_sample_rate": 25.0}, "enabled": true, "event_type": "session", "name": "Retention filter for session", "query": "@session.has_replay:true", "sample_rate": 50.5}, "id": "051601eb-54a0-abc0-03f9-cc02efa18892", "type": "retention_filters"}]}"##).await;
         let result = super::list(&cfg, "test".to_string()).await;
         assert!(result.is_ok(), "list failed: {:?}", result.err());
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_suggestions_ok() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"category": "errors", "event_type": "session", "matching_retention_filter_ids": ["051601eb-54a0-abc0-03f9-cc02efa18892"], "name": "Sessions with errors", "query": "@session.error.count:>0", "sample_rate": 100, "source": "static"}, "id": "9e2b5d18-674b-53a9-ae03-a42f464438c2", "type": "rum_retention_filter_recommendation"}]}"##).await;
+        let result = super::suggestions(&cfg, Default::default()).await;
+        assert!(result.is_ok(), "suggestions failed: {:?}", result.err());
         cleanup_env();
     }
 }

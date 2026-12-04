@@ -137,6 +137,30 @@ pub(crate) fn cli_command() -> clap::Command {
             c.mut_subcommand("connections", sort_subcommands_by_name)
         });
     }
+    #[cfg(generated_subtag = "action/execution-policies")]
+    {
+        cmd = cmd.mut_subcommand("action", |c| {
+            c.mut_subcommand("execution-policies", sort_subcommands_by_name)
+        });
+    }
+    #[cfg(generated_subtag = "action/catalog")]
+    {
+        cmd = cmd.mut_subcommand("action", |c| {
+            c.mut_subcommand("catalog", sort_subcommands_by_name)
+        });
+    }
+    #[cfg(generated_subtag = "action/saved-actions")]
+    {
+        cmd = cmd.mut_subcommand("action", |c| {
+            c.mut_subcommand("saved-actions", sort_subcommands_by_name)
+        });
+    }
+    #[cfg(generated_subtag = "action/private-action-runners")]
+    {
+        cmd = cmd.mut_subcommand("action", |c| {
+            c.mut_subcommand("private-action-runners", sort_subcommands_by_name)
+        });
+    }
     #[cfg(generated_subtag = "action/app-key-registrations")]
     {
         cmd = cmd.mut_subcommand("action", |c| {
@@ -189,7 +213,7 @@ enum Commands {
     /// Manage Action Platform connections, catalog, saved actions and runners
     ///
     /// Execution policies expose only list and get. Preview and feature-flag
-    /// restrictions still apply. Use --query NAME=VALUE for API filters.
+    /// restrictions still apply. Use the explicit filter options shown by --help.
     #[command(name = "action")]
     ActionPlatform {
         #[command(subcommand)]
@@ -4842,22 +4866,22 @@ enum ActionPlatformActions {
     /// Read execution policies (EP-first V2)
     ExecutionPolicies {
         #[command(subcommand)]
-        action: commands::action_platform::ExecutionPolicies,
+        action: ExecutionPolicyActions,
     },
     /// Browse the action catalog and bundle manifests
     Catalog {
         #[command(subcommand)]
-        action: commands::action_platform::Catalog,
+        action: ActionCatalogActions,
     },
     /// Manage saved actions
     SavedActions {
         #[command(subcommand)]
-        action: commands::action_platform::SavedActions,
+        action: SavedActionActions,
     },
     /// List and delete private action runners
     PrivateActionRunners {
         #[command(subcommand)]
-        action: commands::action_platform::Runners,
+        action: PrivateActionRunnerActions,
     },
     /// Register existing app keys for Action Platform API access
     AppKeyRegistrations {
@@ -4867,6 +4891,74 @@ enum ActionPlatformActions {
     #[cfg(generated_tag = "action")]
     #[command(flatten)]
     Generated(crate::generated::action::Command),
+}
+
+#[derive(Subcommand)]
+enum ExecutionPolicyActions {
+    /// List execution policies
+    #[cfg(not(generated_op = "action.execution-policies.list"))]
+    List(commands::action_platform::PolicyList),
+    /// Get an execution policy
+    #[cfg(not(generated_op = "action.execution-policies.get"))]
+    Get { policy_id: String },
+    #[cfg(generated_subtag = "action/execution-policies")]
+    #[command(flatten)]
+    Generated(crate::generated::action::execution_policies::Command),
+}
+
+#[derive(Subcommand)]
+enum ActionCatalogActions {
+    /// List action bundles
+    #[cfg(not(generated_op = "action.catalog.list"))]
+    List(commands::action_platform::CatalogList),
+    /// Get a bundle manifest
+    #[cfg(not(generated_op = "action.catalog.get"))]
+    Get {
+        bundle_name: String,
+        #[arg(long)]
+        client: Option<String>,
+    },
+    #[cfg(generated_subtag = "action/catalog")]
+    #[command(flatten)]
+    Generated(crate::generated::action::catalog::Command),
+}
+
+#[derive(Subcommand)]
+enum SavedActionActions {
+    /// List saved actions
+    #[cfg(not(generated_op = "action.saved-actions.list"))]
+    List(commands::action_platform::SavedActionList),
+    /// Create a saved action
+    #[cfg(not(generated_op = "action.saved-actions.create"))]
+    Create {
+        #[arg(long)]
+        file: String,
+    },
+    /// Update a saved action
+    #[cfg(not(generated_op = "action.saved-actions.update"))]
+    Update {
+        saved_action_id: String,
+        #[arg(long)]
+        file: String,
+    },
+    /// Delete a saved action
+    #[cfg(not(generated_op = "action.saved-actions.delete"))]
+    Delete { saved_action_id: String },
+    #[cfg(generated_subtag = "action/saved-actions")]
+    #[command(flatten)]
+    Generated(crate::generated::action::saved_actions::Command),
+}
+
+#[derive(Subcommand)]
+enum PrivateActionRunnerActions {
+    /// List private action runners
+    List(Box<commands::action_platform::RunnerList>),
+    /// Delete a private action runner
+    #[cfg(not(generated_op = "action.private-action-runners.delete"))]
+    Delete { runner_id: String },
+    #[cfg(generated_subtag = "action/private-action-runners")]
+    #[command(flatten)]
+    Generated(crate::generated::action::private_action_runners::Command),
 }
 
 #[derive(Subcommand)]
@@ -5786,9 +5878,11 @@ async fn run_action_platform_connections(
     action: ActionPlatformConnectionActions,
 ) -> anyhow::Result<()> {
     match action {
+        #[cfg(not(generated_op = "action.connections.list"))]
         ActionPlatformConnectionActions::List(page) => {
             commands::action_platform::connections_list(cfg, page).await
         }
+        #[cfg(not(generated_op = "action.connections.get"))]
         ActionPlatformConnectionActions::Get { connection_id } => {
             commands::workflows::connections_get(cfg, &connection_id).await
         }
@@ -5801,6 +5895,7 @@ async fn run_action_platform_connections(
             connection_id,
             file,
         } => commands::workflows::connections_update(cfg, &connection_id, &file).await,
+        #[cfg(not(generated_op = "action.connections.delete"))]
         ActionPlatformConnectionActions::Delete { connection_id } => {
             commands::workflows::connections_delete(cfg, &connection_id).await
         }
@@ -5890,8 +5985,10 @@ enum WorkflowActions {
 #[derive(Subcommand)]
 enum ActionPlatformConnectionActions {
     /// List action connections with pagination and filters
-    List(commands::action_platform::Page),
+    #[cfg(not(generated_op = "action.connections.list"))]
+    List(commands::action_platform::ConnectionList),
     /// Get an action connection by ID
+    #[cfg(not(generated_op = "action.connections.get"))]
     Get { connection_id: String },
     /// Create an action connection from a JSON file
     #[cfg(not(generated_op = "action.connections.create"))]
@@ -5907,6 +6004,7 @@ enum ActionPlatformConnectionActions {
         file: String,
     },
     /// Delete an action connection
+    #[cfg(not(generated_op = "action.connections.delete"))]
     Delete { connection_id: String },
     #[cfg(generated_subtag = "action/connections")]
     #[command(flatten)]

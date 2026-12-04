@@ -506,18 +506,24 @@ Action Platform operations use `pup action`:
 | `private-action-runners` | `list`, `delete` |
 
 List commands accept `--page-size` and `--page-number` where supported by the API.
-Use repeatable `--query 'NAME=VALUE'` options for filters and includes; query values
-are URL-encoded. The catalog accepts query parameters without pagination.
+Use the explicit options listed by `--help`: connections expose `--filter-search`,
+`--filter-integration`, `--filter-tags`, `--include` and `--sort`; saved actions expose
+`--filter-search-text-like` and `--client`. The catalog exposes `--client`,
+`--filter-integrations` and `--filter-environments`, without pagination.
+Execution-policy lists expose `--filter-name` and comma-separated values for `--filter-ids`,
+`--filter-integration`, `--filter-effects`, `--filter-creator-ids` and `--sort`.
+Query values are URL-encoded. The generic `--query` option is not supported.
 Create and update take a JSON request file with `--file`. The request is
 sent as supplied, including any `data` and `meta` wrapper the API expects.
 `register` grants an existing application key access to Action Platform APIs;
 it does not create an application key.
 
 ```bash
-pup action connections list --page-size 20 --query 'filter[search]=production'
+pup action connections list --page-size 20 --filter-search production
 pup action connections create --file connection.json
 pup action connections update CONNECTION_ID --file connection.json
-pup --read-only action execution-policies list
+pup --read-only action execution-policies list --filter-effects allow
+pup action catalog get com.datadoghq.http --client WORKFLOWS
 pup action saved-actions create --file saved-action.json
 pup action private-action-runners delete RUNNER_ID
 ```
@@ -535,6 +541,5 @@ Connection deletion needs `connections_write`. App key lookups need
 `org_app_keys_read`; registration changes need the existing app key management
 permissions. Saved action reads/writes need `workflows_read`/`workflows_write`.
 
-Connection-group resolution is not exposed: its route currently requires a
-browser session. The action catalog accepts API/application keys; its current
-route does not accept a standard OAuth bearer token.
+Connection groups are excluded. The action catalog accepts API/application keys;
+its current route does not accept a standard OAuth bearer token.

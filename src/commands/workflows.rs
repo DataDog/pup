@@ -1,6 +1,12 @@
 use anyhow::Result;
 use std::collections::BTreeMap;
 
+#[cfg(not(all(
+    generated_op = "action.connections.get",
+    generated_op = "action.connections.create",
+    generated_op = "action.connections.update",
+    generated_op = "action.connections.delete"
+)))]
 use datadog_api_client::datadogV2::api_action_connection::ActionConnectionAPI;
 use datadog_api_client::datadogV2::api_workflow_automation::{
     ListWorkflowInstancesOptionalParams, WorkflowAutomationAPI,
@@ -230,10 +236,17 @@ pub async fn instance_cancel(cfg: &Config, workflow_id: &str, instance_id: &str)
 // Action Connections
 // ---------------------------------------------------------------------------
 
+#[cfg(not(all(
+    generated_op = "action.connections.get",
+    generated_op = "action.connections.create",
+    generated_op = "action.connections.update",
+    generated_op = "action.connections.delete"
+)))]
 fn make_connection_api(cfg: &Config) -> ActionConnectionAPI {
     crate::make_api!(ActionConnectionAPI, cfg)
 }
 
+#[cfg(not(generated_op = "action.connections.get"))]
 pub async fn connections_get(cfg: &Config, connection_id: &str) -> Result<()> {
     let api = make_connection_api(cfg);
     let resp = api
@@ -267,6 +280,7 @@ pub async fn connections_update(cfg: &Config, connection_id: &str, file: &str) -
     formatter::output(cfg, &resp)
 }
 
+#[cfg(not(generated_op = "action.connections.delete"))]
 pub async fn connections_delete(cfg: &Config, connection_id: &str) -> Result<()> {
     let api = make_connection_api(cfg);
     api.delete_action_connection(connection_id.to_string())
@@ -445,6 +459,7 @@ mod tests {
         cleanup_env();
     }
 
+    #[cfg(not(generated_op = "action.connections.get"))]
     #[tokio::test]
     async fn test_connections_get() {
         let _lock = lock_env().await;
@@ -458,6 +473,7 @@ mod tests {
         std::env::remove_var("DD_TOKEN_STORAGE");
     }
 
+    #[cfg(not(generated_op = "action.connections.get"))]
     #[tokio::test]
     async fn test_connections_get_accepts_oauth_bearer_token() {
         let _lock = lock_env().await;
@@ -490,6 +506,7 @@ mod tests {
         std::env::remove_var("DD_TOKEN_STORAGE");
     }
 
+    #[cfg(not(generated_op = "action.connections.delete"))]
     #[tokio::test]
     async fn test_connections_delete() {
         let _lock = lock_env().await;

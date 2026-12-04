@@ -1,10 +1,26 @@
 use anyhow::{bail, Result};
-use clap::{Args, Subcommand};
+use clap::Args;
 
 use crate::config::Config;
-use crate::{formatter, raw_client, util, util_ext};
+#[cfg(not(all(
+    generated_op = "action.app-key-registrations.get",
+    generated_op = "action.app-key-registrations.register",
+    generated_op = "action.app-key-registrations.unregister",
+    generated_op = "action.execution-policies.get",
+    generated_op = "action.catalog.get",
+    generated_op = "action.saved-actions.update",
+    generated_op = "action.saved-actions.delete",
+    generated_op = "action.private-action-runners.delete"
+)))]
+use crate::util_ext;
+use crate::{formatter, raw_client, util};
 
+#[cfg(not(generated_op = "action.connections.list"))]
 const CONNECTIONS: &str = "/api/v2/actions/connections";
+#[cfg(not(all(
+    generated_op = "action.execution-policies.list",
+    generated_op = "action.execution-policies.get"
+)))]
 const POLICIES: &str = "/api/v2/actions/execution-policies";
 #[cfg(not(all(
     generated_op = "action.app-key-registrations.list",
@@ -13,24 +29,19 @@ const POLICIES: &str = "/api/v2/actions/execution-policies";
     generated_op = "action.app-key-registrations.unregister"
 )))]
 const APP_KEYS: &str = "/api/v2/actions/app_key_registrations";
+#[cfg(not(all(
+    generated_op = "action.catalog.list",
+    generated_op = "action.catalog.get"
+)))]
 const CATALOG: &str = "/api/v2/workflow_actions";
+#[cfg(not(all(
+    generated_op = "action.saved-actions.list",
+    generated_op = "action.saved-actions.create",
+    generated_op = "action.saved-actions.update",
+    generated_op = "action.saved-actions.delete"
+)))]
 const SAVED_ACTIONS: &str = "/api/v2/saved_action";
 const RUNNERS: &str = "/api/v2/on_prem_runners";
-
-#[derive(Args, Default)]
-pub(crate) struct Query {
-    /// API query parameter, repeatable (for example --query 'filter[name]=production')
-    #[arg(long = "query", value_name = "NAME=VALUE", value_parser = parse_query)]
-    values: Vec<(String, String)>,
-}
-
-fn parse_query(value: &str) -> std::result::Result<(String, String), String> {
-    let (key, value) = value.split_once('=').ok_or("expected NAME=VALUE")?;
-    if key.is_empty() {
-        return Err("query parameter name cannot be empty".into());
-    }
-    Ok((key.into(), value.into()))
-}
 
 #[derive(Args, Default)]
 pub(crate) struct Page {
@@ -38,13 +49,11 @@ pub(crate) struct Page {
     page_size: Option<i64>,
     #[arg(long, value_parser = clap::value_parser!(i64).range(0..=i32::MAX as i64))]
     page_number: Option<i64>,
-    #[command(flatten)]
-    query: Query,
 }
 
 impl Page {
     fn query(self) -> Vec<(String, String)> {
-        let mut query = self.query.values;
+        let mut query = Vec::new();
         if let Some(size) = self.page_size {
             query.push(("page[size]".into(), size.to_string()));
         }
@@ -55,51 +64,208 @@ impl Page {
     }
 }
 
-#[derive(Subcommand)]
-pub(crate) enum ExecutionPolicies {
-    /// List EP-first V2 execution policies (preview access required)
-    List(Page),
-    /// Get an EP-first V2 execution policy (preview access required)
-    Get { policy_id: String },
+fn parameter(query: &mut Vec<(String, String)>, name: &str, value: Option<String>) {
+    if let Some(value) = value {
+        query.push((name.into(), value));
+    }
 }
 
-#[derive(Subcommand)]
-pub(crate) enum Catalog {
-    /// List action bundles; supports client and filter parameters via --query
-    List(Query),
-    /// Get a bundle manifest
-    Get {
-        bundle_name: String,
-        #[command(flatten)]
-        query: Query,
-    },
+#[cfg(not(all(
+    generated_op = "action.connections.list",
+    generated_op = "action.execution-policies.list"
+)))]
+fn array_parameter(query: &mut Vec<(String, String)>, name: &str, value: Option<String>) {
+    if let Some(value) = value {
+        query.extend(value.split(',').map(|value| (name.into(), value.into())));
+    }
 }
 
-#[derive(Subcommand)]
-pub(crate) enum SavedActions {
-    /// List saved actions; supports client and search filters via --query
-    List(Page),
-    /// Create a saved action from a JSON request file
-    Create {
-        #[arg(long)]
-        file: String,
-    },
-    /// Update a saved action from a JSON request file
-    Update {
-        saved_action_id: String,
-        #[arg(long)]
-        file: String,
-    },
-    /// Delete a saved action
-    Delete { saved_action_id: String },
+#[cfg(not(generated_op = "action.connections.list"))]
+#[derive(Args, Default)]
+pub(crate) struct ConnectionList {
+    #[command(flatten)]
+    page: Page,
+    #[arg(long)]
+    filter_integration: Option<String>,
+    #[arg(long)]
+    filter_search: Option<String>,
+    #[arg(long)]
+    filter_tags: Option<String>,
+    #[arg(long)]
+    filter_environment: Option<String>,
+    #[arg(long)]
+    filter_connection_ids: Option<String>,
+    #[arg(long)]
+    filter_creator_ids: Option<String>,
+    #[arg(long)]
+    sort: Option<String>,
+    #[arg(long)]
+    include: Option<String>,
 }
 
-#[derive(Subcommand)]
-pub(crate) enum Runners {
-    /// List private action runners; supports pagination and filters via --query
-    List(Page),
-    /// Delete a private action runner
-    Delete { runner_id: String },
+#[cfg(not(generated_op = "action.connections.list"))]
+impl ConnectionList {
+    fn query(self) -> Vec<(String, String)> {
+        let mut query = self.page.query();
+        array_parameter(&mut query, "filter[integration]", self.filter_integration);
+        parameter(&mut query, "filter[search]", self.filter_search);
+        array_parameter(&mut query, "filter[tags]", self.filter_tags);
+        parameter(&mut query, "filter[environment]", self.filter_environment);
+        array_parameter(
+            &mut query,
+            "filter[connection_ids]",
+            self.filter_connection_ids,
+        );
+        array_parameter(&mut query, "filter[creator_ids]", self.filter_creator_ids);
+        array_parameter(&mut query, "sort", self.sort);
+        parameter(&mut query, "include", self.include);
+        query
+    }
+}
+
+#[cfg(not(generated_op = "action.saved-actions.list"))]
+#[derive(Args, Default)]
+pub(crate) struct SavedActionList {
+    #[command(flatten)]
+    page: Page,
+    #[arg(long)]
+    filter_search_text_like: Option<String>,
+    #[arg(long)]
+    client: Option<String>,
+}
+
+#[cfg(not(generated_op = "action.saved-actions.list"))]
+impl SavedActionList {
+    fn query(self) -> Vec<(String, String)> {
+        let mut query = self.page.query();
+        parameter(
+            &mut query,
+            "filter[search_text_like]",
+            self.filter_search_text_like,
+        );
+        parameter(&mut query, "client", self.client);
+        query
+    }
+}
+
+#[cfg(not(generated_op = "action.catalog.list"))]
+#[derive(Args, Default)]
+pub(crate) struct CatalogList {
+    #[arg(long)]
+    client: Option<String>,
+    #[arg(long)]
+    filter_integrations: Option<String>,
+    #[arg(long)]
+    filter_environments: Option<String>,
+}
+
+#[cfg(not(generated_op = "action.catalog.list"))]
+impl CatalogList {
+    fn query(self) -> Vec<(String, String)> {
+        let mut query = Vec::new();
+        parameter(&mut query, "client", self.client);
+        parameter(&mut query, "filter[integrations]", self.filter_integrations);
+        parameter(&mut query, "filter[environments]", self.filter_environments);
+        query
+    }
+}
+
+#[derive(Args, Default)]
+pub(crate) struct RunnerList {
+    #[command(flatten)]
+    page: Page,
+    #[arg(long)]
+    filter_search_text_like: Option<String>,
+    #[arg(long)]
+    filter_runner_id: Option<String>,
+    #[arg(long)]
+    filter_creator_id: Option<String>,
+    #[arg(long)]
+    filter_agent_hostname: Option<String>,
+    #[arg(long)]
+    filter_orch_cluster_id: Option<String>,
+    #[arg(long)]
+    filter_agent_flavor: Option<String>,
+    #[arg(long)]
+    filter_api_key_id: Option<String>,
+    #[arg(long)]
+    sort: Option<String>,
+    #[arg(long)]
+    filter_owner_only: Option<bool>,
+}
+
+impl RunnerList {
+    fn query(self) -> Vec<(String, String)> {
+        let mut query = self.page.query();
+        parameter(
+            &mut query,
+            "filter[search_text_like]",
+            self.filter_search_text_like,
+        );
+        parameter(&mut query, "filter[runnerId]", self.filter_runner_id);
+        parameter(&mut query, "filter[creatorId]", self.filter_creator_id);
+        parameter(
+            &mut query,
+            "filter[agent_hostname]",
+            self.filter_agent_hostname,
+        );
+        parameter(
+            &mut query,
+            "filter[orch_cluster_id]",
+            self.filter_orch_cluster_id,
+        );
+        parameter(&mut query, "filter[agent_flavor]", self.filter_agent_flavor);
+        parameter(&mut query, "filter[api_key_id]", self.filter_api_key_id);
+        parameter(&mut query, "sort", self.sort);
+        parameter(
+            &mut query,
+            "filter[owner_only]",
+            self.filter_owner_only.map(|v| v.to_string()),
+        );
+        query
+    }
+}
+
+#[cfg(not(generated_op = "action.execution-policies.list"))]
+#[derive(Args)]
+pub(crate) struct PolicyList {
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(i64).range(1..=100))]
+    page_size: i64,
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(i64).range(0..=1000))]
+    page_number: i64,
+    #[arg(long)]
+    filter_name: Option<String>,
+    #[arg(long)]
+    filter_ids: Option<String>,
+    #[arg(long)]
+    filter_integration: Option<String>,
+    #[arg(long)]
+    filter_effects: Option<String>,
+    #[arg(long)]
+    filter_creator_ids: Option<String>,
+    #[arg(long)]
+    sort: Option<String>,
+}
+
+#[cfg(not(generated_op = "action.execution-policies.list"))]
+impl PolicyList {
+    fn query(self) -> Vec<(String, String)> {
+        let mut query = vec![
+            ("page[size]".into(), self.page_size.to_string()),
+            ("page[number]".into(), self.page_number.to_string()),
+        ];
+        parameter(&mut query, "filter[name]", self.filter_name);
+        for (name, value) in [
+            ("filter[ids]", self.filter_ids),
+            ("filter[integration]", self.filter_integration),
+            ("filter[effects]", self.filter_effects),
+            ("filter[creator_ids]", self.filter_creator_ids),
+            ("sort", self.sort),
+        ] {
+            array_parameter(&mut query, name, value);
+        }
+        query
+    }
 }
 
 struct Operation {
@@ -124,6 +290,10 @@ impl Operation {
         self
     }
 
+    #[cfg(not(all(
+        generated_op = "action.saved-actions.create",
+        generated_op = "action.saved-actions.update"
+    )))]
     fn file(mut self, file: String) -> Self {
         self.file = Some(file);
         self
@@ -178,6 +348,16 @@ fn read_body(file: &str) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&value)?)
 }
 
+#[cfg(not(all(
+    generated_op = "action.app-key-registrations.get",
+    generated_op = "action.app-key-registrations.register",
+    generated_op = "action.app-key-registrations.unregister",
+    generated_op = "action.execution-policies.get",
+    generated_op = "action.catalog.get",
+    generated_op = "action.saved-actions.update",
+    generated_op = "action.saved-actions.delete",
+    generated_op = "action.private-action-runners.delete"
+)))]
 fn member(base: &str, id: &str) -> Result<String> {
     if id.trim().is_empty() || matches!(id, "." | "..") {
         bail!("resource identifier must be nonempty and cannot be a dot segment");
@@ -185,81 +365,149 @@ fn member(base: &str, id: &str) -> Result<String> {
     Ok(format!("{base}/{}", util_ext::percent_encode(id)))
 }
 
-pub(crate) async fn connections_list(cfg: &Config, page: Page) -> Result<()> {
+#[cfg(not(generated_op = "action.connections.list"))]
+pub(crate) async fn connections_list(cfg: &Config, args: ConnectionList) -> Result<()> {
     Operation::new("GET", CONNECTIONS)
-        .query(page.query())
+        .query(args.query())
         .run(cfg)
         .await
 }
 
-impl ExecutionPolicies {
-    fn operation(self) -> Result<Operation> {
-        Ok(match self {
-            Self::List(page) => Operation::new("GET", format!("{POLICIES}/")).query(page.query()),
-            Self::Get { policy_id } => Operation::new("GET", member(POLICIES, &policy_id)?),
-        })
-    }
-}
-
-impl Catalog {
-    fn operation(self) -> Result<Operation> {
-        Ok(match self {
-            Self::List(query) => Operation::new("GET", CATALOG).query(query.values),
-            Self::Get { bundle_name, query } => {
-                Operation::new("GET", member(CATALOG, &bundle_name)?).query(query.values)
+impl crate::ExecutionPolicyActions {
+    async fn run(self, cfg: &Config) -> Result<()> {
+        match self {
+            #[cfg(not(generated_op = "action.execution-policies.list"))]
+            Self::List(args) => {
+                Operation::new("GET", format!("{POLICIES}/"))
+                    .query(args.query())
+                    .run(cfg)
+                    .await
             }
-        })
+            #[cfg(not(generated_op = "action.execution-policies.get"))]
+            Self::Get { policy_id } => {
+                Operation::new("GET", member(POLICIES, &policy_id)?)
+                    .run(cfg)
+                    .await
+            }
+            #[cfg(generated_subtag = "action/execution-policies")]
+            Self::Generated(action) => {
+                crate::generated::action::execution_policies::run(cfg, action).await
+            }
+        }
     }
 }
 
-impl SavedActions {
-    fn operation(self) -> Result<Operation> {
-        Ok(match self {
-            Self::List(page) => Operation::new("GET", SAVED_ACTIONS).query(page.query()),
-            Self::Create { file } => Operation::new("POST", SAVED_ACTIONS).file(file),
+impl crate::ActionCatalogActions {
+    async fn run(self, cfg: &Config) -> Result<()> {
+        if !cfg.has_api_keys() {
+            bail!("The action catalog requires DD_API_KEY and DD_APP_KEY; its API does not accept a standard OAuth bearer token");
+        }
+        // Both fallback and generated catalog handlers must use the supported key authentication.
+        let mut api_cfg = cfg.clone();
+        api_cfg.access_token = None;
+        let cfg = &api_cfg;
+        match self {
+            #[cfg(not(generated_op = "action.catalog.list"))]
+            Self::List(args) => {
+                Operation::new("GET", CATALOG)
+                    .query(args.query())
+                    .run(cfg)
+                    .await
+            }
+            #[cfg(not(generated_op = "action.catalog.get"))]
+            Self::Get {
+                bundle_name,
+                client,
+            } => {
+                Operation::new("GET", member(CATALOG, &bundle_name)?)
+                    .query(client.into_iter().map(|v| ("client".into(), v)).collect())
+                    .run(cfg)
+                    .await
+            }
+            #[cfg(generated_subtag = "action/catalog")]
+            Self::Generated(action) => crate::generated::action::catalog::run(cfg, action).await,
+        }
+    }
+}
+
+impl crate::SavedActionActions {
+    async fn run(self, cfg: &Config) -> Result<()> {
+        match self {
+            #[cfg(not(generated_op = "action.saved-actions.list"))]
+            Self::List(args) => {
+                Operation::new("GET", SAVED_ACTIONS)
+                    .query(args.query())
+                    .run(cfg)
+                    .await
+            }
+            #[cfg(not(generated_op = "action.saved-actions.create"))]
+            Self::Create { file } => {
+                Operation::new("POST", SAVED_ACTIONS)
+                    .file(file)
+                    .run(cfg)
+                    .await
+            }
+            #[cfg(not(generated_op = "action.saved-actions.update"))]
             Self::Update {
                 saved_action_id,
                 file,
-            } => Operation::new("PATCH", member(SAVED_ACTIONS, &saved_action_id)?).file(file),
+            } => {
+                Operation::new("PATCH", member(SAVED_ACTIONS, &saved_action_id)?)
+                    .file(file)
+                    .run(cfg)
+                    .await
+            }
+            #[cfg(not(generated_op = "action.saved-actions.delete"))]
             Self::Delete { saved_action_id } => {
                 Operation::new("DELETE", member(SAVED_ACTIONS, &saved_action_id)?)
+                    .run(cfg)
+                    .await
             }
-        })
+            #[cfg(generated_subtag = "action/saved-actions")]
+            Self::Generated(action) => {
+                crate::generated::action::saved_actions::run(cfg, action).await
+            }
+        }
     }
 }
 
-impl Runners {
-    fn operation(self) -> Result<Operation> {
-        Ok(match self {
-            Self::List(page) => Operation::new("GET", RUNNERS).query(page.query()),
-            Self::Delete { runner_id } => Operation::new("DELETE", member(RUNNERS, &runner_id)?),
-        })
+impl crate::PrivateActionRunnerActions {
+    async fn run(self, cfg: &Config) -> Result<()> {
+        match self {
+            Self::List(args) => {
+                Operation::new("GET", RUNNERS)
+                    .query(args.query())
+                    .run(cfg)
+                    .await
+            }
+            #[cfg(not(generated_op = "action.private-action-runners.delete"))]
+            Self::Delete { runner_id } => {
+                Operation::new("DELETE", member(RUNNERS, &runner_id)?)
+                    .run(cfg)
+                    .await
+            }
+            #[cfg(generated_subtag = "action/private-action-runners")]
+            Self::Generated(action) => {
+                crate::generated::action::private_action_runners::run(cfg, action).await
+            }
+        }
     }
 }
 
 impl crate::ActionPlatformActions {
     pub(crate) async fn run(self, cfg: &Config) -> Result<()> {
-        let operation = match self {
+        match self {
             Self::Connections { action } => {
-                return crate::run_action_platform_connections(cfg, action).await
+                crate::run_action_platform_connections(cfg, action).await
             }
-            Self::ExecutionPolicies { action } => action.operation()?,
-            Self::Catalog { action } => {
-                if !cfg.has_api_keys() {
-                    bail!("The action catalog requires DD_API_KEY and DD_APP_KEY; its API does not accept a standard OAuth bearer token");
-                }
-                // The catalog route accepts API keys and browser/mobile sessions, not bearer OAuth.
-                let mut api_cfg = cfg.clone();
-                api_cfg.access_token = None;
-                return action.operation()?.run(&api_cfg).await;
-            }
-            Self::SavedActions { action } => action.operation()?,
-            Self::PrivateActionRunners { action } => action.operation()?,
-            Self::AppKeyRegistrations { action } => return action.run(cfg).await,
+            Self::ExecutionPolicies { action } => action.run(cfg).await,
+            Self::Catalog { action } => action.run(cfg).await,
+            Self::SavedActions { action } => action.run(cfg).await,
+            Self::PrivateActionRunners { action } => action.run(cfg).await,
+            Self::AppKeyRegistrations { action } => action.run(cfg).await,
             #[cfg(generated_tag = "action")]
-            Self::Generated(action) => return crate::generated::action::run(cfg, action).await,
-        };
-        operation.run(cfg).await
+            Self::Generated(action) => crate::generated::action::run(cfg, action).await,
+        }
     }
 }
 
@@ -279,7 +527,6 @@ impl crate::AppKeyRegistrationActions {
                         Page {
                             page_size,
                             page_number,
-                            query: Query::default(),
                         }
                         .query(),
                     )
@@ -401,6 +648,36 @@ mod tests {
         ]
     }
 
+    fn generated(args: &[&str]) -> bool {
+        match (args[0], args[1]) {
+            ("connections", "list") => cfg!(generated_op = "action.connections.list"),
+            ("execution-policies", "list") => cfg!(generated_op = "action.execution-policies.list"),
+            ("execution-policies", "get") => cfg!(generated_op = "action.execution-policies.get"),
+            ("catalog", "list") => cfg!(generated_op = "action.catalog.list"),
+            ("catalog", "get") => cfg!(generated_op = "action.catalog.get"),
+            ("saved-actions", "list") => cfg!(generated_op = "action.saved-actions.list"),
+            ("saved-actions", "create") => cfg!(generated_op = "action.saved-actions.create"),
+            ("saved-actions", "update") => cfg!(generated_op = "action.saved-actions.update"),
+            ("saved-actions", "delete") => cfg!(generated_op = "action.saved-actions.delete"),
+            ("private-action-runners", "delete") => {
+                cfg!(generated_op = "action.private-action-runners.delete")
+            }
+            ("app-key-registrations", "list") => {
+                cfg!(generated_op = "action.app-key-registrations.list")
+            }
+            ("app-key-registrations", "get") => {
+                cfg!(generated_op = "action.app-key-registrations.get")
+            }
+            ("app-key-registrations", "register") => {
+                cfg!(generated_op = "action.app-key-registrations.register")
+            }
+            ("app-key-registrations", "unregister") => {
+                cfg!(generated_op = "action.app-key-registrations.unregister")
+            }
+            _ => false,
+        }
+    }
+
     fn takes_body(args: &[&str]) -> bool {
         matches!(args[1], "create" | "update")
     }
@@ -428,6 +705,9 @@ mod tests {
                 }
             }
             for (args, method, path) in cases() {
+                if generated(&args) {
+                    continue;
+                }
                 let success = match method {
                     "DELETE" => 204,
                     "PUT" => 201,
@@ -443,7 +723,16 @@ mod tests {
                         }
                         cfg.access_token = Some("test-oauth".into());
                     }
-                    let mut mock = server.mock(method, path).match_query(Matcher::Missing);
+                    let mut mock = server.mock(method, path).match_query(
+                        if args[..2] == ["execution-policies", "list"] {
+                            Matcher::AllOf(vec![
+                                Matcher::UrlEncoded("page[size]".into(), "100".into()),
+                                Matcher::UrlEncoded("page[number]".into(), "0".into()),
+                            ])
+                        } else {
+                            Matcher::Missing
+                        },
+                    );
                     mock = if oauth && args[0] != "catalog" {
                         mock.match_header("authorization", "Bearer test-oauth")
                     } else {
@@ -537,6 +826,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(generated_op = "action.connections.list"))]
     #[tokio::test]
     async fn action_platform_pagination_and_encoded_filters() {
         let _lock = lock_env().await;
@@ -560,21 +850,167 @@ mod tests {
             "10",
             "--page-number",
             "2",
-            "--query",
-            "filter[search]=production & staging",
-            "--query",
-            "include=creator",
+            "--filter-search",
+            "production & staging",
+            "--include",
+            "creator",
         ])
         .run(&cfg)
         .await
         .unwrap();
         mock.assert_async().await;
         assert_eq!(
-            member(CONNECTIONS, "a/b?c#d").unwrap(),
+            member("/api/v2/actions/connections", "a/b?c#d").unwrap(),
             "/api/v2/actions/connections/a%2Fb%3Fc%23d"
         );
         for id in ["", " ", ".", ".."] {
-            assert!(member(CONNECTIONS, id).is_err());
+            assert!(member("/api/v2/actions/connections", id).is_err());
+        }
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn explicit_filters_map_to_api_parameters() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let cases = [
+            (
+                vec![
+                    "catalog",
+                    "list",
+                    "--client",
+                    "WORKFLOWS",
+                    "--filter-environments",
+                    "aws,azure",
+                    "--filter-integrations",
+                    "INTEGRATION_AWS",
+                ],
+                "/api/v2/workflow_actions",
+                vec![
+                    ("client", "WORKFLOWS"),
+                    ("filter[environments]", "aws,azure"),
+                    ("filter[integrations]", "INTEGRATION_AWS"),
+                ],
+            ),
+            (
+                vec![
+                    "catalog",
+                    "get",
+                    "com.datadoghq.http",
+                    "--client",
+                    "WORKFLOWS",
+                ],
+                "/api/v2/workflow_actions/com.datadoghq.http",
+                vec![("client", "WORKFLOWS")],
+            ),
+            (
+                vec![
+                    "saved-actions",
+                    "list",
+                    "--page-size",
+                    "5",
+                    "--page-number",
+                    "1",
+                    "--filter-search-text-like",
+                    "a & b",
+                    "--client",
+                    "APP_BUILDER",
+                ],
+                "/api/v2/saved_action",
+                vec![
+                    ("page[size]", "5"),
+                    ("page[number]", "1"),
+                    ("filter[search_text_like]", "a & b"),
+                    ("client", "APP_BUILDER"),
+                ],
+            ),
+            (
+                vec![
+                    "execution-policies",
+                    "list",
+                    "--filter-name",
+                    "a & b",
+                    "--filter-ids",
+                    "first,second",
+                    "--filter-integration",
+                    "INTEGRATION_SCRIPT",
+                    "--filter-effects",
+                    "allow",
+                    "--filter-creator-ids",
+                    "creator",
+                    "--sort=-created_at",
+                ],
+                "/api/v2/actions/execution-policies/",
+                vec![
+                    ("page[size]", "100"),
+                    ("page[number]", "0"),
+                    ("filter[name]", "a & b"),
+                    ("filter[ids]", "first"),
+                    ("filter[ids]", "second"),
+                    ("filter[integration]", "INTEGRATION_SCRIPT"),
+                    ("filter[effects]", "allow"),
+                    ("filter[creator_ids]", "creator"),
+                    ("sort", "-created_at"),
+                ],
+            ),
+            (
+                vec![
+                    "private-action-runners",
+                    "list",
+                    "--filter-owner-only",
+                    "true",
+                    "--filter-agent-hostname",
+                    "test-host",
+                    "--sort=-created_at",
+                ],
+                "/api/v2/on_prem_runners",
+                vec![
+                    ("filter[owner_only]", "true"),
+                    ("filter[agent_hostname]", "test-host"),
+                    ("sort", "-created_at"),
+                ],
+            ),
+        ];
+        for (args, path, pairs) in cases {
+            if generated(&args) {
+                continue;
+            }
+            let mock = server
+                .mock("GET", path)
+                .match_query(Matcher::AllOf(
+                    pairs
+                        .into_iter()
+                        .map(|(k, v)| {
+                            let encoded = url::form_urlencoded::Serializer::new(String::new())
+                                .append_pair(k, v)
+                                .finish();
+                            Matcher::Regex(format!("(^|&){}(&|$)", regex::escape(&encoded)))
+                        })
+                        .collect(),
+                ))
+                .with_body(r#"{"data":[]}"#)
+                .create_async()
+                .await;
+            parse(&args).run(&cfg).await.unwrap();
+            mock.assert_async().await;
+        }
+        for group in [
+            "connections",
+            "execution-policies",
+            "saved-actions",
+            "private-action-runners",
+            "catalog",
+        ] {
+            assert!(crate::Cli::try_parse_from([
+                "pup",
+                "action",
+                group,
+                "list",
+                "--query",
+                "client=WORKFLOWS"
+            ])
+            .is_err());
         }
         cleanup_env();
     }
@@ -586,6 +1022,9 @@ mod tests {
         let mut cfg = test_config(&server.url());
         cfg.read_only = true;
         for (args, method, _) in cases() {
+            if generated(&args) {
+                continue;
+            }
             if method == "GET" {
                 continue;
             }
@@ -622,6 +1061,7 @@ mod tests {
                 .to_string()
                 .contains("requires DD_API_KEY and DD_APP_KEY"));
         }
+        #[cfg(not(generated_op = "action.saved-actions.create"))]
         for content in ["invalid json", "[]", "null"] {
             let file = write_temp_json("pup_action_platform_invalid.json", content);
             let error = parse(&["saved-actions", "create", "--file", file.to_str().unwrap()])
@@ -641,26 +1081,29 @@ mod tests {
                 .await
                 .is_err()
         );
-        let redirected = server
-            .mock("DELETE", "/api/v2/on_prem_runners/other")
-            .expect(0)
-            .create_async()
-            .await;
-        let mock = server
-            .mock("DELETE", "/api/v2/on_prem_runners/id")
-            .with_status(307)
-            .with_header(
-                "location",
-                &format!("{}/api/v2/on_prem_runners/other", server.url()),
-            )
-            .create_async()
-            .await;
-        assert!(parse(&["private-action-runners", "delete", "id"])
-            .run(&cfg)
-            .await
-            .is_err());
-        mock.assert_async().await;
-        redirected.assert_async().await;
+        #[cfg(not(generated_op = "action.private-action-runners.delete"))]
+        {
+            let redirected = server
+                .mock("DELETE", "/api/v2/on_prem_runners/other")
+                .expect(0)
+                .create_async()
+                .await;
+            let mock = server
+                .mock("DELETE", "/api/v2/on_prem_runners/id")
+                .with_status(307)
+                .with_header(
+                    "location",
+                    &format!("{}/api/v2/on_prem_runners/other", server.url()),
+                )
+                .create_async()
+                .await;
+            assert!(parse(&["private-action-runners", "delete", "id"])
+                .run(&cfg)
+                .await
+                .is_err());
+            mock.assert_async().await;
+            redirected.assert_async().await;
+        }
         cleanup_env();
     }
 }

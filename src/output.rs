@@ -226,7 +226,11 @@ const TRUNCATION_POINTERS: &[&str] = &[
 
 /// `(total, items)` pointer pairs: the result is truncated when the response's
 /// total exceeds the number of items it returned.
-const TOTAL_COUNT_POINTERS: &[(&str, &str)] = &[("/meta/page/total_filtered_count", "/data")];
+const TOTAL_COUNT_POINTERS: &[(&str, &str)] = &[
+    ("/meta/page/total_filtered_count", "/data"),
+    ("/meta/total_filtered", "/data"),
+    ("/meta/page/totalFilteredCount", "/data"),
+];
 
 /// `(page, page_count)` pointer pairs for 0-indexed page pagination (e.g.
 /// monitors search's own top-level `metadata`): another page exists when
@@ -3054,6 +3058,42 @@ mod tests {
         let complete =
             serde_json::json!({"data": [1, 2], "meta": {"page": {"total_filtered_count": 2}}});
         assert!(!derive_truncated(&complete));
+    }
+
+    #[test]
+    fn test_legacy_filtered_totals_report_truncation_without_page_size() {
+        for meta in [
+            serde_json::json!({"total": 100, "total_filtered": 5}),
+            serde_json::json!({"page": {"totalCount": 100, "totalFilteredCount": 5}}),
+        ] {
+            let raw = serde_json::json!({"data": [{"id": 1}, {"id": 2}], "meta": meta});
+            let env = build_envelope(
+                serde_json::json!([1, 2]),
+                Some(&raw),
+                Some(&Metadata::default()),
+            )
+            .unwrap();
+            assert_eq!(env["metadata"]["truncated"], true, "{raw}");
+            assert_eq!(env["metadata"]["count"], 2);
+        }
+    }
+
+    #[test]
+    fn test_legacy_filtered_totals_ignore_unfiltered_or_invalid_counts() {
+        for meta in [
+            serde_json::json!({"total": 100, "total_filtered": 2}),
+            serde_json::json!({"page": {"totalCount": 100, "totalFilteredCount": 2}}),
+            serde_json::json!({"total_filtered": "5"}),
+            serde_json::json!({"total_filtered": -1}),
+            serde_json::json!({"total_filtered": null}),
+            serde_json::json!({"page": {"totalFilteredCount": "5"}}),
+        ] {
+            let raw = serde_json::json!({"data": [1, 2], "meta": meta});
+            assert!(!derive_truncated(&raw), "{raw}");
+        }
+        assert!(!derive_truncated(&serde_json::json!({
+            "data": {"total_filtered": 5}, "meta": {"total_filtered": 5}
+        })));
     }
 
     #[test]

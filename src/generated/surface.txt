@@ -1,3 +1,12 @@
+action
+action.app-key-registrations.get
+action.app-key-registrations.list
+action.app-key-registrations.register
+action.app-key-registrations.unregister
+action.connections.create
+action.connections.update
+action/app-key-registrations
+action/connections
 authn-mappings
 authn-mappings.create
 authn-mappings.delete

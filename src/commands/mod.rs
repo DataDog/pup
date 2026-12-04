@@ -1,5 +1,4 @@
 pub mod acp;
-pub mod action_platform;
 pub mod agent;
 pub mod agentless_scanning;
 pub mod alias;

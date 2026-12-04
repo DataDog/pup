@@ -127,46 +127,6 @@ fn sort_subcommands_by_name(command: clap::Command) -> clap::Command {
 pub(crate) fn cli_command() -> clap::Command {
     #[allow(unused_mut)]
     let mut cmd = sort_subcommands_by_name(Cli::command());
-    #[cfg(generated_tag = "action")]
-    {
-        cmd = cmd.mut_subcommand("action", sort_subcommands_by_name);
-    }
-    #[cfg(generated_subtag = "action/connections")]
-    {
-        cmd = cmd.mut_subcommand("action", |c| {
-            c.mut_subcommand("connections", sort_subcommands_by_name)
-        });
-    }
-    #[cfg(generated_subtag = "action/execution-policies")]
-    {
-        cmd = cmd.mut_subcommand("action", |c| {
-            c.mut_subcommand("execution-policies", sort_subcommands_by_name)
-        });
-    }
-    #[cfg(generated_subtag = "action/catalog")]
-    {
-        cmd = cmd.mut_subcommand("action", |c| {
-            c.mut_subcommand("catalog", sort_subcommands_by_name)
-        });
-    }
-    #[cfg(generated_subtag = "action/saved-actions")]
-    {
-        cmd = cmd.mut_subcommand("action", |c| {
-            c.mut_subcommand("saved-actions", sort_subcommands_by_name)
-        });
-    }
-    #[cfg(generated_subtag = "action/private-action-runners")]
-    {
-        cmd = cmd.mut_subcommand("action", |c| {
-            c.mut_subcommand("private-action-runners", sort_subcommands_by_name)
-        });
-    }
-    #[cfg(generated_subtag = "action/app-key-registrations")]
-    {
-        cmd = cmd.mut_subcommand("action", |c| {
-            c.mut_subcommand("app-key-registrations", sort_subcommands_by_name)
-        });
-    }
     #[cfg(generated_tag = "authn-mappings")]
     {
         cmd = cmd.mut_subcommand("authn-mappings", sort_subcommands_by_name);
@@ -210,15 +170,6 @@ pub(crate) fn cli_command() -> clap::Command {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Manage Action Platform connections, catalog, saved actions and runners
-    ///
-    /// Execution policies expose only list and get.
-    /// Use the explicit filter options shown by --help.
-    #[command(name = "action")]
-    ActionPlatform {
-        #[command(subcommand)]
-        action: ActionPlatformActions,
-    },
     /// Start a local ACP server that proxies to Datadog Bits AI
     ///
     /// Spawns an HTTP server implementing the Agent Communication Protocol (ACP).
@@ -4856,135 +4807,6 @@ enum EventActions {
     Get { event_id: i64 },
 }
 
-#[derive(Subcommand)]
-enum ActionPlatformActions {
-    /// Manage action connections
-    Connections {
-        #[command(subcommand)]
-        action: ActionPlatformConnectionActions,
-    },
-    /// Read execution policies (EP-first V2)
-    ExecutionPolicies {
-        #[command(subcommand)]
-        action: ExecutionPolicyActions,
-    },
-    /// Browse the action catalog and bundle manifests
-    Catalog {
-        #[command(subcommand)]
-        action: ActionCatalogActions,
-    },
-    /// Manage saved actions
-    SavedActions {
-        #[command(subcommand)]
-        action: SavedActionActions,
-    },
-    /// List and delete private action runners
-    PrivateActionRunners {
-        #[command(subcommand)]
-        action: PrivateActionRunnerActions,
-    },
-    /// Register existing app keys for Action Platform API access
-    AppKeyRegistrations {
-        #[command(subcommand)]
-        action: AppKeyRegistrationActions,
-    },
-    #[cfg(generated_tag = "action")]
-    #[command(flatten)]
-    Generated(crate::generated::action::Command),
-}
-
-#[derive(Subcommand)]
-enum ExecutionPolicyActions {
-    /// List execution policies
-    #[cfg(not(generated_op = "action.execution-policies.list"))]
-    List(commands::action_platform::PolicyList),
-    /// Get an execution policy
-    #[cfg(not(generated_op = "action.execution-policies.get"))]
-    Get { policy_id: String },
-    #[cfg(generated_subtag = "action/execution-policies")]
-    #[command(flatten)]
-    Generated(crate::generated::action::execution_policies::Command),
-}
-
-#[derive(Subcommand)]
-enum ActionCatalogActions {
-    /// List action bundles
-    #[cfg(not(generated_op = "action.catalog.list"))]
-    List(commands::action_platform::CatalogList),
-    /// Get a bundle manifest
-    #[cfg(not(generated_op = "action.catalog.get"))]
-    Get {
-        bundle_name: String,
-        #[arg(long)]
-        client: Option<String>,
-    },
-    #[cfg(generated_subtag = "action/catalog")]
-    #[command(flatten)]
-    Generated(crate::generated::action::catalog::Command),
-}
-
-#[derive(Subcommand)]
-enum SavedActionActions {
-    /// List saved actions
-    #[cfg(not(generated_op = "action.saved-actions.list"))]
-    List(commands::action_platform::SavedActionList),
-    /// Create a saved action
-    #[cfg(not(generated_op = "action.saved-actions.create"))]
-    Create {
-        #[arg(long)]
-        file: String,
-    },
-    /// Update a saved action
-    #[cfg(not(generated_op = "action.saved-actions.update"))]
-    Update {
-        saved_action_id: String,
-        #[arg(long)]
-        file: String,
-    },
-    /// Delete a saved action
-    #[cfg(not(generated_op = "action.saved-actions.delete"))]
-    Delete { saved_action_id: String },
-    #[cfg(generated_subtag = "action/saved-actions")]
-    #[command(flatten)]
-    Generated(crate::generated::action::saved_actions::Command),
-}
-
-#[derive(Subcommand)]
-enum PrivateActionRunnerActions {
-    /// List private action runners
-    List(Box<commands::action_platform::RunnerList>),
-    /// Delete a private action runner
-    #[cfg(not(generated_op = "action.private-action-runners.delete"))]
-    Delete { runner_id: String },
-    #[cfg(generated_subtag = "action/private-action-runners")]
-    #[command(flatten)]
-    Generated(crate::generated::action::private_action_runners::Command),
-}
-
-#[derive(Subcommand)]
-enum AppKeyRegistrationActions {
-    /// List App Key Registrations
-    #[cfg(not(generated_op = "action.app-key-registrations.list"))]
-    List {
-        #[arg(long)]
-        page_size: Option<i64>,
-        #[arg(long)]
-        page_number: Option<i64>,
-    },
-    /// Get an existing App Key Registration
-    #[cfg(not(generated_op = "action.app-key-registrations.get"))]
-    Get { app_key_id: String },
-    /// Register a new App Key
-    #[cfg(not(generated_op = "action.app-key-registrations.register"))]
-    Register { app_key_id: String },
-    /// Unregister an App Key
-    #[cfg(not(generated_op = "action.app-key-registrations.unregister"))]
-    Unregister { app_key_id: String },
-    #[cfg(generated_subtag = "action/app-key-registrations")]
-    #[command(flatten)]
-    Generated(crate::generated::action::app_key_registrations::Command),
-}
-
 // ---- Downtime ----
 #[derive(Subcommand)]
 enum DowntimeActions {
@@ -5873,39 +5695,6 @@ enum WidgetActions {
     },
 }
 
-async fn run_action_platform_connections(
-    cfg: &config::Config,
-    action: ActionPlatformConnectionActions,
-) -> anyhow::Result<()> {
-    match action {
-        #[cfg(not(generated_op = "action.connections.list"))]
-        ActionPlatformConnectionActions::List(page) => {
-            commands::action_platform::connections_list(cfg, page).await
-        }
-        #[cfg(not(generated_op = "action.connections.get"))]
-        ActionPlatformConnectionActions::Get { connection_id } => {
-            commands::workflows::connections_get(cfg, &connection_id).await
-        }
-        #[cfg(not(generated_op = "action.connections.create"))]
-        ActionPlatformConnectionActions::Create { file } => {
-            commands::workflows::connections_create(cfg, &file).await
-        }
-        #[cfg(not(generated_op = "action.connections.update"))]
-        ActionPlatformConnectionActions::Update {
-            connection_id,
-            file,
-        } => commands::workflows::connections_update(cfg, &connection_id, &file).await,
-        #[cfg(not(generated_op = "action.connections.delete"))]
-        ActionPlatformConnectionActions::Delete { connection_id } => {
-            commands::workflows::connections_delete(cfg, &connection_id).await
-        }
-        #[cfg(generated_subtag = "action/connections")]
-        ActionPlatformConnectionActions::Generated(action) => {
-            crate::generated::action::connections::run(cfg, action).await
-        }
-    }
-}
-
 // ---- Workflows ----
 #[derive(Subcommand)]
 enum WorkflowActions {
@@ -5978,37 +5767,27 @@ enum WorkflowActions {
     #[command(verbatim_doc_comment)]
     Connections {
         #[command(subcommand)]
-        action: ActionPlatformConnectionActions,
+        action: WorkflowConnectionActions,
     },
 }
 
 #[derive(Subcommand)]
-enum ActionPlatformConnectionActions {
-    /// List action connections with pagination and filters
-    #[cfg(not(generated_op = "action.connections.list"))]
-    List(commands::action_platform::ConnectionList),
+enum WorkflowConnectionActions {
     /// Get an action connection by ID
-    #[cfg(not(generated_op = "action.connections.get"))]
     Get { connection_id: String },
     /// Create an action connection from a JSON file
-    #[cfg(not(generated_op = "action.connections.create"))]
     Create {
         #[arg(long)]
         file: String,
     },
     /// Update an action connection from a JSON file
-    #[cfg(not(generated_op = "action.connections.update"))]
     Update {
         connection_id: String,
         #[arg(long)]
         file: String,
     },
     /// Delete an action connection
-    #[cfg(not(generated_op = "action.connections.delete"))]
     Delete { connection_id: String },
-    #[cfg(generated_subtag = "action/connections")]
-    #[command(flatten)]
-    Generated(crate::generated::action::connections::Command),
 }
 
 #[derive(Subcommand)]
@@ -18308,10 +18087,6 @@ async fn execute_cli(
                 }
             }
         }
-        Commands::ActionPlatform { action } => {
-            cfg.validate_auth()?;
-            action.run(&cfg).await?;
-        }
         // --- Downtime ---
         Commands::Downtime { action } => {
             cfg.validate_auth()?;
@@ -22765,9 +22540,23 @@ async fn execute_cli(
                     commands::workflows::instance_cancel(&cfg, &workflow_id, &instance_id).await?;
                 }
             },
-            WorkflowActions::Connections { action } => {
-                run_action_platform_connections(&cfg, action).await?;
-            }
+            WorkflowActions::Connections { action } => match action {
+                WorkflowConnectionActions::Get { connection_id } => {
+                    commands::workflows::connections_get(&cfg, &connection_id).await?;
+                }
+                WorkflowConnectionActions::Create { file } => {
+                    commands::workflows::connections_create(&cfg, &file).await?;
+                }
+                WorkflowConnectionActions::Update {
+                    connection_id,
+                    file,
+                } => {
+                    commands::workflows::connections_update(&cfg, &connection_id, &file).await?;
+                }
+                WorkflowConnectionActions::Delete { connection_id } => {
+                    commands::workflows::connections_delete(&cfg, &connection_id).await?;
+                }
+            },
         },
         // --- Generated ---
         Commands::Generated(action) => {

@@ -15,8 +15,6 @@ datastores.list-items
 datastores.update
 datastores.update-item
 datastores.write-items
-domain-allowlist
-domain-allowlist.get
 downtime
 downtime.cancel
 downtime.create

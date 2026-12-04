@@ -12,11 +12,46 @@ pub mod retention_quotas;
 pub mod teams_ownership;
 
 use anyhow::Result;
+use datadog_api_client::datadogV2::api_rum::{ListRUMEventsOptionalParams, RUMAPI};
+use datadog_api_client::datadogV2::model::{RUMAggregateRequest, RUMSearchEventsRequest, RUMSort};
 
 use crate::config::Config;
+use crate::formatter;
+use crate::util;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
+    /// Aggregate RUM events
+    Aggregate {
+        #[arg(long = "file")]
+        file: String,
+    },
+    /// Get a list of RUM events
+    Events {
+        /// Search query following the [RUM search syntax](https://docs.datadoghq.com/real_user_monitoring/explorer/search_syntax/). Defaults to `*`.
+        #[arg(long = "query")]
+        filter_query: Option<String>,
+        /// Minimum time for requested events, inclusive. Accepts date math (for example `now-15m`), an ISO 8601 date, or a timestamp in milliseconds. Defaults to `now-15m`.
+        #[arg(long = "from")]
+        filter_from: Option<String>,
+        /// Maximum time for requested events. Accepts the same formats as `filter[from]`. Defaults to `now`.
+        #[arg(long = "to")]
+        filter_to: Option<String>,
+        /// Order of events in results, by event timestamp.
+        #[arg(long = "sort")]
+        sort: Option<String>,
+        /// Cursor to get the next page of results, taken from `meta.page.after` or `links.next` of the previous response. Use it with the same other parameters.
+        #[arg(long = "page-cursor")]
+        page_cursor: Option<String>,
+        /// Maximum number of events in the response. Between 1 and 1000.
+        #[arg(long = "limit")]
+        page_limit: Option<i32>,
+    },
+    /// Search RUM events
+    Search {
+        #[arg(long = "file")]
+        file: String,
+    },
     /// exclusion_filters commands
     ExclusionFilters {
         #[command(subcommand)]
@@ -61,6 +96,27 @@ pub enum Command {
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
+        Command::Aggregate { file } => aggregate(cfg, &file).await,
+        Command::Events {
+            filter_query,
+            filter_from,
+            filter_to,
+            sort,
+            page_cursor,
+            page_limit,
+        } => {
+            events(
+                cfg,
+                filter_query,
+                filter_from,
+                filter_to,
+                sort,
+                page_cursor,
+                page_limit,
+            )
+            .await
+        }
+        Command::Search { file } => search(cfg, &file).await,
         Command::ExclusionFilters { action } => exclusion_filters::run(cfg, action).await,
         Command::ManagedArchives { action } => managed_archives::run(cfg, action).await,
         Command::OperationLinks { action } => operation_links::run(cfg, action).await,
@@ -71,5 +127,137 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
         Command::Recovery { action } => recovery::run(cfg, action).await,
         Command::RetentionQuotas { action } => retention_quotas::run(cfg, action).await,
         Command::TeamsOwnership { action } => teams_ownership::run(cfg, action).await,
+    }
+}
+
+/// Aggregate RUM events
+///
+/// Aggregate RUM events into buckets of computed metrics and timeseries. Use this endpoint for counts, percentiles, top-N breakdowns, and timeseries. To read individual events, use `SearchRUMEvents` or `ListRUMEvents`.
+///
+/// `filter` selects the events with the [RUM search syntax][1] and a time range (`from` and `to` accept date math such as `now-15m`, ISO 8601 dates, and timestamps in milliseconds). Each `compute` rule produces one value (`type: total`) or one list of time points (`type: timeseries`) per bucket, keyed `c0`, `c1`, and so on, in the response. Each `group_by` rule splits the events into buckets by a facet, returned in `by`. Use `histogram` on a numeric facet to bucket it by ranges.
+///
+/// [1]: https://docs.datadoghq.com/real_user_monitoring/explorer/search_syntax/
+pub async fn aggregate(cfg: &Config, file: &str) -> Result<()> {
+    let body: RUMAggregateRequest = util::read_json_file(file)?;
+    let api = crate::make_api!(RUMAPI, cfg);
+    let resp = api
+        .aggregate_rum_events(body)
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to aggregate_rum_events: {:?}", e))?;
+    formatter::output(cfg, &resp)
+}
+
+/// Get a list of RUM events
+///
+/// Returns the RUM events that match a RUM search query within a time range. Use this endpoint to see your latest RUM events with a simple query. For long filters, use `SearchRUMEvents`. To compute counts, percentiles, or timeseries, use `AggregateRUMEvents`.
+///
+/// The query follows the [RUM search syntax][2]. Without `filter[from]` and `filter[to]`, the endpoint searches the last 15 minutes.
+///
+/// [Results are paginated][1]: `page[limit]` is at most 1000 (default 10). When more results are available, the response contains `meta.page.after` and `links.next`. Request `links.next`, or send `meta.page.after` as `page[cursor]` with the same other parameters, and repeat until they are absent.
+///
+/// [1]: https://docs.datadoghq.com/logs/guide/collect-multiple-logs-with-pagination
+/// [2]: https://docs.datadoghq.com/real_user_monitoring/explorer/search_syntax/
+pub async fn events(
+    cfg: &Config,
+    filter_query: Option<String>,
+    filter_from: Option<String>,
+    filter_to: Option<String>,
+    sort: Option<String>,
+    page_cursor: Option<String>,
+    page_limit: Option<i32>,
+) -> Result<()> {
+    let api = crate::make_api!(RUMAPI, cfg);
+    let mut params = ListRUMEventsOptionalParams::default();
+    if let Some(v) = filter_query {
+        params = params.filter_query(v);
+    }
+    if let Some(v) = filter_from {
+        params = params.filter_from(v);
+    }
+    if let Some(v) = filter_to {
+        params = params.filter_to(v);
+    }
+    if let Some(v) = sort {
+        params = params.sort(parse_r_u_m_sort(&v)?);
+    }
+    if let Some(v) = page_cursor {
+        params = params.page_cursor(v);
+    }
+    if let Some(v) = page_limit {
+        params = params.page_limit(v);
+    }
+    let resp = api
+        .list_rum_events(params)
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to list_rum_events: {:?}", e))?;
+    let count = resp.data.as_ref().map_or(0, |d| d.len());
+    let truncated = page_limit.is_some_and(|l| count >= l as usize);
+    let next_action = if truncated {
+        page_limit.map(|l| {
+            format!(
+                "Results may be truncated at {l}. Use --limit={} or narrow the filters",
+                l + 1
+            )
+        })
+    } else {
+        None
+    };
+    let meta = formatter::Metadata {
+        count: Some(count),
+        truncated,
+        command: Some("rum events".to_string()),
+        next_action,
+        ..Default::default()
+    };
+    formatter::output_with_meta(cfg, &resp, &meta)
+}
+
+/// Search RUM events
+///
+/// Returns the RUM events that match a RUM search query within a time range, as a list of individual events. Use this endpoint when the filter is too long for a query string, or to set `options`. To compute counts, percentiles, or timeseries instead of reading events, use `AggregateRUMEvents`.
+///
+/// The query follows the [RUM search syntax][2]. `filter.from` and `filter.to` accept date math (`now-15m`), ISO 8601 dates, and timestamps in milliseconds.
+///
+/// [Results are paginated][1]: `page.limit` is at most 1000 (default 10). When more results are available, the response contains `meta.page.after`. Send it as `page.cursor`, with the same `filter` and `sort`, to get the next page, and repeat until `meta.page.after` is absent.
+///
+/// [1]: https://docs.datadoghq.com/logs/guide/collect-multiple-logs-with-pagination
+/// [2]: https://docs.datadoghq.com/real_user_monitoring/explorer/search_syntax/
+pub async fn search(cfg: &Config, file: &str) -> Result<()> {
+    let body: RUMSearchEventsRequest = util::read_json_file(file)?;
+    let api = crate::make_api!(RUMAPI, cfg);
+    let resp = api
+        .search_rum_events(body)
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to search_rum_events: {:?}", e))?;
+    let count = resp.data.as_ref().map_or(0, |d| d.len());
+    let meta = formatter::Metadata {
+        count: Some(count),
+        command: Some("rum search".to_string()),
+        ..Default::default()
+    };
+    formatter::output_with_meta(cfg, &resp, &meta)
+}
+
+fn parse_r_u_m_sort(s: &str) -> Result<RUMSort> {
+    Ok(match s {
+        "timestamp" => RUMSort::TIMESTAMP_ASCENDING,
+        "-timestamp" => RUMSort::TIMESTAMP_DESCENDING,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: timestamp, -timestamp"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_support::*;
+
+    #[tokio::test]
+    async fn test_events_ok() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"service": "test-service", "timestamp": "2024-01-01T00:00:00+00:00"}, "id": "abc-123", "type": "rum"}]}"##).await;
+        let result = super::events(&cfg, None, None, None, None, None, None).await;
+        assert!(result.is_ok(), "events failed: {:?}", result.err());
+        cleanup_env();
     }
 }

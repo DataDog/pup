@@ -255,6 +255,7 @@ which can break those commands.
 ### Monitors
 - `monitors_read` - Read monitors
 - `monitors_write` - Create/update monitors
+- `monitors_draft_write` - Create/update draft monitors
 - `monitors_downtime` - Manage downtimes
 
 ### APM/Traces

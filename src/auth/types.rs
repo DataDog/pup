@@ -272,6 +272,7 @@ pub fn default_scopes() -> Vec<&'static str> {
         // Monitors
         "monitors_read",
         "monitors_write",
+        "monitors_draft_write",
         "monitors_downtime",
         // Notebooks
         "notebooks_read",
@@ -659,6 +660,13 @@ mod tests {
         let ro = read_only_scopes();
         assert!(ro.contains(&"appsec_protect_read"));
         assert!(!ro.contains(&"appsec_protect_write"));
+    }
+
+    #[test]
+    fn test_default_scopes_monitors_draft_write() {
+        // Users who may only create draft monitors lack monitors_write.
+        assert!(default_scopes().contains(&"monitors_draft_write"));
+        assert!(!read_only_scopes().contains(&"monitors_draft_write"));
     }
 
     #[test]

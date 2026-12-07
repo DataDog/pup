@@ -8206,7 +8206,7 @@ enum RumActions {
     },
     #[cfg(generated_tag = "rum")]
     #[command(flatten)]
-    Generated(crate::generated::rum::Command),
+    Generated(Box<crate::generated::rum::Command>),
 }
 
 #[derive(Subcommand)]
@@ -19801,7 +19801,7 @@ async fn execute_cli(
                     }
                 },
                 #[cfg(generated_tag = "rum")]
-                RumActions::Generated(action) => crate::generated::rum::run(&cfg, action).await?,
+                RumActions::Generated(action) => crate::generated::rum::run(&cfg, *action).await?,
             }
         }
         // --- CI/CD ---

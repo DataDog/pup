@@ -686,6 +686,54 @@ mod tests {
     }
 
     #[test]
+    fn test_default_scopes_cover_generated_commands() {
+        use crate::generated::permissions::{Operator, REQUIRED_PERMISSIONS};
+        // Pre-existing gaps owned by other teams: their scopes are not yet confirmed on the
+        // datadog-pup-cli OAuth client, and requesting an unknown scope fails every login.
+        const KNOWN_GAPS: &[&str] = &[
+            "authn-mappings create",
+            "authn-mappings delete",
+            "authn-mappings update",
+            "security dynamic-severity affecting",
+            "security dynamic-severity create",
+            "security dynamic-severity delete",
+            "security dynamic-severity get",
+            "security dynamic-severity list",
+            "security dynamic-severity update",
+        ];
+        let scopes = default_scopes();
+        let granted = |permission: &&str| scopes.contains(permission);
+        let unsatisfied: Vec<&str> = REQUIRED_PERMISSIONS
+            .iter()
+            .filter(|required| match required.operator {
+                Some(Operator::Open) => false,
+                Some(Operator::And) => !required.permissions.iter().all(granted),
+                Some(Operator::Or) | None => !required.permissions.iter().any(granted),
+            })
+            .map(|required| required.command)
+            .collect();
+        let new_gaps: Vec<String> = REQUIRED_PERMISSIONS
+            .iter()
+            .filter(|r| unsatisfied.contains(&r.command) && !KNOWN_GAPS.contains(&r.command))
+            .map(|r| format!("pup {} needs {:?}", r.command, r.permissions))
+            .collect();
+        assert!(
+            new_gaps.is_empty(),
+            "OAuth logins would get 403 on these generated commands; add the scopes to \
+             default_scopes() and enable them on the datadog-pup-cli OAuth client:\n{}",
+            new_gaps.join("\n")
+        );
+        let stale: Vec<&&str> = KNOWN_GAPS
+            .iter()
+            .filter(|command| !unsatisfied.contains(command))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "remove fixed entries from KNOWN_GAPS: {stale:?}"
+        );
+    }
+
+    #[test]
     fn test_default_scopes_mcp_gateway() {
         assert!(default_scopes().contains(&"mcp_gateway_usage"));
         assert!(!read_only_scopes().contains(&"mcp_gateway_usage"));

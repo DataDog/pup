@@ -103,7 +103,14 @@ For a count of ownership gaps by lifecycle, use the server-side summary instead 
 ```bash
 pup --read-only idp entities aggregate 'kind:service' \
   --group-by lifecycle --count 'unowned=_missing_:owner' \
-  --order-by unowned:desc --limit 25
+  --formula 'unowned_pct=unowned * 100 / count' \
+  --order-by unowned_pct:desc --limit 25
+```
+
+To size the catalog across kinds in one call:
+
+```bash
+pup --read-only idp entities count --kind service,datastore,queue
 ```
 
 Discover observed values without fetching every service:

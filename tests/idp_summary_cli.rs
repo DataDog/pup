@@ -182,3 +182,251 @@ fn unsupported_summary_provider_is_an_error_not_an_empty_inventory() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("not supported"));
     request.assert();
 }
+
+#[test]
+fn kind_counts_send_one_kindless_filter_and_flag_ambiguous_zeros() {
+    let mut server = Server::new();
+    let response = json!({"data": [
+        {"id": "service", "type": "kind_count", "attributes": {"count": 3, "group_by": ["owner"]}},
+        {"id": "datastore", "type": "kind_count", "attributes": {"count": 0, "group_by": ["owner"]}}
+    ], "links": {"self": "/api/v2/idp/entity_graph/kind_counts"}});
+    let request = server
+        .mock("GET", "/api/v2/idp/entity_graph/kind_counts")
+        .match_query(Matcher::AllOf(vec![
+            Matcher::UrlEncoded("query".into(), "lifecycle:production".into()),
+            Matcher::UrlEncoded("kinds".into(), "service,datastore".into()),
+            Matcher::UrlEncoded("group_by".into(), "owner".into()),
+            Matcher::UrlEncoded("time[past]".into(), "24h".into()),
+        ]))
+        .with_header("content-type", "application/json")
+        .with_body(response.to_string())
+        .expect(2)
+        .create();
+    let args = [
+        "idp",
+        "entities",
+        "count",
+        "lifecycle:production",
+        "--kind",
+        "service",
+        "--kind",
+        "datastore",
+        "--distinct",
+        "owner",
+        "--timeseries-interval",
+        "24h",
+    ];
+    let result = payload(pup(&server, &args));
+    let data = &result["data"];
+    assert_eq!(
+        data["results"],
+        json!([
+            {"kind": "service", "count": 3, "distinct": ["owner"]},
+            {"kind": "datastore", "count": 0, "distinct": ["owner"]}
+        ])
+    );
+    assert_eq!(data["query"]["filter"], "lifecycle:production");
+    assert_eq!(result["metadata"]["count"], 2);
+    let warnings = data["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0]
+        .as_str()
+        .unwrap()
+        .contains("pup idp kinds describe datastore"));
+    let raw = payload(pup(
+        &server,
+        &[&["--no-envelope"][..], &args, &["--raw"]].concat(),
+    ));
+    assert_eq!(raw, response);
+    request.assert();
+}
+
+#[test]
+fn kind_counts_reject_kind_scoped_filters_before_calling_ueg() {
+    let mut server = Server::new();
+    let request = server
+        .mock("GET", "/api/v2/idp/entity_graph/kind_counts")
+        .match_query(Matcher::Any)
+        .expect(0)
+        .create();
+    let output = pup(
+        &server,
+        &[
+            "idp",
+            "entities",
+            "count",
+            "kind:service AND lifecycle:production",
+            "--kind",
+            "service",
+        ],
+    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("pass --kind service"));
+    request.assert();
+}
+
+#[test]
+fn kind_count_errors_name_the_failed_request() {
+    let mut server = Server::new();
+    let request = server
+        .mock("GET", "/api/v2/idp/entity_graph/kind_counts")
+        .match_query(Matcher::Any)
+        .with_status(404)
+        .with_header("content-type", "application/json")
+        .with_body(
+            r#"{"errors":[{"status":"404","title":"kind not supported: integration.unknown"}]}"#,
+        )
+        .create();
+    let output = pup(
+        &server,
+        &["idp", "entities", "count", "--kind", "integration.unknown"],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("failed to count Datadog entities"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("kind not supported"), "{stderr}");
+    assert!(stderr.contains("passes --experimental"), "{stderr}");
+    request.assert();
+}
+
+#[test]
+fn kind_counts_send_the_experimental_opt_in_and_explain_hidden_kinds() {
+    let mut server = Server::new();
+    let opted_in = server
+        .mock("GET", "/api/v2/idp/entity_graph/kind_counts")
+        .match_query(Matcher::AllOf(vec![
+            Matcher::UrlEncoded("kinds".into(), "code_violation".into()),
+            Matcher::UrlEncoded("experimental".into(), "true".into()),
+        ]))
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({"data": [
+                {"id": "code_violation", "type": "kind_count", "attributes": {"count": 4}}
+            ]})
+            .to_string(),
+        )
+        .create();
+    let result = payload(pup(
+        &server,
+        &[
+            "idp",
+            "entities",
+            "count",
+            "--kind",
+            "code_violation",
+            "--experimental",
+        ],
+    ));
+    assert_eq!(
+        result["data"]["results"],
+        json!([{"kind": "code_violation", "count": 4}])
+    );
+    opted_in.assert();
+
+    // UEG fails the whole request when it cannot see one of the kinds.
+    let hidden = server
+        .mock("GET", "/api/v2/idp/entity_graph/kind_counts")
+        .match_query(Matcher::UrlEncoded(
+            "kinds".into(),
+            "service,code_violation".into(),
+        ))
+        .with_status(404)
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"errors":[{"status":"404","title":"kind not supported: code_violation"}]}"#)
+        .expect(2)
+        .create();
+    let output = pup(
+        &server,
+        &[
+            "idp",
+            "entities",
+            "count",
+            "--kind",
+            "service,code_violation",
+        ],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("failed to count Datadog entities"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("One of the kinds"), "{stderr}");
+    assert!(stderr.contains("passes --experimental"), "{stderr}");
+    let output = pup(
+        &server,
+        &[
+            "idp",
+            "entities",
+            "count",
+            "--kind",
+            "service,code_violation",
+            "--experimental",
+        ],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Passing --experimental did not make it visible"),
+        "{stderr}"
+    );
+    hidden.assert();
+}
+
+#[test]
+fn aggregate_formulas_are_sent_validated_and_returned_as_metrics() {
+    let mut server = Server::new();
+    let request = server
+        .mock("POST", "/api/v2/idp/entity_graph/aggregate")
+        .match_body(Matcher::Json(json!({"data": {"attributes": {
+            "query": "kind:service", "group_by": ["team"],
+            "metrics": [{"name": "count", "func": "count", "filter": "*"},
+                {"name": "unowned", "func": "count", "filter": "_missing_:owner"}],
+            "formulas": [{"name": "unowned_pct", "expression": "unowned * 100 / count"}],
+            "order_by": ["unowned_pct:desc"], "pagination": {"limit": 25, "cursor": ""}
+        }}})))
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({"data": [{"id": "web", "type": "aggregate", "attributes": {
+                "group": {"team": "web"}, "metrics": [{"name": "count", "value": 4},
+                    {"name": "unowned", "value": 1}, {"name": "unowned_pct", "value": 25.0}]
+            }}]})
+            .to_string(),
+        )
+        .create();
+    let args = [
+        "idp",
+        "entities",
+        "aggregate",
+        "kind:service",
+        "--group-by",
+        "team",
+        "--count",
+        "unowned=_missing_:owner",
+        "--formula",
+        "unowned_pct=unowned * 100 / count",
+        "--order-by",
+        "unowned_pct:desc",
+    ];
+    let result = payload(pup(&server, &args));
+    assert_eq!(
+        result["data"]["results"][0]["metrics"][2],
+        json!({"name": "unowned_pct", "value": 25.0})
+    );
+    request.assert();
+
+    let rejected = server
+        .mock("POST", "/api/v2/idp/entity_graph/aggregate")
+        .expect(0)
+        .create();
+    let mut bad = args;
+    bad[9] = "unowned_pct=unowned * 100 / services";
+    let output = pup(&server, &bad);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains(r#""services" is not a metric (count, unowned) or --group-by field"#));
+    rejected.assert();
+}

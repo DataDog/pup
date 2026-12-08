@@ -10,7 +10,6 @@ pub mod recovery;
 pub mod retention_filters;
 pub mod retention_quotas;
 pub mod teams_ownership;
-pub mod timeseries;
 
 use anyhow::Result;
 
@@ -58,11 +57,6 @@ pub enum Command {
         #[command(subcommand)]
         action: teams_ownership::Command,
     },
-    /// timeseries commands
-    Timeseries {
-        #[command(subcommand)]
-        action: timeseries::Command,
-    },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
@@ -77,6 +71,5 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
         Command::Recovery { action } => recovery::run(cfg, action).await,
         Command::RetentionQuotas { action } => retention_quotas::run(cfg, action).await,
         Command::TeamsOwnership { action } => teams_ownership::run(cfg, action).await,
-        Command::Timeseries { action } => timeseries::run(cfg, action).await,
     }
 }

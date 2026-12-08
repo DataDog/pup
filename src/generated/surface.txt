@@ -77,8 +77,6 @@ rum.teams-ownership.delete
 rum.teams-ownership.get
 rum.teams-ownership.list
 rum.teams-ownership.list-rules
-rum.timeseries.aggregate
-rum.timeseries.query
 rum/exclusion-filters
 rum/managed-archives
 rum/metrics
@@ -89,7 +87,6 @@ rum/recovery
 rum/retention-filters
 rum/retention-quotas
 rum/teams-ownership
-rum/timeseries
 security
 security.dynamic-severity.affecting
 security.dynamic-severity.create

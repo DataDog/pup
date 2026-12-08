@@ -270,6 +270,19 @@ pup --read-only idp entities query \
 
 Repository association is authoritative for the repository, not necessarily for each service in a monorepo. Route to `pup security` or `pup static-analysis` when the user needs product-specific detail.
 
+## Which Terraform workspaces use a repository?
+
+For a platform engineer with the Terraform integration connected: find the workspaces whose configuration comes from a repository, the directory each runs from, and whether HCP Terraform health assessments are enabled.
+
+```bash
+pup --read-only idp entities query \
+  'kind:integration.terraform.workspace AND vcs_repo_identifier:"<org>/<repository>"' \
+  --field name,vcs_repo_identifier,working_directory,assessments_enabled,last_assessment_result_at \
+  --limit 25
+```
+
+Do not report drift from this query. Drift lives on assessment results, an experimental kind that UEG does not join to workspaces (it rejects the relationship as not supported), so check drift in HCP Terraform.
+
 ## Bounded Kubernetes inventory
 
 Never query all deployments unscoped:
@@ -304,21 +317,6 @@ UEG hides kinds, fields, and relations it marks experimental unless the command 
 pup --read-only idp kinds list --all --experimental --jq '.kinds | map(select(.release_status == "experimental")) | map(.kind)'
 pup --read-only idp kinds describe '<kind>' --experimental
 ```
-
-### Which Terraform workspaces have drift?
-
-For a platform engineer with the Terraform integration connected: find drifted workspaces and the repository directories containing their configuration. Workspaces are released, but their assessment results are experimental.
-
-```bash
-pup --read-only idp entities query \
-  'kind:integration.terraform.workspace AND vcs_repo_identifier:"<org>/<repository>" AND terraform_assessment_result.drifted:true' \
-  --field name,vcs_repo_identifier,working_directory \
-  --include terraform_assessment_result \
-  --fields integration.terraform.assessment_result=drifted,resources_drifted,checks_failed \
-  --relation-limit 1 --limit 25 --experimental
-```
-
-Confirm the returned assessment reports `drifted: true`, then inspect the workspace and its configuration. Start from the workspace: the reverse assessment-to-workspace relationship may be omitted.
 
 ### Code quality violations for a service
 

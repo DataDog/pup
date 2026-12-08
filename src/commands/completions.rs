@@ -1,13 +1,62 @@
 use anyhow::{Context, Result};
+use clap_complete::env::{CompleteEnv, Shells};
 use clap_complete::Shell;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
 use crate::cli_command;
 
-/// Generate completions to stdout (the raw clap output).
-pub fn generate(shell: Shell) {
-    clap_complete::generate(shell, &mut cli_command(), "pup", &mut std::io::stdout());
+/// Environment variable the registration scripts set when asking pup to complete.
+const COMPLETE_VAR: &str = "COMPLETE";
+
+/// Shim so that zsh can load the script either from `fpath` (autoloaded as
+/// `_pup`) or via `source`, and so that existing loaders that call `_pup "$@"`
+/// after sourcing the cache keep working.
+const ZSH_SHIM: &str = r#"
+_pup() { _clap_dynamic_completer_pup "$@" }
+if [ "$funcstack[1]" = "_pup" ]; then
+    _pup "$@"
+else
+    compdef _pup pup
+fi
+"#;
+
+/// Answer a completion request and exit if `COMPLETE` is set; no-op otherwise.
+///
+/// Must run before anything else writes to stdout.
+pub fn complete_from_env() {
+    CompleteEnv::with_factory(cli_command)
+        .var(COMPLETE_VAR)
+        .bin("pup")
+        .completer("pup")
+        .complete();
+}
+
+/// Write the shell registration script to stdout.
+///
+/// The script is a small stub that calls back into `pup` on each TAB press, so
+/// candidates are computed from the in-memory clap tree instead of the shell
+/// having to load a multi-megabyte static script (which took zsh over a
+/// minute on the first TAB).
+pub fn generate(shell: Shell) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    write_registration(shell, &mut out)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn write_registration(shell: Shell, buf: &mut dyn Write) -> Result<()> {
+    let name = shell.to_string();
+    let shells = Shells::builtins();
+    let completer = shells
+        .completer(&name)
+        .ok_or_else(|| anyhow::anyhow!("unsupported shell: {name}"))?;
+    completer.write_registration(COMPLETE_VAR, "pup", "pup", "pup", buf)?;
+    if shell == Shell::Zsh {
+        buf.write_all(ZSH_SHIM.as_bytes())?;
+    }
+    Ok(())
 }
 
 /// Install a dynamic loader script for the given shell.
@@ -229,4 +278,70 @@ fn elvish_completion_dir() -> Result<PathBuf> {
     dirs::home_dir()
         .map(|h| h.join(".elvish").join("completions"))
         .ok_or_else(|| anyhow::anyhow!("could not determine home directory"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registration(shell: Shell) -> String {
+        let mut buf = Vec::new();
+        write_registration(shell, &mut buf).unwrap();
+        String::from_utf8(buf).unwrap()
+    }
+
+    fn complete(line: &[&str]) -> Vec<String> {
+        let mut cmd = cli_command();
+        cmd.build();
+        let args: Vec<std::ffi::OsString> = line.iter().map(Into::into).collect();
+        let index = args.len() - 1;
+        clap_complete::engine::complete(&mut cmd, args, index, None)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.get_value().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn registration_is_small_dynamic_stub_for_every_shell() {
+        for shell in [
+            Shell::Bash,
+            Shell::Zsh,
+            Shell::Fish,
+            Shell::PowerShell,
+            Shell::Elvish,
+        ] {
+            let script = registration(shell);
+            assert!(script.contains("COMPLETE"), "{shell}: {script}");
+            // The static scripts were multiple MB; the stub must stay tiny.
+            assert!(script.len() < 8 * 1024, "{shell}: {} bytes", script.len());
+        }
+    }
+
+    #[test]
+    fn zsh_registration_defines_pup_for_autoload_and_legacy_loader() {
+        let script = registration(Shell::Zsh);
+        assert!(script.starts_with("#compdef pup"));
+        assert!(script.contains("_pup() { _clap_dynamic_completer_pup \"$@\" }"));
+        assert!(script.contains("compdef _pup pup"));
+    }
+
+    #[test]
+    fn completes_nested_subcommand_prefix() {
+        let got = complete(&["pup", "action", "app-"]);
+        assert_eq!(got, vec!["app-key-registrations".to_string()]);
+    }
+
+    #[test]
+    fn completes_top_level_and_flags() {
+        let got = complete(&["pup", "monit"]);
+        assert!(got.contains(&"monitors".to_string()), "{got:?}");
+        let got = complete(&["pup", "monitors", "list", "--ta"]);
+        assert!(got.contains(&"--tags".to_string()), "{got:?}");
+    }
+
+    #[test]
+    fn unknown_prefix_yields_no_candidates() {
+        assert!(complete(&["pup", "action", "zzz-nope"]).is_empty());
+    }
 }

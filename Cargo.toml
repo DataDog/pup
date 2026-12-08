@@ -30,6 +30,7 @@ native = [
     "dep:regex",
     "dep:clap",
     "dep:clap_complete",
+    "clap_complete/unstable-dynamic",
     "tokio/full",
     # Keep OSC 8 control sequences out of table width calculations.
     "comfy-table/custom_styling",

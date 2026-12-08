@@ -623,7 +623,8 @@ enum Commands {
     /// OAUTH2 SCOPES:
     ///   The following scopes are requested during login:
     ///   • Dashboards: dashboards_read, dashboards_write
-    ///   • Monitors: monitors_read, monitors_write, monitors_downtime
+    ///   • Monitors: monitors_read, monitors_write, monitors_draft_write,
+    ///     monitors_downtime
     ///   • APM: apm_read
     ///   • SLOs: slos_read, slos_write, slos_corrections
     ///   • Incidents: incident_read, incident_write

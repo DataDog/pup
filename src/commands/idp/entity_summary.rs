@@ -5,7 +5,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::entity_query::{
-    normalize_order_by, raw_response_metadata, validate_limit, validate_query_scope, MAX_PAGE_LIMIT,
+    normalize_order_by, normalize_time, raw_response_metadata, validate_limit,
+    validate_query_scope, MAX_PAGE_LIMIT,
 };
 use crate::{config::Config, formatter, raw_client};
 
@@ -28,25 +29,19 @@ pub struct EntityAggregateOptions {
     pub raw: bool,
 }
 
-pub async fn facets(
-    cfg: &Config,
-    query: &str,
-    fields: Vec<String>,
-    limit: usize,
-    cursor: Option<String>,
-    raw: bool,
-) -> Result<()> {
-    validate_query_scope(query)?;
-    validate_limit("limit", limit, MAX_PAGE_LIMIT)?;
-    let fields = required_names(fields, "facet")?;
-    let mut params = vec![
-        ("query".to_string(), query.to_string()),
-        ("facets".into(), fields.join(",")),
-        ("page[limit]".into(), limit.to_string()),
-    ];
-    if let Some(cursor) = cursor.as_ref().filter(|cursor| !cursor.trim().is_empty()) {
-        params.push(("page[cursor]".into(), cursor.clone()));
-    }
+pub struct EntityFacetOptions {
+    pub query: String,
+    pub facets: Vec<String>,
+    pub limit: usize,
+    pub cursor: Option<String>,
+    pub timeseries_interval: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub raw: bool,
+}
+
+pub async fn facets(cfg: &Config, options: EntityFacetOptions) -> Result<()> {
+    let (params, echo) = facet_request(&options)?;
     let refs: Vec<_> = params
         .iter()
         .map(|(key, value)| (key.as_str(), value.as_str()))
@@ -57,11 +52,47 @@ pub async fn facets(
     print_summary(
         cfg,
         response,
-        json!({"query": query, "facets": fields, "cursor": cursor}),
-        limit,
-        raw,
+        echo,
+        options.limit,
+        options.raw,
         SummaryCommand::Facets,
     )
+}
+
+/// UEG facet parameters and the query echo for normalized output.
+fn facet_request(options: &EntityFacetOptions) -> Result<(Vec<(String, String)>, Value)> {
+    let query = options.query.trim();
+    validate_query_scope(query)?;
+    validate_limit("limit", options.limit, MAX_PAGE_LIMIT)?;
+    let fields = required_names(options.facets.clone(), "facet")?;
+    // Facets of timeseries fields need a window; UEG rejects them without one.
+    let time = normalize_time(
+        options.timeseries_interval.as_deref(),
+        options.from.as_deref(),
+        options.to.as_deref(),
+    )?;
+    let mut params = vec![
+        ("query".to_string(), query.to_string()),
+        ("facets".into(), fields.join(",")),
+        ("page[limit]".into(), options.limit.to_string()),
+    ];
+    params.extend(time.params());
+    let cursor = options
+        .cursor
+        .as_ref()
+        .filter(|cursor| !cursor.trim().is_empty());
+    if let Some(cursor) = cursor {
+        params.push(("page[cursor]".into(), cursor.clone()));
+    }
+    let mut echo = json!({"query": query, "facets": fields, "cursor": cursor});
+    if let Some(past) = &time.past {
+        echo["timeseries_interval"] = json!(past);
+    }
+    if let (Some(from), Some(to)) = (time.start, time.end) {
+        echo["from"] = json!(from);
+        echo["to"] = json!(to);
+    }
+    Ok((params, echo))
 }
 
 pub async fn aggregate(cfg: &Config, options: EntityAggregateOptions) -> Result<()> {
@@ -224,6 +255,55 @@ mod tests {
             cursor: None,
             raw: false,
         }
+    }
+
+    fn facet_options() -> EntityFacetOptions {
+        EntityFacetOptions {
+            query: " kind:service ".into(),
+            facets: vec!["owner".into(), "owner".into()],
+            limit: 25,
+            cursor: Some(" ".into()),
+            timeseries_interval: None,
+            from: None,
+            to: None,
+            raw: false,
+        }
+    }
+
+    #[test]
+    fn facets_send_the_default_or_requested_window() {
+        let (params, echo) = facet_request(&facet_options()).unwrap();
+        assert_eq!(
+            params,
+            vec![
+                ("query".to_string(), "kind:service".to_string()),
+                ("facets".into(), "owner".into()),
+                ("page[limit]".into(), "25".into()),
+                ("time[past]".into(), "1h".into()),
+            ]
+        );
+        assert_eq!(
+            echo,
+            json!({"query": "kind:service", "facets": ["owner"], "cursor": null, "timeseries_interval": "1h"})
+        );
+
+        let mut input = facet_options();
+        input.from = Some("2026-12-01T00:00:00Z".into());
+        input.to = Some("2026-12-02T00:00:00Z".into());
+        input.cursor = Some("next".into());
+        let (params, echo) = facet_request(&input).unwrap();
+        assert!(params.contains(&("time[start]".into(), "1796083200000".into())));
+        assert!(params.contains(&("time[end]".into(), "1796169600000".into())));
+        assert!(params.contains(&("page[cursor]".into(), "next".into())));
+        assert!(!params.iter().any(|(key, _)| key == "time[past]"));
+        assert_eq!(echo["from"], 1796083200000_i64);
+
+        let mut input = facet_options();
+        input.timeseries_interval = Some("-1h".into());
+        assert!(facet_request(&input).is_err());
+        let mut input = facet_options();
+        input.facets.clear();
+        assert!(facet_request(&input).is_err());
     }
 
     #[test]

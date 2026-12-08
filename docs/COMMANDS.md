@@ -176,6 +176,23 @@ pup idp entities list --filter-kind=service \
 pup idp entities search --filter-kind=service \
   --query='owner:idp OR team:idp'
 
+# Services your teams own; Pup looks up your team handles.
+pup idp entities list --filter-kind=service --owned-by-my-teams
+
+# Typo-tolerant search, closest matches first.
+pup idp entities query 'kind:service AND paymnts' \
+  --free-text-match fuzzy --order-by _similarity:desc
+
+# Match by meaning on kinds with a semantic index; one ranked page.
+pup idp entities query 'kind:ai_skill AND triage flaky tests' \
+  --free-text-match semantic --limit 10
+
+# Window-dependent facets, and timestamps as RFC 3339 strings.
+pup idp entities facets 'kind:service' --facet service_health_status \
+  --timeseries-interval 15m
+pup idp entities list --filter-kind=service \
+  --field name,deployment_deployed_at --timestamp-format iso
+
 # Continue an explicitly paginated query.
 pup idp entities query 'kind:service' --cursor '<next_cursor>'
 ```

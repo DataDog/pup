@@ -27,7 +27,7 @@ const OWNER_TEAM_FIELDS: &str = "id,name,handle,summary,description,user_count";
 
 pub use entity_kinds::{describe_kind, list_kinds};
 pub use entity_query::{build_scoped_query, query_entities, EntityQueryOptions};
-pub use entity_summary::{aggregate, facets, EntityAggregateOptions};
+pub use entity_summary::{aggregate, facets, EntityAggregateOptions, EntityFacetOptions};
 #[cfg(not(feature = "browser"))]
 pub use migrate::migrate_schema;
 

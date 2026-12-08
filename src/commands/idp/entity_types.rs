@@ -192,6 +192,10 @@ pub(super) struct QueryEcho {
     pub cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub free_text_match: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp_format: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owner_teams: Vec<String>,
     pub include_total_count: bool,
     pub relation_limit: usize,
 }

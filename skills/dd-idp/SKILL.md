@@ -91,6 +91,8 @@ a similar name does not establish service impact.
 - `--field` selects attributes. `--include` expands relations. Discover both with `kinds describe` rather than guessing.
 - Use bare terms such as `kind:service AND catalog` with `--free-text-match partial`. The mode does not change field filters such as `name:*catalog*`.
 - Use lookbacks such as `1h`, `24h`, or `7d` for `--timeseries-interval`. See the DSL reference for absolute windows and property scopes.
+- For the user's own teams, add `--owned-by-my-teams` instead of guessing team handles. It filters the `owner` field.
+- Treat `--free-text-match semantic` results as the closest matches, not an inventory. It returns one ranked page, on kinds with a semantic index such as `ai_skill`.
 - Treat expanded relations as bounded samples. Increase `--relation-limit` or query the related kind directly when the full set matters.
 - Treat `null` or absent counts/booleans as unknown, never as zero or false.
 - Preserve source boundaries: UEG establishes graph facts; product APIs establish detailed operational facts.

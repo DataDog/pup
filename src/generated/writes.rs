@@ -2,8 +2,6 @@
 
 // Space-joined paths match the runtime command path built from clap ArgMatches.
 pub const WRITE_COMMANDS: &[&str] = &[
-    "action app-key-registrations register",
-    "action app-key-registrations unregister",
     "authn-mappings create",
     "authn-mappings delete",
     "authn-mappings update",
@@ -39,6 +37,8 @@ pub const WRITE_COMMANDS: &[&str] = &[
     "rum retention-filters update",
     "rum retention-quotas delete",
     "rum retention-quotas upsert",
+    "rum sourcemaps delete",
+    "rum sourcemaps restore",
     "rum teams-ownership batch",
     "rum teams-ownership create",
     "rum teams-ownership delete",

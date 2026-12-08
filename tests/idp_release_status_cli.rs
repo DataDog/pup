@@ -104,6 +104,12 @@ fn describe_with_experimental_returns_live_schema_and_release_status() {
         .with_header("content-type", "application/vnd.api+json")
         .with_body(json!({"data": code_violation_schema()}).to_string())
         .create();
+    // An experimental kind has nothing released to compare against.
+    let released = server
+        .mock("GET", &*format!("{KINDS}/code_violation"))
+        .match_query(Matcher::Missing)
+        .expect(0)
+        .create();
 
     let result = payload(pup(
         &server,
@@ -134,46 +140,125 @@ fn describe_with_experimental_returns_live_schema_and_release_status() {
         "{action}"
     );
     detail.assert();
+    released.assert();
 }
 
-#[test]
-fn describe_calls_out_experimental_relations_on_a_prod_kind() {
-    let mut server = Server::new();
-    let detail = server
-        .mock("GET", &*format!("{KINDS}/integration.terraform.workspace"))
-        .match_query(opted_in())
-        .with_header("content-type", "application/vnd.api+json")
-        .with_body(
-            json!({"data": {"id": "integration.terraform.workspace", "type": "entityType", "attributes": {
-                "release_status": "prod",
-                "attribute_types": {"name": {"dataType": "string", "release_status": "prod"}},
-                "relations": {"terraform_assessment_result": {
-                    "name": "terraform_assessment_result",
-                    "target_kind": "integration.terraform.assessment_result",
-                    "release_status": "experimental"
-                }}
-            }}})
-            .to_string(),
-        )
-        .create();
+/// Staging's host schema on 2026-12-08. With the opt-in, UEG adds
+/// `aws_ec2_instance`, which it marks experimental, and `containers`, which it
+/// reports as prod but hides without the opt-in because its target kind is
+/// experimental.
+fn host_schema(opted_in: bool) -> Value {
+    let relation =
+        |target: &str, status: &str| json!({"target_kind": target, "release_status": status});
+    let mut relations = json!({
+        "pods": relation("pod", "prod"),
+        "services": relation("service", "prod")
+    });
+    if opted_in {
+        relations["aws_ec2_instance"] = relation("aws.ec2_instance", "experimental");
+        relations["containers"] = relation("container", "prod");
+    }
+    json!({"data": {"id": "host", "type": "entityType", "attributes": {
+        "release_status": "prod",
+        "attribute_types": {"name": {"dataType": "string", "release_status": "prod"}},
+        "relations": relations
+    }}})
+}
 
-    let result = payload(pup(
-        &server,
+fn describe_host(server: &Server) -> Value {
+    payload(pup(
+        server,
         &[
             "--no-envelope",
             "idp",
             "kinds",
             "describe",
-            "integration.terraform.workspace",
+            "host",
             "--experimental",
             "--no-examples",
         ],
-    ));
+    ))
+}
+
+fn relation_statuses(result: &Value) -> Vec<(String, Value)> {
+    result["relations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|relation| {
+            let status = relation
+                .get("release_status")
+                .cloned()
+                .unwrap_or(Value::Null);
+            (relation["name"].as_str().unwrap().to_string(), status)
+        })
+        .collect()
+}
+
+#[test]
+fn describe_calls_out_experimental_relations_on_a_prod_kind() {
+    let mut server = Server::new();
+    let mut kind_detail = |opt_in: bool, query: Matcher| {
+        server
+            .mock("GET", &*format!("{KINDS}/host"))
+            .match_query(query)
+            .with_header("content-type", "application/vnd.api+json")
+            .with_body(host_schema(opt_in).to_string())
+            .create()
+    };
+    let detail = kind_detail(true, opted_in());
+    let released = kind_detail(false, Matcher::Missing);
+
+    let result = describe_host(&server);
 
     assert_eq!(result["release_status"], "prod");
     assert!(result["attributes"][0].get("release_status").is_none());
-    assert_eq!(result["relations"][0]["release_status"], "experimental");
+    assert_eq!(
+        relation_statuses(&result),
+        [
+            ("aws_ec2_instance".to_string(), json!("experimental")),
+            ("containers".to_string(), json!("experimental")),
+            ("pods".to_string(), Value::Null),
+            ("services".to_string(), Value::Null),
+        ]
+    );
+    assert!(result.get("warnings").is_none(), "{result}");
     detail.assert();
+    released.assert();
+}
+
+#[test]
+fn describe_keeps_reported_statuses_when_the_released_schema_is_unavailable() {
+    let mut server = Server::new();
+    let detail = server
+        .mock("GET", &*format!("{KINDS}/host"))
+        .match_query(opted_in())
+        .with_header("content-type", "application/vnd.api+json")
+        .with_body(host_schema(true).to_string())
+        .create();
+    let released = server
+        .mock("GET", &*format!("{KINDS}/host"))
+        .match_query(Matcher::Missing)
+        .with_status(500)
+        .with_body(r#"{"errors":[{"title":"Internal Server Error"}]}"#)
+        .create();
+
+    let result = describe_host(&server);
+
+    // Only the status UEG reports is marked; describe still succeeds.
+    let statuses = relation_statuses(&result);
+    assert_eq!(
+        statuses[0],
+        ("aws_ec2_instance".into(), json!("experimental"))
+    );
+    assert_eq!(statuses[1], ("containers".into(), Value::Null));
+    let warning = result["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.contains("without --experimental was unavailable"),
+        "{warning}"
+    );
+    detail.assert();
+    released.assert();
 }
 
 #[test]

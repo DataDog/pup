@@ -106,6 +106,9 @@ before running the entity query. Schema lookup failures remain recoverable and
 produce a warning. `kinds describe` includes descriptions, display properties,
 field scopes, and calculation details when supplied by UEG. It reports the
 kind's `release_status` and marks only fields and relations whose status differs.
+With `--experimental`, it also marks as experimental anything UEG hides without
+the opt-in, such as a relation to an experimental kind; those need
+`--experimental` in queries too.
 
 ## Pagination and completeness
 

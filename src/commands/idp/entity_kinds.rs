@@ -91,7 +91,8 @@ struct AttributeSummary {
     calculation_details: Option<KindCalculation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     scopes: Vec<KindScope>,
-    /// Present only when it differs from the kind's release status.
+    /// Present only when it differs from the kind's release status, or, with
+    /// `--experimental`, when UEG hides the field without the opt-in.
     #[serde(skip_serializing_if = "Option::is_none")]
     release_status: Option<String>,
 }
@@ -101,7 +102,8 @@ struct RelationSummary {
     name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     target_kind: String,
-    /// Present only when it differs from the kind's release status.
+    /// Present only when it differs from the kind's release status, or, with
+    /// `--experimental`, when UEG hides the relation without the opt-in.
     #[serde(skip_serializing_if = "Option::is_none")]
     release_status: Option<String>,
 }
@@ -189,7 +191,7 @@ pub async fn describe_kind(
     cfg.validate_auth()?;
 
     let action = format!("failed to describe entity kind {kind:?}");
-    let response = match fetch_kind(cfg, kind, experimental).await {
+    let mut response = match fetch_kind(cfg, kind, experimental).await {
         Ok(schema) => describe_response(schema, !no_examples),
         Err(detail_error) if http_status(&detail_error) == Some(404) => {
             let Some(schema) = fetch_kind_from_list(cfg, kind, experimental).await? else {
@@ -208,6 +210,14 @@ pub async fn describe_kind(
         }
         Err(error) => return Err(kind_request_error(error, &action, kind, experimental)),
     };
+    if experimental && response.release_status != "experimental" {
+        match fetch_kind(cfg, kind, false).await {
+            Ok(released) => mark_hidden_without_opt_in(&mut response, &released),
+            Err(_) => response.warnings.push(format!(
+                "The schema for {kind:?} without --experimental was unavailable, so only release statuses UEG reports are marked."
+            )),
+        }
+    }
 
     let experimental_flag = if experimental { " --experimental" } else { "" };
     let meta = formatter::Metadata {
@@ -445,6 +455,31 @@ fn status_exception(release_status: &str, kind_status: &str) -> Option<String> {
     };
     (!release_status.is_empty() && release_status != kind_status)
         .then(|| release_status.to_string())
+}
+
+/// UEG reports a relation's own release status but also hides relations whose
+/// target kind is experimental, so a relation reported as prod can still need
+/// the opt-in. Anything missing from the schema returned without the opt-in
+/// is marked experimental.
+fn mark_hidden_without_opt_in(response: &mut DescribeKindResponse, released: &KindResource) {
+    for attribute in &mut response.attributes {
+        if !released
+            .attributes
+            .attribute_types
+            .contains_key(&attribute.name)
+        {
+            attribute
+                .release_status
+                .get_or_insert_with(|| "experimental".into());
+        }
+    }
+    for relation in &mut response.relations {
+        if !released.attributes.relations.contains_key(&relation.name) {
+            relation
+                .release_status
+                .get_or_insert_with(|| "experimental".into());
+        }
+    }
 }
 
 fn summarize_attributes(
@@ -1140,17 +1175,17 @@ mod tests {
     #[test]
     fn describe_reports_kind_status_and_only_differing_field_statuses() {
         let prod: KindResource = serde_json::from_value(serde_json::json!({
-            "id": "integration.terraform.workspace",
+            "id": "host",
             "attributes": {
                 "release_status": "prod",
                 "attribute_types": {
                     "name": {"dataType": "string", "release_status": "prod"},
-                    "drift_summary": {"dataType": "string", "release_status": "experimental"}
+                    "preview_field": {"dataType": "string", "release_status": "experimental"}
                 },
                 "relations": {
-                    "repository": {"target_kind": "repository"},
-                    "terraform_assessment_result": {
-                        "target_kind": "integration.terraform.assessment_result",
+                    "services": {"target_kind": "service"},
+                    "aws_ec2_instance": {
+                        "target_kind": "aws.ec2_instance",
                         "release_status": "experimental"
                     }
                 }
@@ -1169,7 +1204,7 @@ mod tests {
                 .clone()
         };
         assert_eq!(status("name"), None);
-        assert_eq!(status("drift_summary").as_deref(), Some("experimental"));
+        assert_eq!(status("preview_field").as_deref(), Some("experimental"));
         let relation_status = |name: &str| {
             described
                 .relations
@@ -1179,9 +1214,9 @@ mod tests {
                 .release_status
                 .clone()
         };
-        assert_eq!(relation_status("repository"), None);
+        assert_eq!(relation_status("services"), None);
         assert_eq!(
-            relation_status("terraform_assessment_result").as_deref(),
+            relation_status("aws_ec2_instance").as_deref(),
             Some("experimental")
         );
 
@@ -1199,6 +1234,63 @@ mod tests {
         assert_eq!(described.attributes[0].release_status, None);
         let json = serde_json::to_value(&described).unwrap();
         assert!(json["attributes"][0].get("release_status").is_none());
+    }
+
+    #[test]
+    fn describe_marks_what_only_the_opt_in_reveals() {
+        // Shaped like staging's host schema: UEG reports `containers` as prod
+        // but hides it without the opt-in, because the container kind is experimental.
+        let opted_in: KindResource = serde_json::from_value(serde_json::json!({
+            "id": "host",
+            "attributes": {
+                "release_status": "prod",
+                "attribute_types": {
+                    "name": {"dataType": "string", "release_status": "prod"},
+                    "preview_field": {"dataType": "string", "release_status": "prod"}
+                },
+                "relations": {
+                    "aws_ec2_instance": {"target_kind": "aws.ec2_instance", "release_status": "experimental"},
+                    "containers": {"target_kind": "container", "release_status": "prod"},
+                    "services": {"target_kind": "service", "release_status": "prod"}
+                }
+            }
+        }))
+        .unwrap();
+        let released: KindResource = serde_json::from_value(serde_json::json!({
+            "id": "host",
+            "attributes": {
+                "release_status": "prod",
+                "attribute_types": {"name": {"dataType": "string", "release_status": "prod"}},
+                "relations": {"services": {"target_kind": "service", "release_status": "prod"}}
+            }
+        }))
+        .unwrap();
+
+        let mut described = describe_response(opted_in, false);
+        mark_hidden_without_opt_in(&mut described, &released);
+
+        let relations: Vec<_> = described
+            .relations
+            .iter()
+            .map(|relation| (relation.name.as_str(), relation.release_status.as_deref()))
+            .collect();
+        assert_eq!(
+            relations,
+            [
+                ("aws_ec2_instance", Some("experimental")),
+                ("containers", Some("experimental")),
+                ("services", None)
+            ]
+        );
+        let fields: Vec<_> = described
+            .attributes
+            .iter()
+            .map(|field| (field.name.as_str(), field.release_status.as_deref()))
+            .collect();
+        assert_eq!(
+            fields,
+            [("name", None), ("preview_field", Some("experimental"))]
+        );
     }
 
     #[test]

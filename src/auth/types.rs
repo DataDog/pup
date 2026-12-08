@@ -210,7 +210,6 @@ pub fn default_scopes() -> Vec<&'static str> {
         // Live Debugger
         "debugger_read",
         "debugger_write",
-        "debugger_capture_variables",
         // Dashboards
         "dashboards_read",
         "dashboards_write",
@@ -757,6 +756,15 @@ mod tests {
     fn test_default_scopes_mcp_gateway() {
         assert!(default_scopes().contains(&"mcp_gateway_usage"));
         assert!(!read_only_scopes().contains(&"mcp_gateway_usage"));
+    }
+
+    #[test]
+    fn test_default_scopes_live_debugger() {
+        let scopes = default_scopes();
+        assert!(scopes.contains(&"debugger_read"));
+        assert!(scopes.contains(&"debugger_write"));
+        // Deprecated, so Datadog no longer offers it as an OAuth scope.
+        assert!(!scopes.contains(&"debugger_capture_variables"));
     }
 
     #[test]

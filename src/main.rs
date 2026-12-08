@@ -630,9 +630,9 @@ enum Commands {
     ///   • Incidents: incident_read, incident_write
     ///   • Synthetics: synthetics_read, synthetics_write
     ///   • Security: security_monitoring_*
-    ///   • RUM: rum_apps_read, rum_apps_write, rum_playlist_write,
-    ///     rum_rehydration_filter_read, rum_rehydration_filter_write,
-    ///     rum_rehydration_index
+    ///   • RUM: rum_apps_read, rum_apps_write, rum_delete_data,
+    ///     rum_playlist_write, rum_rehydration_filter_read,
+    ///     rum_rehydration_filter_write, rum_rehydration_index
     ///   • Infrastructure: hosts_read
     ///   • Users: user_access_read, user_self_profile_read
     ///   • Cases: cases_read, cases_write
@@ -1171,8 +1171,9 @@ enum Commands {
     /// AUTHENTICATION:
     ///   Requires either OAuth2 authentication or API keys.
     ///   All operations require the logs_delete_data and/or rum_delete_data
-    ///   scopes, which are not requested by default -- opt in with:
-    ///     pup auth login --extra-scopes logs_delete_data,rum_delete_data
+    ///   scopes. rum_delete_data is requested by default; logs_delete_data
+    ///   is not -- opt in with:
+    ///     pup auth login --extra-scopes logs_delete_data
     #[command(name = "data-deletion", verbatim_doc_comment)]
     DataDeletion {
         #[command(subcommand)]

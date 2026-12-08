@@ -8,7 +8,6 @@ pub mod authn_mappings;
 pub mod datastores;
 pub mod domain_allowlist;
 pub mod downtime;
-// Only the OAuth scope guard test reads it.
 #[cfg(test)]
 pub mod permissions;
 pub mod rum;

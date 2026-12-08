@@ -688,12 +688,15 @@ mod tests {
     #[test]
     fn test_default_scopes_cover_generated_commands() {
         use crate::generated::permissions::{Operator, REQUIRED_PERMISSIONS};
-        // Pre-existing gaps owned by other teams: their scopes are not yet confirmed on the
-        // datadog-pup-cli OAuth client, and requesting an unknown scope fails every login.
+        // Pre-existing gaps owned by other teams.
         const KNOWN_GAPS: &[&str] = &[
+            // user_access_manage is on the datadog-pup-cli client; requesting it is left to
+            // the owning team.
             "authn-mappings create",
             "authn-mappings delete",
             "authn-mappings update",
+            // The spec's x-permission names security_monitoring_critical_assets_*, which no
+            // Datadog permission defines, so no credential can satisfy it.
             "security dynamic-severity affecting",
             "security dynamic-severity create",
             "security dynamic-severity delete",

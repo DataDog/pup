@@ -1098,8 +1098,8 @@ checksum = "a4ae5f15dda3c708c0ade84bfee31ccab44a3da4f88015ed22f63732abe300c8"
 
 [[package]]
 name = "datadog-api-client"
-version = "0.38.0"
-source = "git+https://github.com/DataDog/datadog-api-client-rust?rev=bcde136ba83404171d98c285357e4ee0ebc9cff9#bcde136ba83404171d98c285357e4ee0ebc9cff9"
+version = "0.39.0"
+source = "git+https://github.com/DataDog/datadog-api-client-rust?rev=37fffed9a355383e75437130c6b5f1904e57183c#37fffed9a355383e75437130c6b5f1904e57183c"
 dependencies = [
  "async-stream",
  "chrono",

@@ -9,6 +9,8 @@ pub mod authn_mappings;
 pub mod datastores;
 pub mod domain_allowlist;
 pub mod downtime;
+#[cfg(test)]
+pub mod permissions;
 pub mod rum;
 pub mod security;
 pub mod sensitive_data_scanner;

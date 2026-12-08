@@ -20,6 +20,34 @@ pub struct RequiredPermission {
 // `operator` is None when the operation declares no `x-permission`.
 pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
     RequiredPermission {
+        command: "action app-key-registrations get",
+        operator: Some(Operator::Or),
+        permissions: &["org_app_keys_read"],
+    },
+    RequiredPermission {
+        command: "action app-key-registrations list",
+        operator: Some(Operator::Or),
+        permissions: &["org_app_keys_read"],
+    },
+    RequiredPermission {
+        command: "action app-key-registrations register",
+        operator: Some(Operator::Or),
+        permissions: &[
+            "user_access_manage",
+            "user_app_keys",
+            "service_account_write",
+        ],
+    },
+    RequiredPermission {
+        command: "action app-key-registrations unregister",
+        operator: Some(Operator::Or),
+        permissions: &[
+            "user_access_manage",
+            "user_app_keys",
+            "service_account_write",
+        ],
+    },
+    RequiredPermission {
         command: "authn-mappings create",
         operator: Some(Operator::Or),
         permissions: &["user_access_manage"],

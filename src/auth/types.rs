@@ -691,6 +691,12 @@ mod tests {
         use crate::generated::permissions::{Operator, REQUIRED_PERMISSIONS};
         // Pre-existing gaps owned by other teams.
         const KNOWN_GAPS: &[&str] = &[
+            // org_app_keys_read and user_app_keys are not requested at login yet; enabling
+            // them on the datadog-pup-cli client is left to the owning team.
+            "action app-key-registrations get",
+            "action app-key-registrations list",
+            "action app-key-registrations register",
+            "action app-key-registrations unregister",
             // user_access_manage is on the datadog-pup-cli client; requesting it is left to
             // the owning team.
             "authn-mappings create",

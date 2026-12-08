@@ -329,12 +329,19 @@ fn redact_envelope(envelope: &serde_json::Value) -> Result<serde_json::Value> {
     let Some(obj) = envelope.as_object() else {
         return redact_value(envelope);
     };
+    let payload = serde_json::Value::Object(
+        obj.iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "status" | "metadata"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    );
+    let redacted = redact_value(&payload)?;
     let mut out = serde_json::Map::with_capacity(obj.len());
     for (key, value) in obj {
         if matches!(key.as_str(), "status" | "metadata") {
             out.insert(key.clone(), value.clone());
         } else {
-            out.insert(key.clone(), redact_value(value)?);
+            out.insert(key.clone(), redacted[key.as_str()].clone());
         }
     }
     Ok(serde_json::Value::Object(out))

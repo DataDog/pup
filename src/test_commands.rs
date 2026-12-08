@@ -1388,6 +1388,105 @@ fn test_idp_entity_query_rejects_unknown_free_text_match_mode() {
     assert!(message.contains("invalid value 'exact'"));
     assert!(message.contains("partial"));
     assert!(message.contains("fuzzy"));
+    assert!(message.contains("semantic"));
+}
+
+#[test]
+fn test_idp_entity_query_options_parse() {
+    use clap::Parser;
+
+    let list = crate::Cli::try_parse_from([
+        "pup",
+        "idp",
+        "entities",
+        "list",
+        "--filter-kind",
+        "ai_skill",
+        "--free-text-match",
+        "semantic",
+        "--timestamp-format",
+        "iso",
+        "--owned-by-my-teams",
+    ])
+    .expect("IDP entity query options should parse");
+    match list.command {
+        crate::Commands::Idp {
+            action: crate::IdpActions::Entities { action },
+        } => match *action {
+            crate::IdpEntitiesActions::List { options, .. } => {
+                assert_eq!(options.free_text_match.as_deref(), Some("semantic"));
+                assert_eq!(options.timestamp_format.as_deref(), Some("iso"));
+                assert!(options.owned_by_my_teams);
+            }
+            _ => panic!("expected IdpEntitiesActions::List"),
+        },
+        _ => panic!("expected IdpEntitiesActions::List"),
+    }
+
+    let Err(error) = crate::Cli::try_parse_from([
+        "pup",
+        "idp",
+        "entities",
+        "query",
+        "kind:service",
+        "--timestamp-format",
+        "rfc3339",
+    ]) else {
+        panic!("unsupported timestamp formats should fail during CLI parsing");
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains("millis") && message.contains("iso"),
+        "{message}"
+    );
+
+    let facets = crate::Cli::try_parse_from([
+        "pup",
+        "idp",
+        "entities",
+        "facets",
+        "kind:service",
+        "--facet",
+        "requests_per_second",
+        "--timeseries-interval",
+        "24h",
+    ])
+    .expect("IDP facets should accept a measurement window");
+    match facets.command {
+        crate::Commands::Idp {
+            action: crate::IdpActions::Entities { action },
+        } => match *action {
+            crate::IdpEntitiesActions::Facets {
+                timeseries_interval,
+                from,
+                to,
+                ..
+            } => {
+                assert_eq!(timeseries_interval.as_deref(), Some("24h"));
+                assert!(from.is_none() && to.is_none());
+            }
+            _ => panic!("expected IdpEntitiesActions::Facets"),
+        },
+        _ => panic!("expected IdpEntitiesActions::Facets"),
+    }
+    let facet_args = [
+        "pup",
+        "idp",
+        "entities",
+        "facets",
+        "kind:service",
+        "--facet",
+        "owner",
+    ];
+    for window in [
+        &["--from", "2h"][..],
+        &["--from", "2h", "--to", "1h", "--timeseries-interval", "24h"][..],
+    ] {
+        assert!(
+            crate::Cli::try_parse_from([&facet_args[..], window].concat()).is_err(),
+            "{window:?}"
+        );
+    }
 }
 
 #[test]

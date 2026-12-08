@@ -6043,7 +6043,7 @@ struct IdpEntityRequestOptions {
     /// Relations to expand (comma-separated or repeated)
     #[arg(long, value_delimiter = ',')]
     include: Vec<String>,
-    /// Sort expression <field>[:asc|desc] (comma-separated or repeated)
+    /// Sort expression <field>[:asc|desc] (comma-separated or repeated); _similarity:desc ranks fuzzy matches
     #[arg(long, value_delimiter = ',')]
     order_by: Vec<String>,
     /// Maximum entities in this page (1-100)
@@ -6055,8 +6055,9 @@ struct IdpEntityRequestOptions {
     /// Cursor returned by the previous page
     #[arg(long)]
     cursor: Option<String>,
-    /// Matching mode for bare search terms (e.g. 'kind:service AND catalog'); not field filters
-    #[arg(long, value_parser = ["partial", "fuzzy"])]
+    /// Matching mode for bare search terms (e.g. 'kind:service AND catalog'), not field filters;
+    /// semantic matches by meaning on supported kinds and returns one ranked page
+    #[arg(long, value_parser = ["partial", "fuzzy", "semantic"])]
     free_text_match: Option<String>,
     /// Ask the API to return the total matching entity count
     #[arg(long)]
@@ -6070,6 +6071,12 @@ struct IdpEntityRequestOptions {
     /// End of a measurement window; does not reconstruct historical entity state
     #[arg(long, requires = "from")]
     to: Option<String>,
+    /// Encoding of timestamp fields: millis (Unix milliseconds, the default) or iso (RFC 3339)
+    #[arg(long, value_parser = ["millis", "iso"])]
+    timestamp_format: Option<String>,
+    /// Only return entities whose owner is one of your teams (adds owner:<handle> filters)
+    #[arg(long)]
+    owned_by_my_teams: bool,
     /// Property scope <name>=<value> (repeatable; does not scope all relations)
     #[arg(long)]
     scope: Vec<String>,
@@ -6098,6 +6105,8 @@ impl IdpEntityRequestOptions {
             timeseries_interval: self.timeseries_interval,
             from: self.from,
             to: self.to,
+            timestamp_format: self.timestamp_format,
+            owned_by_my_teams: self.owned_by_my_teams,
             scopes: self.scope,
             relation_limit: self.relation_limit,
             raw: self.raw,
@@ -6111,6 +6120,7 @@ enum IdpEntitiesActions {
     ///
     /// Example: pup idp entities facets 'kind:service' --facet owner,lifecycle
     /// Inspect null_count as well as values; a page may contain only some values.
+    /// Timeseries fields are measured over --timeseries-interval (default 1h).
     Facets {
         /// Entity graph filter selecting one kind
         query: String,
@@ -6122,6 +6132,15 @@ enum IdpEntitiesActions {
         limit: usize,
         #[arg(long)]
         cursor: Option<String>,
+        /// Lookback for timeseries fields (default 1h; accepts 24h or 7d)
+        #[arg(long, conflicts_with = "from")]
+        timeseries_interval: Option<String>,
+        /// Start of a measurement window (RFC3339, Unix timestamp, or relative time)
+        #[arg(long, requires = "to", conflicts_with = "timeseries_interval")]
+        from: Option<String>,
+        /// End of a measurement window; does not reconstruct historical entity state
+        #[arg(long, requires = "from")]
+        to: Option<String>,
         #[arg(long)]
         raw: bool,
     },
@@ -6167,6 +6186,9 @@ enum IdpEntitiesActions {
     ///   pup idp entities query 'kind:service AND name:*catalog*' --field name,owner,contacts
     ///   pup idp entities query 'kind:team AND name:idp' --include users,owned_services
     ///   pup idp entities query 'kind:incident AND state:active' --timeseries-interval 24h
+    ///   pup idp entities query 'kind:service AND paymnts' --free-text-match fuzzy --order-by _similarity:desc
+    ///   pup idp entities query 'kind:ai_skill AND triage flaky tests' --free-text-match semantic
+    ///   pup idp entities query 'kind:service AND lifecycle:production' --owned-by-my-teams
     #[command(verbatim_doc_comment)]
     Query {
         /// Entity graph query DSL expression
@@ -18351,10 +18373,26 @@ async fn execute_cli(
                     facet,
                     limit,
                     cursor,
+                    timeseries_interval,
+                    from,
+                    to,
                     raw,
                 } => {
                     cfg.validate_auth()?;
-                    commands::idp::facets(&cfg, &query, facet, limit, cursor, raw).await?;
+                    commands::idp::facets(
+                        &cfg,
+                        commands::idp::EntityFacetOptions {
+                            query,
+                            facets: facet,
+                            limit,
+                            cursor,
+                            timeseries_interval,
+                            from,
+                            to,
+                            raw,
+                        },
+                    )
+                    .await?;
                 }
                 IdpEntitiesActions::Aggregate {
                     query,

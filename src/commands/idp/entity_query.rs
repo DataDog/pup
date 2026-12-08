@@ -20,6 +20,12 @@ use crate::raw_client;
 
 pub(super) const ENTITIES_PATH: &str = "/api/v2/idp/entity_graph/entities";
 pub(super) const MAX_PAGE_LIMIT: usize = 100;
+const TEAMS_PATH: &str = "/api/v2/team";
+const TEAMS_PAGE_SIZE: usize = 100;
+/// Stop resolving the caller's teams after this many pages rather than loop forever.
+const MAX_TEAM_PAGES: usize = 10;
+/// UEG's pseudo-field for ranking fuzzy matches by their match score.
+const SIMILARITY_ORDER_FIELD: &str = "_similarity";
 const MAX_RELATION_LIMIT: usize = 100;
 const MAX_RESULTS: usize = 10_000;
 
@@ -39,6 +45,8 @@ pub struct EntityQueryOptions {
     pub timeseries_interval: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
+    pub timestamp_format: Option<String>,
+    pub owned_by_my_teams: bool,
     pub scopes: Vec<String>,
     pub relation_limit: usize,
     pub raw: bool,
@@ -60,16 +68,37 @@ struct NormalizedQueryOptions {
     free_text_match: Option<String>,
     include_total_count: bool,
     time: QueryTime,
+    timestamp_format: Option<String>,
+    owned_by_my_teams: bool,
+    /// Team handles the query was narrowed to by --owned-by-my-teams.
+    owner_teams: Vec<String>,
     scopes: BTreeMap<String, String>,
     relation_limit: usize,
     raw: bool,
 }
 
 #[derive(Debug, Clone)]
-struct QueryTime {
-    past: Option<String>,
-    start: Option<i64>,
-    end: Option<i64>,
+pub(super) struct QueryTime {
+    pub past: Option<String>,
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+}
+
+impl QueryTime {
+    /// UEG's `time[...]` parameters for this window.
+    pub(super) fn params(&self) -> Vec<(String, String)> {
+        let mut params = Vec::new();
+        if let Some(past) = &self.past {
+            params.push(("time[past]".into(), past.clone()));
+        }
+        if let Some(start) = self.start {
+            params.push(("time[start]".into(), start.to_string()));
+        }
+        if let Some(end) = self.end {
+            params.push(("time[end]".into(), end.to_string()));
+        }
+        params
+    }
 }
 
 /// Build a kind-scoped entity query for the list/search convenience commands.
@@ -95,6 +124,11 @@ pub async fn query_entities(cfg: &Config, options: EntityQueryOptions) -> Result
     let mut options = normalize_options(options)?;
     let mut warnings = Vec::new();
     let relation_target_kinds = prepare_query(cfg, &mut options, &mut warnings).await?;
+    if options.owned_by_my_teams {
+        let teams = current_user_team_handles(cfg).await?;
+        options.query = scope_to_owners(&options.query, &teams);
+        options.owner_teams = teams;
+    }
 
     let query_pairs = entity_query_params(&options, &relation_target_kinds);
     if options.raw {
@@ -111,6 +145,13 @@ pub async fn query_entities(cfg: &Config, options: EntityQueryOptions) -> Result
         normalized.warnings.push(
             "No fuzzy matches were returned. Verify with --free-text-match partial or an explicit name filter before concluding that the entity is absent; some providers miss fuzzy matches when combined with other filters.".into(),
         );
+    }
+    if options.free_text_match.as_deref() == Some("semantic") {
+        normalized.warnings.push(if normalized.count == 0 {
+            "No semantic matches were returned: nothing scored as a close match. Verify with --free-text-match fuzzy or partial, or an explicit name filter, before concluding that the entity is absent.".into()
+        } else {
+            "Semantic results are the closest matches ranked by relevance, not every entity that matches: UEG returns at most --limit of them and no next page.".into()
+        });
     }
     if normalized.page.truncated {
         normalized.warnings.push(
@@ -240,9 +281,22 @@ fn normalize_options(options: EntityQueryOptions) -> Result<NormalizedQueryOptio
     }
     validate_limit("relation-limit", options.relation_limit, MAX_RELATION_LIMIT)?;
 
-    let time = normalize_time(&options)?;
+    let time = normalize_time(
+        options.timeseries_interval.as_deref(),
+        options.from.as_deref(),
+        options.to.as_deref(),
+    )?;
     let scopes = normalize_scopes(options.scopes, &kind)?;
     let free_text_match = normalize_free_text_match(options.free_text_match)?;
+    let order_by = normalize_order_by(options.order_by)?;
+    let cursor = options.cursor.filter(|cursor| !cursor.trim().is_empty());
+    validate_free_text_mode(
+        free_text_match.as_deref(),
+        &order_by,
+        cursor.is_some() || options.max_results.is_some(),
+        options.owned_by_my_teams,
+    )?;
+    let timestamp_format = normalize_timestamp_format(options.timestamp_format)?;
 
     let mut fields_by_kind = parse_field_selections(options.fields_by_kind, "fields")?;
     let edge_fields = parse_field_selections(options.edge_fields, "edge-fields")?;
@@ -280,23 +334,32 @@ fn normalize_options(options: EntityQueryOptions) -> Result<NormalizedQueryOptio
         fields_by_kind,
         edge_fields,
         include,
-        order_by: normalize_order_by(options.order_by)?,
+        order_by,
         limit: options.limit,
         max_results: options.max_results,
-        cursor: options.cursor.filter(|cursor| !cursor.trim().is_empty()),
+        cursor,
         free_text_match,
         include_total_count: options.include_total_count,
         time,
+        timestamp_format,
+        owned_by_my_teams: options.owned_by_my_teams,
+        owner_teams: Vec::new(),
         scopes,
         relation_limit: options.relation_limit,
         raw: options.raw,
     })
 }
 
-fn normalize_time(options: &EntityQueryOptions) -> Result<QueryTime> {
-    match (&options.from, &options.to) {
+/// Parse `--timeseries-interval` or `--from`/`--to` into a UEG time window,
+/// defaulting to a one-hour lookback.
+pub(super) fn normalize_time(
+    timeseries_interval: Option<&str>,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<QueryTime> {
+    match (from, to) {
         (Some(from), Some(to)) => {
-            if options.timeseries_interval.is_some() {
+            if timeseries_interval.is_some() {
                 bail!("--from/--to cannot be combined with --timeseries-interval");
             }
             let start = crate::util_ext::parse_time_to_datetime(from)?.timestamp_millis();
@@ -311,11 +374,7 @@ fn normalize_time(options: &EntityQueryOptions) -> Result<QueryTime> {
             })
         }
         (None, None) => {
-            let interval = options
-                .timeseries_interval
-                .as_deref()
-                .unwrap_or("1h")
-                .trim();
+            let interval = timeseries_interval.unwrap_or("1h").trim();
             if interval.starts_with(['+', '-']) {
                 bail!("--timeseries-interval must be positive");
             }
@@ -429,12 +488,124 @@ fn normalize_free_text_match(value: Option<String>) -> Result<Option<String>> {
     };
     let normalized = value.trim().to_ascii_lowercase();
     match normalized.as_str() {
-        "partial" | "fuzzy" => Ok(Some(normalized)),
+        "partial" | "fuzzy" | "semantic" => Ok(Some(normalized)),
         _ => bail!(
-            "invalid free-text match {:?}: use partial or fuzzy with a bare search term such as 'kind:service AND catalog'",
+            "invalid free-text match {:?}: use partial, fuzzy, or semantic with a bare search term such as 'kind:service AND catalog'",
             value
         ),
     }
+}
+
+/// Reject options UEG cannot combine with the requested free-text mode.
+fn validate_free_text_mode(
+    free_text_match: Option<&str>,
+    order_by: &[String],
+    pages: bool,
+    owned_by_my_teams: bool,
+) -> Result<()> {
+    if free_text_match == Some("semantic") {
+        if !order_by.is_empty() {
+            bail!("--free-text-match semantic ranks results by relevance, so it cannot be combined with --order-by");
+        }
+        if pages {
+            bail!("--free-text-match semantic returns one ranked page with no cursor; raise --limit (up to {MAX_PAGE_LIMIT}) instead of using --cursor or --max-results");
+        }
+        if owned_by_my_teams {
+            bail!("--owned-by-my-teams cannot be combined with --free-text-match semantic, which accepts only bare terms and the kind's semantic filter fields such as team:<handle>");
+        }
+    }
+    let ranks_by_similarity = order_by.iter().any(|order| {
+        order
+            .split_once(':')
+            .is_some_and(|(field, _)| field == SIMILARITY_ORDER_FIELD)
+    });
+    if ranks_by_similarity && free_text_match != Some("fuzzy") {
+        bail!("--order-by {SIMILARITY_ORDER_FIELD} ranks fuzzy match scores; add --free-text-match fuzzy and a bare search term such as 'kind:service AND paymnts'");
+    }
+    Ok(())
+}
+
+fn normalize_timestamp_format(value: Option<String>) -> Result<Option<String>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let normalized = value.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "millis" | "iso" => Ok(Some(normalized)),
+        _ => bail!("invalid --timestamp-format {value:?}: use millis or iso"),
+    }
+}
+
+/// Handles of the teams the authenticated user belongs to, sorted.
+async fn current_user_team_handles(cfg: &Config) -> Result<Vec<String>> {
+    let mut handles = Vec::new();
+    for page in 0..MAX_TEAM_PAGES {
+        let page_number = page.to_string();
+        let page_size = TEAMS_PAGE_SIZE.to_string();
+        let response = raw_client::raw_get(
+            cfg,
+            TEAMS_PATH,
+            &[
+                ("filter[me]", "true"),
+                ("page[size]", page_size.as_str()),
+                ("page[number]", page_number.as_str()),
+            ],
+        )
+        .await
+        .context("failed to resolve the current user's teams for --owned-by-my-teams")?;
+        let teams: TeamsResponse = serde_json::from_value(response)
+            .context("failed to decode the current user's teams")?;
+        let returned = teams.data.len();
+        handles.extend(
+            teams
+                .data
+                .into_iter()
+                .map(|team| team.attributes.handle.trim().to_string())
+                .filter(|handle| !handle.is_empty()),
+        );
+        if returned < TEAMS_PAGE_SIZE {
+            if handles.is_empty() {
+                bail!("--owned-by-my-teams found no teams for the current user; drop the flag or filter by owner:<team-handle>");
+            }
+            handles.sort();
+            handles.dedup();
+            return Ok(handles);
+        }
+    }
+    bail!("--owned-by-my-teams found more than {} teams for the current user; filter by owner:<team-handle> instead", MAX_TEAM_PAGES * TEAMS_PAGE_SIZE)
+}
+
+#[derive(serde::Deserialize)]
+struct TeamsResponse {
+    #[serde(default)]
+    data: Vec<TeamResource>,
+}
+
+#[derive(serde::Deserialize)]
+struct TeamResource {
+    attributes: TeamAttributes,
+}
+
+#[derive(serde::Deserialize)]
+struct TeamAttributes {
+    #[serde(default)]
+    handle: String,
+}
+
+/// AND an owner filter for `teams` onto a query that already selects one kind.
+/// `validate_query_scope` rejects top-level OR, so the clause narrows the whole query.
+fn scope_to_owners(query: &str, teams: &[String]) -> String {
+    let owners = teams
+        .iter()
+        .map(|team| {
+            format!(
+                "owner:\"{}\"",
+                team.replace('\\', "\\\\").replace('"', "\\\"")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    format!("{query} AND ({owners})")
 }
 
 pub(super) fn normalize_order_by(values: Vec<String>) -> Result<Vec<String>> {
@@ -473,6 +644,7 @@ async fn prepare_query(
     if options.scopes.is_empty()
         && options.include.is_empty()
         && !options.explicit_fields
+        && !options.owned_by_my_teams
         && has_specific_default_fields(&options.kind)
     {
         return Ok(Vec::new());
@@ -484,6 +656,15 @@ async fn prepare_query(
         ));
         return Ok(Vec::new());
     };
+    let attributes = &schema.attributes.attribute_types;
+    // UEG returns no rows, not an error, when a filter names a field the kind lacks.
+    if options.owned_by_my_teams && !attributes.is_empty() && !attributes.contains_key("owner") {
+        bail!(
+            "kind {:?} has no owner field, so --owned-by-my-teams would match nothing; inspect `pup idp kinds describe {}`",
+            options.kind,
+            options.kind
+        );
+    }
     validate_includes_against_kind(&options.kind, &options.include, &schema)?;
     for scope in options.scopes.keys() {
         if !schema.attributes.attribute_types.values().any(|field| {
@@ -538,15 +719,7 @@ fn entity_query_params(
         ("query".into(), options.query.clone()),
         ("page[limit]".into(), options.limit.to_string()),
     ];
-    if let Some(past) = &options.time.past {
-        params.push(("time[past]".into(), past.clone()));
-    }
-    if let Some(start) = options.time.start {
-        params.push(("time[start]".into(), start.to_string()));
-    }
-    if let Some(end) = options.time.end {
-        params.push(("time[end]".into(), end.to_string()));
-    }
+    params.extend(options.time.params());
     for (name, value) in &options.scopes {
         params.push((
             format!("properties[{}][scope][*][{name}]", options.kind),
@@ -580,6 +753,9 @@ fn entity_query_params(
     }
     if let Some(mode) = &options.free_text_match {
         params.push(("free_text_match".into(), mode.clone()));
+    }
+    if let Some(format) = &options.timestamp_format {
+        params.push(("feature[timestamp_format]".into(), format.clone()));
     }
     if options.include_total_count {
         params.push(("meta[fields]".into(), "total_count".into()));
@@ -654,9 +830,14 @@ fn next_request(
     if let Some(mode) = &options.free_text_match {
         add("--free-text-match", mode.clone());
     }
+    if let Some(format) = &options.timestamp_format {
+        add("--timestamp-format", format.clone());
+    }
     if options.include_total_count {
         args.push("--include-total-count".into());
     }
+    // The query already carries the resolved owner filter, so the continuation
+    // replays the same teams instead of resolving them again.
     NextRequest { args }
 }
 
@@ -754,6 +935,8 @@ fn normalize_entities_response(
             order_by: options.order_by.clone(),
             cursor: options.cursor.clone(),
             free_text_match: options.free_text_match.clone(),
+            timestamp_format: options.timestamp_format.clone(),
+            owner_teams: options.owner_teams.clone(),
             include_total_count: options.include_total_count,
             relation_limit: options.relation_limit,
         },
@@ -1312,6 +1495,8 @@ mod tests {
             cursor: None,
             free_text_match: None,
             include_total_count: false,
+            timestamp_format: None,
+            owned_by_my_teams: false,
             timeseries_interval: None,
             from: None,
             to: None,
@@ -1793,6 +1978,247 @@ mod tests {
 
         assert!(format!("{error:#}").contains("expected ident"));
         mock.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[test]
+    fn semantic_matching_returns_one_ranked_page() {
+        let mut input = options("kind:ai_skill AND triage flaky tests");
+        input.free_text_match = Some("Semantic".into());
+        let normalized = normalize_options(input).unwrap();
+        assert_eq!(normalized.free_text_match.as_deref(), Some("semantic"));
+        assert!(entity_query_params(&normalized, &[])
+            .contains(&("free_text_match".into(), "semantic".into())));
+
+        type Configure = fn(&mut EntityQueryOptions);
+        let cases: [(Configure, &str); 4] = [
+            (
+                |input| input.order_by = vec!["name".into()],
+                "cannot be combined with --order-by",
+            ),
+            (
+                |input| input.cursor = Some("next".into()),
+                "instead of using --cursor or --max-results",
+            ),
+            (
+                |input| input.max_results = Some(50),
+                "instead of using --cursor or --max-results",
+            ),
+            (
+                |input| input.owned_by_my_teams = true,
+                "--owned-by-my-teams cannot be combined",
+            ),
+        ];
+        for (configure, message) in cases {
+            let mut input = options("kind:ai_skill AND triage");
+            input.free_text_match = Some("semantic".into());
+            configure(&mut input);
+            let error = normalize_options(input).unwrap_err().to_string();
+            assert!(error.contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn similarity_ordering_requires_fuzzy_matching() {
+        let mut input = options("kind:service AND paymnts");
+        input.order_by = vec!["_similarity:desc".into()];
+        for mode in [None, Some("partial")] {
+            let mut input = input.clone();
+            input.free_text_match = mode.map(str::to_string);
+            let error = normalize_options(input).unwrap_err().to_string();
+            assert!(error.contains("add --free-text-match fuzzy"), "{error}");
+        }
+        input.free_text_match = Some("fuzzy".into());
+        let params = entity_query_params(&normalize_options(input).unwrap(), &[]);
+        assert!(params.contains(&("order_by".into(), "_similarity:desc".into())));
+        assert!(params.contains(&("free_text_match".into(), "fuzzy".into())));
+    }
+
+    #[test]
+    fn timestamp_format_is_validated_and_sent() {
+        let mut input = options("kind:integration.github.pull_request");
+        input.timestamp_format = Some("ISO".into());
+        let normalized = normalize_options(input).unwrap();
+        assert_eq!(normalized.timestamp_format.as_deref(), Some("iso"));
+        assert!(entity_query_params(&normalized, &[])
+            .contains(&("feature[timestamp_format]".into(), "iso".into())));
+
+        let mut input = options("kind:service");
+        input.timestamp_format = Some("rfc3339".into());
+        let error = normalize_options(input).unwrap_err().to_string();
+        assert!(error.contains("use millis or iso"), "{error}");
+        let default = normalize_options(options("kind:service")).unwrap();
+        assert!(!entity_query_params(&default, &[])
+            .iter()
+            .any(|(key, _)| key == "feature[timestamp_format]"));
+    }
+
+    #[test]
+    fn owner_scope_quotes_each_team_handle() {
+        assert_eq!(
+            scope_to_owners(
+                "kind:service AND lifecycle:production",
+                &["payments".into(), r#"odd"team\x"#.into()]
+            ),
+            r#"kind:service AND lifecycle:production AND (owner:"payments" OR owner:"odd\"team\\x")"#
+        );
+    }
+
+    fn team_page(number: &str) -> Matcher {
+        Matcher::AllOf(vec![
+            Matcher::UrlEncoded("filter[me]".into(), "true".into()),
+            Matcher::UrlEncoded("page[size]".into(), TEAMS_PAGE_SIZE.to_string()),
+            Matcher::UrlEncoded("page[number]".into(), number.into()),
+        ])
+    }
+
+    fn team(handle: &str) -> serde_json::Value {
+        serde_json::json!({"type": "team", "id": handle, "attributes": {"handle": handle}})
+    }
+
+    #[tokio::test]
+    async fn current_user_teams_are_paged_sorted_and_deduplicated() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let full_page: Vec<_> = (0..TEAMS_PAGE_SIZE)
+            .map(|index| team(&format!("team-{index:03}")))
+            .collect();
+        let first = server
+            .mock("GET", TEAMS_PATH)
+            .match_query(team_page("0"))
+            .with_header("content-type", "application/json")
+            .with_body(serde_json::json!({"data": full_page}).to_string())
+            .create_async()
+            .await;
+        let last = server
+            .mock("GET", TEAMS_PATH)
+            .match_query(team_page("1"))
+            .with_header("content-type", "application/json")
+            .with_body(
+                serde_json::json!({"data": [team("aaa"), team("team-000"), team(" ")]}).to_string(),
+            )
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+
+        let handles = current_user_team_handles(&cfg).await.unwrap();
+
+        assert_eq!(handles.len(), TEAMS_PAGE_SIZE + 1);
+        assert_eq!(handles[0], "aaa");
+        assert_eq!(handles[1], "team-000");
+        first.assert_async().await;
+        last.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn current_user_teams_must_exist_and_load() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let empty = server
+            .mock("GET", TEAMS_PATH)
+            .match_query(team_page("0"))
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[]}"#)
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let error = current_user_team_handles(&cfg).await.unwrap_err();
+        assert!(error.to_string().contains("found no teams"), "{error:#}");
+        empty.assert_async().await;
+
+        let denied = server
+            .mock("GET", TEAMS_PATH)
+            .match_query(Matcher::Any)
+            .with_status(403)
+            .with_body(r#"{"errors":["Forbidden"]}"#)
+            .create_async()
+            .await;
+        let error = current_user_team_handles(&cfg).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("failed to resolve the current user's teams"),
+            "{error:#}"
+        );
+        denied.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    async fn kind_schema(
+        server: &mut mockito::ServerGuard,
+        kind: &str,
+        field: &str,
+    ) -> mockito::Mock {
+        server
+            .mock("GET", format!("/api/v2/idp/entity_graph/kinds/{kind}").as_str())
+            .with_header("content-type", "application/json")
+            .with_body(
+                serde_json::json!({"data": {"id": kind, "attributes": {
+                    "attribute_types": {"name": {"dataType": "string"}, field: {"dataType": "string"}}
+                }}})
+                .to_string(),
+            )
+            .create_async()
+            .await
+    }
+
+    #[tokio::test]
+    async fn owned_by_my_teams_requires_an_owner_field() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let schema = kind_schema(&mut server, "team", "handle").await;
+        let teams = server
+            .mock("GET", TEAMS_PATH)
+            .match_query(Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let mut input = options("kind:team");
+        input.owned_by_my_teams = true;
+
+        let error = query_entities(&cfg, input).await.unwrap_err();
+
+        assert!(
+            error.to_string().contains("has no owner field"),
+            "{error:#}"
+        );
+        schema.assert_async().await;
+        teams.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn owned_by_my_teams_scopes_the_entity_query() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let schema = kind_schema(&mut server, "service", "owner").await;
+        let teams = server
+            .mock("GET", TEAMS_PATH)
+            .match_query(team_page("0"))
+            .with_header("content-type", "application/json")
+            .with_body(serde_json::json!({"data": [team("web"), team("payments")]}).to_string())
+            .create_async()
+            .await;
+        let entities = server
+            .mock("GET", ENTITIES_PATH)
+            .match_query(Matcher::UrlEncoded(
+                "query".into(),
+                r#"kind:service AND lifecycle:production AND (owner:"payments" OR owner:"web")"#
+                    .into(),
+            ))
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[],"meta":{"page":{"next_cursor":""}}}"#)
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let mut input = options("kind:service AND lifecycle:production");
+        input.owned_by_my_teams = true;
+
+        query_entities(&cfg, input).await.unwrap();
+
+        schema.assert_async().await;
+        teams.assert_async().await;
+        entities.assert_async().await;
         crate::test_support::cleanup_env();
     }
 }

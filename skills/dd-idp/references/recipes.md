@@ -58,6 +58,16 @@ pup --read-only idp entities query 'kind:service AND owner:"<team-handle>"' \
 
 Check `page.stop_reason` before calling this a complete inventory. If the result budget is reached, use the returned `next_request.args`; see [pagination](ueg-dsl.md#pagination-and-completeness).
 
+When the user asks about their own teams, let Pup resolve the handles instead of guessing them:
+
+```bash
+pup --read-only idp entities list --filter-kind service --owned-by-my-teams \
+  --field name,owner,lifecycle,tier,contacts \
+  --order-by name:asc --limit 100 --max-results 500
+```
+
+`query.owner_teams` lists the teams covered; name them in the answer.
+
 ## Which services increased in cost?
 
 For an engineering lead or FinOps partner: review cost changes and estimated savings for a team's primary-owned services.

@@ -715,7 +715,10 @@ mod tests {
         let new_gaps: Vec<String> = REQUIRED_PERMISSIONS
             .iter()
             .filter(|r| unsatisfied.contains(&r.command) && !KNOWN_GAPS.contains(&r.command))
-            .map(|r| format!("pup {} needs {:?}", r.command, r.permissions))
+            .map(|r| match r.operator {
+                None => format!("pup {} declares no x-permission in the API spec", r.command),
+                Some(_) => format!("pup {} needs {:?}", r.command, r.permissions),
+            })
             .collect();
         assert!(
             new_gaps.is_empty(),

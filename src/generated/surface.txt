@@ -1,9 +1,3 @@
-action
-action.app-key-registrations.get
-action.app-key-registrations.list
-action.app-key-registrations.register
-action.app-key-registrations.unregister
-action/app-key-registrations
 authn-mappings
 authn-mappings.create
 authn-mappings.delete

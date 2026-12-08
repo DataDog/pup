@@ -1497,8 +1497,24 @@ mod tests {
         commands
     }
 
+    /// Top-level command of a documented invocation, after any global flags.
+    fn invocation_domain(invocation: &str) -> Option<&str> {
+        let command_text = invocation.split_once("pup ")?.1;
+        let mut tokens = command_text.split_whitespace();
+        while let Some(token) = tokens.next() {
+            if matches!(token, "--output" | "-o" | "--org" | "--jq") {
+                tokens.next();
+            } else if !token.starts_with('-') {
+                return Some(token);
+            }
+        }
+        None
+    }
+
     #[test]
     fn test_all_skill_source_commands_match_cli_tree() {
+        // Every code-line command under these domains must parse with all its arguments.
+        let args_validation_domains = ["idp"];
         let mut errors = Vec::new();
         for entry in SKILLS
             .iter()
@@ -1517,11 +1533,12 @@ mod tests {
                         "pup csm-threats agent-rules update",
                         "pup csm-threats agent-policies update",
                     ];
-                    if is_code_line
-                        && args_validation_prefixes
-                            .iter()
-                            .any(|prefix| invocation.trim_start().starts_with(prefix))
-                    {
+                    let validates_args = args_validation_prefixes
+                        .iter()
+                        .any(|prefix| invocation.trim_start().starts_with(prefix))
+                        || invocation_domain(&invocation)
+                            .is_some_and(|domain| args_validation_domains.contains(&domain));
+                    if is_code_line && validates_args {
                         if let Some(error) = cli_invocation_args_error(&invocation) {
                             errors.push(format!("{}: `{invocation}`: {error}", entry.name));
                         }
@@ -1559,6 +1576,35 @@ mod tests {
             "pup obs-pipelines update pipeline-id --file=pipeline.json"
         )
         .is_none());
+    }
+
+    #[test]
+    fn test_idp_invocations_are_validated_after_global_flags() {
+        assert_eq!(
+            invocation_domain("pup --read-only idp kinds list"),
+            Some("idp")
+        );
+        assert_eq!(
+            invocation_domain(
+                "cursor=$(pup --output json --org prod idp entities query 'kind:service')"
+            ),
+            Some("idp")
+        );
+        assert_eq!(invocation_domain("pup --read-only"), None);
+        assert_eq!(invocation_domain("echo pup"), None);
+
+        let valid =
+            "pup --read-only idp entities query 'kind:service AND owner:\"<team-handle>\"' \
+            --field name,owner --order-by name:asc --limit 100 --max-results 500";
+        assert!(cli_invocation_args_error(valid).is_none());
+        for drifted in [
+            "pup --read-only idp entities query 'kind:service' --feild name",
+            "pup --read-only idp entities query 'kind:service' --free-text-match exact",
+            "pup --read-only idp entities facets 'kind:service'",
+            "pup --read-only idp entities list --field name",
+        ] {
+            assert!(cli_invocation_args_error(drifted).is_some(), "{drifted}");
+        }
     }
 
     #[test]

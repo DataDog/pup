@@ -129,6 +129,7 @@ pub fn read_only_scopes() -> Vec<&'static str> {
         "reference_tables_read",
         "repo_info_read",
         "rum_apps_read",
+        "rum_rehydration_filter_read",
         "rum_retention_filters_read",
         "rum_session_replay_read",
         "security_monitoring_cws_agent_rules_read",
@@ -307,6 +308,10 @@ pub fn default_scopes() -> Vec<&'static str> {
         "rum_apps_read",
         "rum_apps_write",
         "rum_generate_metrics",
+        "rum_playlist_write",
+        "rum_rehydration_filter_read",
+        "rum_rehydration_filter_write",
+        "rum_rehydration_index",
         "rum_retention_filters_read",
         "rum_retention_filters_write",
         "rum_session_replay_read",
@@ -660,6 +665,25 @@ mod tests {
         let ro = read_only_scopes();
         assert!(ro.contains(&"appsec_protect_read"));
         assert!(!ro.contains(&"appsec_protect_write"));
+    }
+
+    #[test]
+    fn test_default_scopes_rum_archives_and_playlists() {
+        let defaults = default_scopes();
+        let ro = read_only_scopes();
+        for scope in [
+            "rum_rehydration_filter_read",
+            "rum_rehydration_filter_write",
+            "rum_rehydration_index",
+            "rum_playlist_write",
+        ] {
+            assert!(defaults.contains(&scope), "{scope} missing from defaults");
+        }
+        assert!(ro.contains(&"rum_rehydration_filter_read"));
+        assert!(!ro.contains(&"rum_rehydration_filter_write"));
+        // rum_rehydration_index starts recovery jobs.
+        assert!(!ro.contains(&"rum_rehydration_index"));
+        assert!(!ro.contains(&"rum_playlist_write"));
     }
 
     #[test]

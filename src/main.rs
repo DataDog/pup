@@ -630,7 +630,9 @@ enum Commands {
     ///   • Incidents: incident_read, incident_write
     ///   • Synthetics: synthetics_read, synthetics_write
     ///   • Security: security_monitoring_*
-    ///   • RUM: rum_apps_read, rum_apps_write
+    ///   • RUM: rum_apps_read, rum_apps_write, rum_playlist_write,
+    ///     rum_rehydration_filter_read, rum_rehydration_filter_write,
+    ///     rum_rehydration_index
     ///   • Infrastructure: hosts_read
     ///   • Users: user_access_read, user_self_profile_read
     ///   • Cases: cases_read, cases_write

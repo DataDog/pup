@@ -6,8 +6,8 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::entity_kinds::{
-    default_fields_from_schema, fetch_kind, validate_fields, validate_includes_against_kind,
-    validate_kind_name,
+    default_fields_from_schema, fetch_kind, kind_request_error, validate_fields,
+    validate_includes_against_kind, validate_kind_name, EXPERIMENTAL_QUERY,
 };
 use super::entity_types::{
     EntitiesResponse, EntityIdentity, EntityResource, NextRequest, NormalizedEntitiesResponse,
@@ -41,6 +41,7 @@ pub struct EntityQueryOptions {
     pub to: Option<String>,
     pub scopes: Vec<String>,
     pub relation_limit: usize,
+    pub experimental: bool,
     pub raw: bool,
 }
 
@@ -62,6 +63,7 @@ struct NormalizedQueryOptions {
     time: QueryTime,
     scopes: BTreeMap<String, String>,
     relation_limit: usize,
+    experimental: bool,
     raw: bool,
 }
 
@@ -98,7 +100,7 @@ pub async fn query_entities(cfg: &Config, options: EntityQueryOptions) -> Result
 
     let query_pairs = entity_query_params(&options, &relation_target_kinds);
     if options.raw {
-        let raw = fetch_entity_page(cfg, &query_pairs).await?;
+        let raw = fetch_entity_page(cfg, &options, &query_pairs).await?;
         for warning in &warnings {
             eprintln!("Warning: {warning}");
         }
@@ -142,14 +144,25 @@ pub async fn query_entities(cfg: &Config, options: EntityQueryOptions) -> Result
     formatter::output_with_meta(cfg, &normalized, &meta)
 }
 
-async fn fetch_entity_page(cfg: &Config, params: &[(String, String)]) -> Result<Value> {
+async fn fetch_entity_page(
+    cfg: &Config,
+    options: &NormalizedQueryOptions,
+    params: &[(String, String)],
+) -> Result<Value> {
     let refs: Vec<(&str, &str)> = params
         .iter()
         .map(|(key, value)| (key.as_str(), value.as_str()))
         .collect();
     raw_client::raw_get(cfg, ENTITIES_PATH, &refs)
         .await
-        .context("failed to query Datadog entities")
+        .map_err(|error| {
+            kind_request_error(
+                error,
+                "failed to query Datadog entities",
+                &options.kind,
+                options.experimental,
+            )
+        })
 }
 
 async fn fetch_normalized_pages(
@@ -173,7 +186,7 @@ async fn fetch_normalized_pages(
         if let Some(cursor) = &cursor {
             page_params.push(("page[cursor]".into(), cursor.clone()));
         }
-        let raw = fetch_entity_page(cfg, &page_params).await?;
+        let raw = fetch_entity_page(cfg, options, &page_params).await?;
         let response: EntitiesResponse =
             serde_json::from_value(raw).context("failed to decode Datadog entity response")?;
         cursor = (!response.meta.page.next_cursor.is_empty())
@@ -289,6 +302,7 @@ fn normalize_options(options: EntityQueryOptions) -> Result<NormalizedQueryOptio
         time,
         scopes,
         relation_limit: options.relation_limit,
+        experimental: options.experimental,
         raw: options.raw,
     })
 }
@@ -477,7 +491,7 @@ async fn prepare_query(
     {
         return Ok(Vec::new());
     }
-    let Ok(schema) = fetch_kind(cfg, &options.kind).await else {
+    let Ok(schema) = fetch_kind(cfg, &options.kind, options.experimental).await else {
         warnings.push(format!(
             "Live schema for {:?} was unavailable; fields, relations, and scopes could not be validated.",
             options.kind
@@ -520,7 +534,7 @@ async fn prepare_query(
         if !target_kinds.contains(kind) {
             bail!("--fields {kind}=... does not target any expanded relation; inspect `pup idp kinds describe {}`", options.kind);
         }
-        match fetch_kind(cfg, kind).await {
+        match fetch_kind(cfg, kind, options.experimental).await {
             Ok(schema) => validate_fields(kind, fields, &schema)?,
             Err(_) => warnings.push(format!(
                 "Live schema for {kind:?} was unavailable; related fields could not be validated."
@@ -583,6 +597,10 @@ fn entity_query_params(
     }
     if options.include_total_count {
         params.push(("meta[fields]".into(), "total_count".into()));
+    }
+    if options.experimental {
+        let (key, value) = EXPERIMENTAL_QUERY;
+        params.push((key.into(), value.into()));
     }
     params
 }
@@ -656,6 +674,9 @@ fn next_request(
     }
     if options.include_total_count {
         args.push("--include-total-count".into());
+    }
+    if options.experimental {
+        args.push("--experimental".into());
     }
     NextRequest { args }
 }
@@ -756,6 +777,7 @@ fn normalize_entities_response(
             free_text_match: options.free_text_match.clone(),
             include_total_count: options.include_total_count,
             relation_limit: options.relation_limit,
+            experimental: options.experimental,
         },
         count: results.len(),
         results,
@@ -1094,25 +1116,12 @@ pub(super) fn default_fields_for_kind(kind: &str) -> &'static [&'static str] {
             "description",
             "owner",
             "team",
-            "scope",
             "source_repo",
             "source_path",
             "source_url",
-            "tags",
             "updated_at",
             "ref",
         ],
-        "scorecard_outcome" => &[
-            "entity_reference",
-            "entity_kind",
-            "entity_owner",
-            "rule_name",
-            "rule_id",
-            "state",
-            "level",
-            "ref",
-        ],
-        "scorecard_rule" => &["name", "description", "level", "ref"],
         "incident" => &[
             "public_id",
             "title",
@@ -1208,14 +1217,6 @@ pub(super) fn default_fields_for_kind(kind: &str) -> &'static [&'static str] {
             "finding_type",
         ],
         "secret" | "iac_misconfiguration" => &["severity", "repository_id"],
-        "source_code_vulnerability_secfinding" => &[
-            "severity",
-            "finding_type",
-            "repository_id",
-            "service_name",
-            "code_location_filename",
-            "package_decl_filename",
-        ],
         "integration.k8s.deployment" => &[
             "name",
             "team",
@@ -1273,8 +1274,6 @@ pub(super) fn has_specific_default_fields(kind: &str) -> bool {
             | "integration.github.repository"
             | "code_location"
             | "ai_skill"
-            | "scorecard_outcome"
-            | "scorecard_rule"
             | "incident"
             | "monitor"
             | "slo"
@@ -1287,7 +1286,6 @@ pub(super) fn has_specific_default_fields(kind: &str) -> bool {
             | "source_code_vulnerability"
             | "secret"
             | "iac_misconfiguration"
-            | "source_code_vulnerability_secfinding"
             | "integration.k8s.deployment"
             | "recommended_system"
             | "code_violation"
@@ -1317,6 +1315,7 @@ mod tests {
             to: None,
             scopes: Vec::new(),
             relation_limit: 25,
+            experimental: false,
             raw: false,
         }
     }
@@ -1458,6 +1457,46 @@ mod tests {
         assert_eq!(params["order_by"], "updated_at:desc,name:asc");
         assert_eq!(params["meta[fields]"], "total_count");
         assert!(params.contains_key("fields[integration.github.pull_request]"));
+    }
+
+    #[tokio::test]
+    async fn experimental_opt_in_is_sent_echoed_and_continued_only_when_requested() {
+        // test_config sets process-wide env, so hold the shared lock.
+        let _guard = crate::test_support::lock_env().await;
+        let cfg = crate::test_support::test_config("http://localhost");
+        let default = normalize_options(options("kind:service")).unwrap();
+        let params = entity_query_params(&default, &[]);
+        assert!(!params.iter().any(|(key, _)| key == "experimental"));
+        assert!(!next_request(&cfg, &default, &params, "next")
+            .args
+            .contains(&"--experimental".to_string()));
+
+        let mut input = options("kind:code_violation");
+        input.experimental = true;
+        let opted_in = normalize_options(input).unwrap();
+        let params = entity_query_params(&opted_in, &[]);
+        assert!(params.contains(&("experimental".into(), "true".into())));
+        let args = next_request(&cfg, &opted_in, &params, "next").args;
+        assert!(args.contains(&"--experimental".to_string()), "{args:?}");
+        let echo = serde_json::to_value(
+            normalize_entities_response(
+                &opted_in,
+                serde_json::from_value(serde_json::json!({"data": []})).unwrap(),
+            )
+            .query,
+        )
+        .unwrap();
+        assert_eq!(echo["experimental"], true);
+        let echo = serde_json::to_value(
+            normalize_entities_response(
+                &default,
+                serde_json::from_value(serde_json::json!({"data": []})).unwrap(),
+            )
+            .query,
+        )
+        .unwrap();
+        assert!(echo.get("experimental").is_none());
+        crate::test_support::cleanup_env();
     }
 
     #[test]
@@ -1770,6 +1809,94 @@ mod tests {
 
         schema.assert_async().await;
         entities.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn query_entities_sends_experimental_opt_in_to_schema_and_entities() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let opted_in = || Matcher::UrlEncoded("experimental".into(), "true".into());
+        let schema = server
+            .mock("GET", "/api/v2/idp/entity_graph/kinds/integration.terraform.workspace")
+            .match_query(opted_in())
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"data":{"id":"integration.terraform.workspace","attributes":{"release_status":"prod","attribute_types":{"name":{"dataType":"string"}},"relations":{"terraform_assessment_result":{"target_kind":"integration.terraform.assessment_result","release_status":"experimental"}}}}}"#,
+            )
+            .create_async()
+            .await;
+        let related_schema = server
+            .mock("GET", "/api/v2/idp/entity_graph/kinds/integration.terraform.assessment_result")
+            .match_query(opted_in())
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"data":{"id":"integration.terraform.assessment_result","attributes":{"release_status":"experimental","attribute_types":{"drifted":{"dataType":"bool","release_status":"experimental"}}}}}"#,
+            )
+            .create_async()
+            .await;
+        let entities = server
+            .mock("GET", ENTITIES_PATH)
+            .match_query(Matcher::AllOf(vec![
+                opted_in(),
+                Matcher::UrlEncoded("include".into(), "terraform_assessment_result".into()),
+                Matcher::UrlEncoded(
+                    "fields[integration.terraform.assessment_result]".into(),
+                    "drifted".into(),
+                ),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[],"meta":{"page":{"next_cursor":""}}}"#)
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let mut input = options("kind:integration.terraform.workspace");
+        input.include = vec!["terraform_assessment_result".into()];
+        input.fields_by_kind = vec!["integration.terraform.assessment_result=drifted".into()];
+        input.experimental = true;
+
+        query_entities(&cfg, input).await.unwrap();
+
+        schema.assert_async().await;
+        related_schema.assert_async().await;
+        entities.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn query_entities_explains_kinds_hidden_from_the_org() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", ENTITIES_PATH)
+            .match_query(Matcher::UrlEncoded(
+                "query".into(),
+                "kind:code_violation".into(),
+            ))
+            .with_status(404)
+            .with_body(r#"{"errors":[{"title":"Generic Error","detail":"unsupported kind: code_violation"}]}"#)
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+
+        let error = query_entities(&cfg, options("kind:code_violation"))
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            error.starts_with("failed to query Datadog entities"),
+            "{error}"
+        );
+        assert!(
+            error.contains("Kind \"code_violation\" is not available"),
+            "{error}"
+        );
+        assert!(error.contains("passes --experimental"), "{error}");
+        mock.assert_async().await;
         crate::test_support::cleanup_env();
     }
 

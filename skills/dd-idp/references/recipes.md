@@ -227,7 +227,7 @@ pup --read-only idp entities query \
 
 Do not trust the query predicate alone: verify `endpoint_is_public` on every returned row. Live schema-declared booleans may arrive as JSON booleans or as strings (`"true"` / `"false"`). Normalize only those explicit forms; treat null or absent authentication/rate-limit values as unknown, and report only explicit false values as missing controls.
 
-## Security findings and code quality
+## Security findings
 
 ### Which services and owners are affected by this advisory?
 
@@ -250,7 +250,7 @@ pup --read-only idp entities query \
 
 These are reported vulnerability associations, not proof of exploitability. Use the returned finding details with `pup security` for remediation context.
 
-### Repository-scoped security and code quality
+### Repository-scoped security findings
 
 Discover exact deployed kinds first. Representative shapes include:
 
@@ -263,34 +263,12 @@ pup --read-only idp entities query \
 
 ```bash
 pup --read-only idp entities query \
-  'kind:source_code_vulnerability_secfinding AND repository_id:"github.com/<org>/<repository>"' \
+  'kind:source_code_vulnerability AND repository_id:"github.com/<org>/<repository>"' \
   --field severity,finding_type,repository_id,service_name,code_location_filename,package_decl_filename \
   --limit 25
 ```
 
-```bash
-pup --read-only idp entities query \
-  'kind:code_violation AND associated_service:*<service-name>*' \
-  --field status,k9_severity,associated_service,repository_id \
-  --limit 25
-```
-
-Repository association is authoritative for the repository, not necessarily for each service in a monorepo. Label free-text service matching as inferred and route to `pup security` or `pup static-analysis` when the user needs product-specific detail.
-
-## Which Terraform workspaces have drift?
-
-For a platform engineer with the Terraform integration connected: find drifted workspaces and the repository directories containing their configuration.
-
-```bash
-pup --read-only idp entities query \
-  'kind:integration.terraform.workspace AND vcs_repo_identifier:"<org>/<repository>" AND terraform_assessment_result.drifted:true' \
-  --field name,vcs_repo_identifier,working_directory \
-  --include terraform_assessment_result \
-  --fields integration.terraform.assessment_result=drifted,resources_drifted,checks_failed \
-  --relation-limit 1 --limit 25
-```
-
-Confirm the returned assessment reports `drifted: true`, then inspect the workspace and its configuration. Start from the workspace: the reverse assessment-to-workspace relationship may be omitted.
+Repository association is authoritative for the repository, not necessarily for each service in a monorepo. Route to `pup security` or `pup static-analysis` when the user needs product-specific detail.
 
 ## Bounded Kubernetes inventory
 
@@ -317,3 +295,38 @@ pup --read-only idp entities query 'kind:service AND name:"<service-name>"' \
 ```
 
 Use the returned refs to inspect a deployment kind directly. If `kinds describe service` does not declare `service_deployments` in the current tenant, omit it and use the deployment or Kubernetes kind named by the live schema. UEG establishes the declared graph context; product deployment and telemetry commands establish detailed rollout state.
+
+## Experimental kinds
+
+UEG hides kinds, fields, and relations it marks experimental unless the command passes `--experimental`, which UEG honors only in Datadog's dogfooding organizations. Elsewhere these recipes fail because the kind or relation is not available; do not substitute a similarly named kind. Experimental schemas can change, so describe the kind with the same flag first and check its `release_status`:
+
+```bash
+pup --read-only idp kinds list --all --experimental --jq '.kinds | map(select(.release_status == "experimental")) | map(.kind)'
+pup --read-only idp kinds describe '<kind>' --experimental
+```
+
+### Which Terraform workspaces have drift?
+
+For a platform engineer with the Terraform integration connected: find drifted workspaces and the repository directories containing their configuration. Workspaces are released, but their assessment results are experimental.
+
+```bash
+pup --read-only idp entities query \
+  'kind:integration.terraform.workspace AND vcs_repo_identifier:"<org>/<repository>" AND terraform_assessment_result.drifted:true' \
+  --field name,vcs_repo_identifier,working_directory \
+  --include terraform_assessment_result \
+  --fields integration.terraform.assessment_result=drifted,resources_drifted,checks_failed \
+  --relation-limit 1 --limit 25 --experimental
+```
+
+Confirm the returned assessment reports `drifted: true`, then inspect the workspace and its configuration. Start from the workspace: the reverse assessment-to-workspace relationship may be omitted.
+
+### Code quality violations for a service
+
+```bash
+pup --read-only idp entities query \
+  'kind:code_violation AND associated_service:*<service-name>*' \
+  --field status,k9_severity,associated_service,repository_id \
+  --limit 25 --experimental
+```
+
+Label free-text service matching as inferred; repository association is authoritative only for the repository.

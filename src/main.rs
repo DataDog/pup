@@ -5984,14 +5984,17 @@ enum IdpActions {
 enum IdpKindsActions {
     /// List useful entity kinds, grouped by common agent workflows
     ///
-    /// By default this returns a curated local index. Use --all to source the
-    /// inventory from the server, --include-custom for organization-defined
-    /// kinds, and --include-low-level for noisy infrastructure kinds.
+    /// By default this returns a curated local index of kinds UEG releases to
+    /// every organization. Use --all to source the inventory from the server,
+    /// --include-custom for organization-defined kinds, --include-low-level
+    /// for noisy infrastructure kinds, and --all --experimental for kinds UEG
+    /// marks experimental.
     ///
     /// EXAMPLES:
     ///   pup idp kinds list
     ///   pup idp kinds list --all --include-custom
-    ///   pup idp kinds list --include-low-level --exclude-experimental
+    ///   pup idp kinds list --include-low-level --exclude-integrations
+    ///   pup idp kinds list --all --experimental
     #[command(verbatim_doc_comment)]
     List {
         /// Source the filtered inventory from the live server instead of the curated index
@@ -6000,23 +6003,28 @@ enum IdpKindsActions {
         /// Include organization-defined idp_custom_entities.* kinds
         #[arg(long)]
         include_custom: bool,
-        /// Include low-level infrastructure kinds such as pods and containers
+        /// Include low-level infrastructure kinds such as pods and hosts
         #[arg(long)]
         include_low_level: bool,
-        /// Hide experimental integration and agent-native kinds
-        #[arg(long)]
-        exclude_experimental: bool,
+        /// Hide integration-backed and agent-native kinds (integration.*, github.*, ai_skill)
+        #[arg(long, alias = "exclude-experimental")]
+        exclude_integrations: bool,
+        /// Include kinds UEG marks experimental (honored only for Datadog dogfooding orgs)
+        #[arg(long, requires = "all")]
+        experimental: bool,
     },
     /// Describe one entity kind's queryable fields and expandable relations
     ///
-    /// Returns live schema details, supported operators, default fields,
-    /// examples, hints, and known caveats. Curated kinds fall back to local
-    /// guidance when the server's detail endpoint is unavailable.
+    /// Returns live schema details, release status, supported operators,
+    /// default fields, examples, hints, and known caveats. Fails when the
+    /// organization cannot see the kind; UEG hides experimental kinds unless
+    /// the request passes --experimental.
     ///
     /// EXAMPLES:
     ///   pup idp kinds describe service
     ///   pup idp kinds describe integration.github.pull_request
     ///   pup idp kinds describe service --no-examples
+    ///   pup idp kinds describe code_violation --experimental
     #[command(verbatim_doc_comment)]
     Describe {
         /// Entity kind, for example service, team, or integration.github.pull_request
@@ -6024,6 +6032,9 @@ enum IdpKindsActions {
         /// Omit query examples from the response
         #[arg(long)]
         no_examples: bool,
+        /// Include experimental kinds, fields, and relations (honored only for Datadog dogfooding orgs)
+        #[arg(long)]
+        experimental: bool,
     },
 }
 
@@ -6074,6 +6085,9 @@ struct IdpEntityRequestOptions {
     /// Maximum related entities displayed per relation (1-100; does not limit server work)
     #[arg(long, default_value_t = 25)]
     relation_limit: usize,
+    /// Include experimental kinds, fields, and relations (honored only for Datadog dogfooding orgs)
+    #[arg(long)]
+    experimental: bool,
     /// Return the original JSON:API response instead of normalized output
     #[arg(long)]
     raw: bool,
@@ -6098,6 +6112,7 @@ impl IdpEntityRequestOptions {
             to: self.to,
             scopes: self.scope,
             relation_limit: self.relation_limit,
+            experimental: self.experimental,
             raw: self.raw,
         }
     }
@@ -6120,6 +6135,9 @@ enum IdpEntitiesActions {
         limit: usize,
         #[arg(long)]
         cursor: Option<String>,
+        /// Include experimental kinds and fields (honored only for Datadog dogfooding orgs)
+        #[arg(long)]
+        experimental: bool,
         #[arg(long)]
         raw: bool,
     },
@@ -6145,6 +6163,9 @@ enum IdpEntitiesActions {
         limit: usize,
         #[arg(long)]
         cursor: Option<String>,
+        /// Include experimental kinds and fields (honored only for Datadog dogfooding orgs)
+        #[arg(long)]
+        experimental: bool,
         #[arg(long)]
         raw: bool,
     },
@@ -18306,19 +18327,25 @@ async fn execute_cli(
                     all,
                     include_custom,
                     include_low_level,
-                    exclude_experimental,
+                    exclude_integrations,
+                    experimental,
                 } => {
                     commands::idp::list_kinds(
                         &cfg,
                         all,
                         include_custom,
                         include_low_level,
-                        exclude_experimental,
+                        exclude_integrations,
+                        experimental,
                     )
                     .await?;
                 }
-                IdpKindsActions::Describe { kind, no_examples } => {
-                    commands::idp::describe_kind(&cfg, &kind, no_examples).await?;
+                IdpKindsActions::Describe {
+                    kind,
+                    no_examples,
+                    experimental,
+                } => {
+                    commands::idp::describe_kind(&cfg, &kind, no_examples, experimental).await?;
                 }
             },
             IdpActions::Entities { action } => match *action {
@@ -18349,10 +18376,12 @@ async fn execute_cli(
                     facet,
                     limit,
                     cursor,
+                    experimental,
                     raw,
                 } => {
                     cfg.validate_auth()?;
-                    commands::idp::facets(&cfg, &query, facet, limit, cursor, raw).await?;
+                    commands::idp::facets(&cfg, &query, facet, limit, cursor, experimental, raw)
+                        .await?;
                 }
                 IdpEntitiesActions::Aggregate {
                     query,
@@ -18361,6 +18390,7 @@ async fn execute_cli(
                     order_by,
                     limit,
                     cursor,
+                    experimental,
                     raw,
                 } => {
                     cfg.validate_auth()?;
@@ -18373,6 +18403,7 @@ async fn execute_cli(
                             order_by,
                             limit,
                             cursor,
+                            experimental,
                             raw,
                         },
                     )

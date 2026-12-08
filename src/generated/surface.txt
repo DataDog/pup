@@ -3,7 +3,13 @@ action.app-key-registrations.get
 action.app-key-registrations.list
 action.app-key-registrations.register
 action.app-key-registrations.unregister
+action.execution-policies.create
+action.execution-policies.delete
+action.execution-policies.get
+action.execution-policies.list
+action.execution-policies.update
 action/app-key-registrations
+action/execution-policies
 authn-mappings
 authn-mappings.create
 authn-mappings.delete

@@ -103,6 +103,7 @@ pub fn read_only_scopes() -> Vec<&'static str> {
         "ddsql_editor_read",
         "error_tracking_read",
         "events_read",
+        "execution_groups_read",
         "feature_flag_config_read",
         "feature_flag_environment_config_read",
         "gcp_configuration_read",
@@ -153,6 +154,8 @@ pub fn read_only_scopes() -> Vec<&'static str> {
 /// Default OAuth scopes requested during login.
 pub fn default_scopes() -> Vec<&'static str> {
     vec![
+        "execution_groups_read",
+        "execution_groups_write",
         // APM
         "apm_generate_metrics",
         "apm_read",
@@ -530,6 +533,17 @@ mod tests {
         assert!(read_only.contains(&"apps_datastore_read"));
         assert!(!read_only.contains(&"apps_datastore_manage"));
         assert!(!read_only.contains(&"apps_datastore_write"));
+    }
+
+    #[test]
+    fn test_execution_policy_scopes() {
+        let scopes = default_scopes();
+        assert!(scopes.contains(&"execution_groups_read"));
+        assert!(scopes.contains(&"execution_groups_write"));
+
+        let read_only = read_only_scopes();
+        assert!(read_only.contains(&"execution_groups_read"));
+        assert!(!read_only.contains(&"execution_groups_write"));
     }
 
     #[test]

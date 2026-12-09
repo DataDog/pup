@@ -28,6 +28,8 @@ mod raw_client;
 #[cfg(not(target_arch = "wasm32"))]
 mod runbooks;
 #[cfg(not(feature = "browser"))]
+mod sdk_client;
+#[cfg(not(feature = "browser"))]
 mod settings;
 #[cfg(not(target_arch = "wasm32"))]
 mod skills;

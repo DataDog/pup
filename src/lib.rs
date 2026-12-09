@@ -57,6 +57,8 @@ mod rate_limit;
 #[cfg(feature = "browser")]
 mod raw_client;
 #[cfg(feature = "browser")]
+mod sdk_client;
+#[cfg(feature = "browser")]
 mod settings;
 #[cfg(feature = "browser")]
 mod useragent;

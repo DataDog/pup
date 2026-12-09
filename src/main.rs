@@ -1724,7 +1724,7 @@ enum Commands {
         #[command(subcommand)]
         action: GovernanceActions,
     },
-    /// Run and read GPU Monitoring inference benchmarks
+    /// Run and read inference benchmarks of model endpoints (GPU Monitoring)
     ///
     /// Load-test an OpenAI-compatible inference endpoint with AIPerf, from
     /// Datadog's benchmark cluster or your own Kubernetes cluster, and read the
@@ -1733,23 +1733,25 @@ enum Commands {
     ///
     /// COMMANDS:
     ///   benchmarks                       List, get, create, update, delete, test-connection
-    ///   benchmarks runs                  Start, list, get, wait for, and cancel runs
+    ///   benchmarks runs                  Start, list, get, wait for, compare, and cancel runs
     ///   benchmarks sweeps                Run a benchmark at several concurrency levels
+    ///   benchmarks datasets              Upload traces (Mooncake, Weka) for benchmarks to replay
     ///
     /// EXAMPLES:
-    ///   pup gpu benchmarks list --deployment-name llama-70b-vllm
-    ///   pup gpu benchmarks test-connection --file endpoint.json
-    ///   pup gpu benchmarks create --file benchmark.json
-    ///   pup gpu benchmarks runs start <benchmark-id> --idempotency-key upgrade-0.6.3
-    ///   pup gpu benchmarks runs wait <run-id> --timeout 30m
-    ///   pup gpu benchmarks sweeps start <benchmark-id> --kind search --max-concurrency 64
+    ///   pup inference benchmarks list --deployment-name llama-70b-vllm
+    ///   pup inference benchmarks test-connection --file endpoint.json
+    ///   pup inference benchmarks create --file benchmark.json
+    ///   pup inference benchmarks runs start <benchmark-id> --idempotency-key upgrade-0.6.3
+    ///   pup inference benchmarks runs wait <run-id> --timeout 30m
+    ///   pup inference benchmarks runs compare <run-id> --with <other-run-id>
+    ///   pup inference benchmarks sweeps start <benchmark-id> --kind search --max-concurrency 64
     ///
     /// AUTHENTICATION:
     ///   Supports OAuth2 or API and application keys. Needs gpu_benchmarks_read, plus
     ///   gpu_benchmarks_write to edit benchmarks and gpu_benchmarks_run to start runs.
     ///   Opt in: pup auth login --extra-scopes gpu_benchmarks_read,gpu_benchmarks_write,gpu_benchmarks_run
-    #[command(verbatim_doc_comment)]
-    Gpu {
+    #[command(name = "inference", verbatim_doc_comment)]
+    Inference {
         #[command(subcommand)]
         action: GpuActions,
     },
@@ -6924,6 +6926,11 @@ enum GpuBenchmarksActions {
         #[command(subcommand)]
         action: GpuBenchmarkSweepsActions,
     },
+    /// Upload traces (Mooncake, Weka) for benchmarks to replay
+    Datasets {
+        #[command(subcommand)]
+        action: GpuBenchmarkDatasetsActions,
+    },
 }
 
 #[derive(Subcommand)]
@@ -6954,6 +6961,25 @@ enum GpuBenchmarkRunsActions {
         timeout: String,
         #[arg(long, default_value = "15s", help = "Time between polls")]
         interval: String,
+    },
+    /// Compare a run with another, or with its baseline or previous comparable run
+    Compare {
+        run_id: String,
+        #[arg(
+            long,
+            help = "The run to compare with (default: the baseline or previous comparable run)"
+        )]
+        with: Option<String>,
+    },
+    /// Declare how a hosted endpoint was configured during a run
+    #[command(name = "update-endpoint-config")]
+    UpdateEndpointConfig {
+        run_id: String,
+        #[arg(
+            long,
+            help = "JSON file: source (declared, baseten_api), engine, engine_version, model, groups"
+        )]
+        file: String,
     },
     /// Cancel a run
     Cancel { run_id: String },
@@ -6994,8 +7020,55 @@ enum GpuBenchmarkSweepsActions {
         )]
         idempotency_key: Option<String>,
     },
+    /// Compare each step of a sweep with another sweep's step at the same concurrency
+    Compare {
+        sweep_id: String,
+        #[arg(
+            long,
+            help = "The sweep to compare with (default: each step's baseline or previous run)"
+        )]
+        with: Option<String>,
+    },
     /// Cancel a sweep and its active step
     Cancel { sweep_id: String },
+}
+
+#[derive(Subcommand)]
+enum GpuBenchmarkDatasetsActions {
+    /// List datasets, newest first
+    List {
+        #[command(flatten)]
+        paging: pagination::PageArgs,
+    },
+    /// Get a dataset (never its content)
+    Get { dataset_id: String },
+    /// Create a dataset to upload, or one on a volume of your cluster
+    Create {
+        #[arg(
+            long,
+            help = "JSON file: name, format (mooncake_trace, weka_trace), and for a cluster dataset location and volume"
+        )]
+        file: String,
+    },
+    /// Delete a dataset and its content (fails while a benchmark or run uses it)
+    Delete { dataset_id: String },
+    /// Upload one part of a dataset: JSONL records, optionally gzipped
+    Upload {
+        dataset_id: String,
+        #[arg(
+            long,
+            help = "Part number, from 1 to 16; sending a part again replaces it"
+        )]
+        part: u32,
+        #[arg(long, help = "JSONL file, optionally gzipped (at most 64 MiB)")]
+        file: String,
+    },
+    /// End a dataset's upload once every part is uploaded
+    Complete {
+        dataset_id: String,
+        #[arg(long = "part-count", help = "Number of parts uploaded, from 1 to 16")]
+        part_count: u32,
+    },
 }
 
 // ---- Cloud Authentication ----
@@ -13344,6 +13417,12 @@ async fn run_gpu_benchmarks(
                 timeout,
                 interval,
             } => gb::runs_wait(cfg, &run_id, &timeout, &interval).await,
+            GpuBenchmarkRunsActions::Compare { run_id, with } => {
+                gb::runs_compare(cfg, &run_id, with).await
+            }
+            GpuBenchmarkRunsActions::UpdateEndpointConfig { run_id, file } => {
+                gb::runs_update_endpoint_config(cfg, &run_id, &file).await
+            }
             GpuBenchmarkRunsActions::Cancel { run_id } => gb::runs_cancel(cfg, &run_id).await,
         },
         GpuBenchmarksActions::Sweeps { action } => match action {
@@ -13369,9 +13448,34 @@ async fn run_gpu_benchmarks(
                 };
                 gb::sweeps_start(cfg, &benchmark_id, input, idempotency_key).await
             }
+            GpuBenchmarkSweepsActions::Compare { sweep_id, with } => {
+                gb::sweeps_compare(cfg, &sweep_id, with).await
+            }
             GpuBenchmarkSweepsActions::Cancel { sweep_id } => {
                 gb::sweeps_cancel(cfg, &sweep_id).await
             }
+        },
+        GpuBenchmarksActions::Datasets { action } => match action {
+            GpuBenchmarkDatasetsActions::List { paging } => {
+                let p = paging.resolve(&gb::LIST_PAGING)?;
+                gb::datasets_list(cfg, p.page_size()?, p.offset()?).await
+            }
+            GpuBenchmarkDatasetsActions::Get { dataset_id } => {
+                gb::datasets_get(cfg, &dataset_id).await
+            }
+            GpuBenchmarkDatasetsActions::Create { file } => gb::datasets_create(cfg, &file).await,
+            GpuBenchmarkDatasetsActions::Delete { dataset_id } => {
+                gb::datasets_delete(cfg, &dataset_id).await
+            }
+            GpuBenchmarkDatasetsActions::Upload {
+                dataset_id,
+                part,
+                file,
+            } => gb::datasets_upload(cfg, &dataset_id, part, &file).await,
+            GpuBenchmarkDatasetsActions::Complete {
+                dataset_id,
+                part_count,
+            } => gb::datasets_complete(cfg, &dataset_id, part_count).await,
         },
     }
 }
@@ -14319,8 +14423,9 @@ fn migrated_page_size_spec(full_path: &str) -> Option<pagination::PageSizeSpec> 
         "cases search" => commands::cases::SEARCH_PAGING.size,
         "ddsql schema tables" | "ddsql schema columns" => commands::ddsql::SCHEMA_PAGING.size,
         "llm-obs experiments events list" => commands::llm_obs::EVENTS_PAGING.size,
-        "gpu benchmarks list" => commands::gpu_benchmarks::LIST_PAGING.size,
-        "gpu benchmarks runs list" => commands::gpu_benchmarks::RUNS_PAGING.size,
+        "inference benchmarks list" => commands::gpu_benchmarks::LIST_PAGING.size,
+        "inference benchmarks runs list" => commands::gpu_benchmarks::RUNS_PAGING.size,
+        "inference benchmarks datasets list" => commands::gpu_benchmarks::LIST_PAGING.size,
         _ => return None,
     })
 }
@@ -15343,6 +15448,43 @@ mod test_agent_schema {
     }
 
     #[test]
+    fn inference_benchmarks_classify_writes() {
+        let matches = Cli::command()
+            .try_get_matches_from([
+                "pup",
+                "inference",
+                "benchmarks",
+                "datasets",
+                "complete",
+                "d1",
+                "--part-count",
+                "2",
+            ])
+            .unwrap();
+        let path = get_full_subcommand_path(&matches).unwrap();
+        assert_eq!(path, "inference benchmarks datasets complete");
+        assert!(classify_write(&path, "complete", &[]));
+        assert!(Cli::command()
+            .try_get_matches_from(["pup", "gpu", "benchmarks", "list"])
+            .is_err());
+        assert!(!classify_write(
+            "inference benchmarks runs compare",
+            "compare",
+            &[]
+        ));
+        assert!(classify_write(
+            "inference benchmarks runs update-endpoint-config",
+            "update-endpoint-config",
+            &[]
+        ));
+        assert!(classify_write(
+            "inference benchmarks datasets upload",
+            "upload",
+            &[]
+        ));
+    }
+
+    #[test]
     fn hand_written_commands_are_unaffected_by_write_commands_fact() {
         // A hand-written write (no fact available) still blocks via the
         // vocabulary, and a hand-written read still runs, regardless of the
@@ -16302,9 +16444,13 @@ fn classify_write(full_path: &str, leaf: &str, write_commands: &[&str]) -> bool 
     write_commands.contains(&full_path)
         || is_write_command_name(leaf)
         // Task `check` mutates; other commands named `check` are reads.
+        // Completing a dataset's upload makes it ready and immutable.
         || matches!(
             full_path,
-            "notebooks tasks check" | "notebooks replace" | "notebooks append"
+            "notebooks tasks check"
+                | "notebooks replace"
+                | "notebooks append"
+                | "inference benchmarks datasets complete"
         )
 }
 
@@ -18895,8 +19041,8 @@ async fn execute_cli(
                 }
             }
         }
-        // --- GPU Monitoring ---
-        Commands::Gpu { action } => {
+        // --- Inference benchmarks (GPU Monitoring) ---
+        Commands::Inference { action } => {
             cfg.validate_auth()?;
             match action {
                 GpuActions::Benchmarks { action } => run_gpu_benchmarks(&cfg, action).await?,

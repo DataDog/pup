@@ -1338,7 +1338,8 @@ impl App<'_> {
                 require_media_type(&response, &[MARKDOWN_MEDIA_TYPE], "notebook document")?;
                 let markdown = std::str::from_utf8(&response.bytes)
                     .context("notebook Markdown response was not valid UTF-8")?;
-                write_stdout(&response.bytes)?;
+                let redacted = crate::output::redact_text_if_enabled(markdown)?;
+                write_stdout(redacted.as_bytes())?;
                 write_notebook_warnings(markdown);
                 Ok(())
             }
@@ -2587,6 +2588,7 @@ mod tests {
             output_format,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         }
     }

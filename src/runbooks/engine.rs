@@ -270,11 +270,17 @@ fn raw_output_args() -> [&'static str; 3] {
     ["--output", "json", "--no-envelope"]
 }
 
-async fn run_raw(exe: &std::path::Path, parts: &[String]) -> Result<std::process::Output> {
-    tokio::process::Command::new(exe)
-        .args(parts)
-        .args(raw_output_args())
-        .output()
+async fn run_raw(
+    exe: &std::path::Path,
+    parts: &[String],
+    enable_pii_redaction: bool,
+) -> Result<std::process::Output> {
+    let mut cmd = tokio::process::Command::new(exe);
+    cmd.args(parts).args(raw_output_args());
+    if enable_pii_redaction {
+        cmd.env("PUP_ENABLE_PII_REDACTION", "true");
+    }
+    cmd.output()
         .await
         .map_err(|e| anyhow::anyhow!("failed to run pup: {e}"))
 }
@@ -341,7 +347,7 @@ async fn execute_pup(
                 anyhow::bail!("poll timeout after {}s", timeout.as_secs());
             }
 
-            let out = run_raw(&exe, &parts).await?;
+            let out = run_raw(&exe, &parts, cfg.enable_pii_redaction).await?;
             let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
 
             if out.status.success() && eval_condition(&stdout, &until, &mut baseline)? {
@@ -353,7 +359,7 @@ async fn execute_pup(
             tokio::time::sleep(interval).await;
         }
     } else {
-        let out = run_raw(&exe, &parts).await?;
+        let out = run_raw(&exe, &parts, cfg.enable_pii_redaction).await?;
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
             anyhow::bail!("{}", stderr.trim());

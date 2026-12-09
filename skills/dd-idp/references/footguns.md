@@ -9,6 +9,7 @@ Use this reference when a query fails, returns zero unexpectedly, or supports a 
 3. Remove guessed relations, relation-absence checks, timestamp comparisons, CIDR syntax, broad negation, and unnecessary includes.
 4. Start with a small positive query and minimal fields, then add one filter or relation at a time.
 5. Check `warnings`, nulls, pagination, and relationship truncation before interpreting an empty or partial response.
+6. If Pup reports that a kind is not available, the organization cannot see it. UEG hides experimental kinds, fields, and relations unless the command passes `--experimental`, which works only in Datadog's dogfooding organizations. Otherwise choose a kind from `pup --read-only idp kinds list --all` instead of guessing a similar name.
 
 ## Syntax that silently misleads
 
@@ -157,14 +158,14 @@ For a human key such as `PAY-123`, use the `key` field rather than assuming `jir
 
 ### Scorecards and recommendations
 
-Do not query deprecated `scorecard_outcome` or expand `scorecard_outcomes`; use service aggregate scorecard fields for high-level posture. `recommended_system` describes grouping recommendations and is not equivalent to entity-level `catalog_recommendation`, which may fail.
+UEG has no scorecard outcome or rule kinds; `scorecard_outcome` and the `scorecard_outcomes` relation are gone. Use service scorecard fields such as `highest_completed_scorecard_level` for posture. `recommended_system` describes grouping recommendations and is not equivalent to entity-level `catalog_recommendation`, which may fail.
 
 ### Security and code findings
 
 - Prefer repository-scoped finding queries. Monorepos make repository-to-service attribution incomplete.
 - `associated_service` can behave like noisy free text; request it and verify returned rows rather than treating an exact match as authoritative.
-- `library_vulnerability_secfinding.services` may be schema-present but empty. Zero matches on that field do not prove a service has no vulnerabilities.
-- `source_code_vulnerability_secfinding.service_name` establishes only findings that were actually attributed; it does not prove full monorepo coverage.
+- `library_vulnerability.services` may be schema-present but empty. Zero matches on that field do not prove a service has no vulnerabilities.
+- `source_code_vulnerability.service_name` establishes only findings that were actually attributed; it does not prove full monorepo coverage.
 - Map-typed fields such as some `tags` fields do not support wildcard/exists matching like strings or lists.
 
 ## Evidence labels

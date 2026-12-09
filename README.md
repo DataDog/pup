@@ -66,7 +66,7 @@ list of commands as built.
 | Metrics | ✅ | `metrics search`, `metrics query`, `metrics list`, `metrics get` | V1 and V2 APIs supported |
 | Logs | ✅ | `logs search`, `logs list`, `logs aggregate` | V1 and V2 APIs supported |
 | Events | ✅ | `events list`, `events search`, `events get` | Infrastructure event management |
-| RUM | ✅ | `rum apps`, `rum sessions`, `rum events`, `rum aggregate`, `rum metrics`, `rum retention-filters`, `rum playlists`, `rum replay`, `rum viewership`, `rum heatmaps` | Apps, sessions, events, metrics, retention filters, replay playlists/segments/viewership, heatmaps |
+| RUM | ✅ | `rum apps list/get/create/update/delete`, `rum events`, `rum aggregate`, `rum sessions list/search`, `rum metrics list/get/create/update/delete`, `rum retention-filters list/get/create/update/delete/order`, `rum permanent-retention-filters list/get/update`, `rum exclusion-filters list/get/create/update/delete`, `rum retention-quotas get/upsert/delete`, `rum managed-archives list/get/update/delete`, `rum recovery search/count/create/list/get/cancel`, `rum operations list/get/get-by-name/create/update/delete`, `rum operation-links list/create/update/delete`, `rum teams-ownership list/list-rules/get/create/batch/delete`, `rum timeseries query/aggregate`, `rum playlists list/get/create/update/delete`, `rum playlists sessions list/add/remove/bulk-remove`, `rum replay segments get`, `rum viewership history list`, `rum viewership watch create/delete`, `rum viewership watchers list`, `rum heatmaps query` | Apps, events, sessions, RUM-based metrics, retention filters (custom and permanent), exclusion filters, retention quotas, archives and session recovery, operations and operation links, teams ownership, session timeseries, replay playlists/segments/viewership, heatmaps |
 | APM Services | ✅ | `apm services`, `apm entities`, `apm dependencies`, `apm flow-map` | Services stats, operations, resources; entity queries; dependencies; flow visualization |
 | Traces | ✅ | `traces search`, `traces aggregate`, `traces metrics` | Span search/aggregation and span-based metric definitions |
 | Profiling | ⏳ | `profiling` | Not supported in pup yet. Use the Datadog MCP server: https://docs.datadoghq.com/bits_ai/mcp_server. Enable with: https://mcp.datadoghq.com/api/unstable/mcp-server/mcp?toolsets=core,profiling |
@@ -85,7 +85,7 @@ list of commands as built.
 | SLOs | ✅ | `slos list`, `slos get`, `slos delete`, `slos status` | Full CRUD plus V2 status query |
 | Synthetics | ✅ | `synthetics tests`, `synthetics locations`, `synthetics suites` | Tests, locations, and V2 suites management |
 | Downtimes | ✅ | `downtime list`, `downtime get`, `downtime cancel` | Full downtime management |
-| Notebooks | ✅ | `notebooks list`, `notebooks get`, `notebooks delete` | Investigation notebooks supported |
+| Notebooks | ✅ | `notebooks search`, `create`, `get`, `update`, `replace`, `edit`, `append`, `remove`, `diff`, `delete`; `sections`, `tasks`, `widgets`, `images`, `annotations` | Markdown documents and JSON resource operations |
 | Status Pages | ✅ | `status-pages pages`, `status-pages components`, `status-pages degradations` | **New** — Pages, components, and degradation management |
 | Powerpacks | ❌ | - | Not yet implemented |
 | Workflow Automation | ✅ | `workflows get`, `workflows create`, `workflows update`, `workflows delete`, `workflows run`, `workflows instances` | Full CRUD plus run and instance management (list, get, cancel) |
@@ -122,7 +122,7 @@ list of commands as built.
 | Infrastructure | ✅ | `infrastructure hosts list`, `infrastructure hosts get` | Host inventory management |
 | Tags | ✅ | `tags list`, `tags get`, `tags add`, `tags update`, `tags delete` | Host tag operations |
 | Network | ✅ | `network flows list`, `network devices`, `network interfaces` | Network flows, device inventory, interface tags |
-| Cloud (AWS) | ✅ | `cloud aws list`, `cloud aws cloud-auth persona-mappings` | AWS integration management with persona mapping CRUD |
+| Cloud (AWS) | ✅ | `cloud aws list/get`, `cloud aws namespaces`, `cloud aws iam-permissions`, `cloud aws event-bridge list`, `cloud aws logs services`, `cloud aws cloud-auth persona-mappings` | AWS integration (v2 API) with persona mapping CRUD |
 | Cloud (GCP) | ✅ | `cloud gcp list` | GCP integration management |
 | Cloud (Azure) | ✅ | `cloud azure list` | Azure integration management |
 | Cloud (OCI) | ✅ | `cloud oci` | Oracle Cloud tenancy configs and products |
@@ -186,7 +186,7 @@ list of commands as built.
 
 | API Domain | Status | Pup Commands | Notes |
 |------------|--------|--------------|-------|
-| Usage Metering | ✅ | `usage summary`, `usage hourly` | Usage and billing metrics |
+| Usage Metering | ✅ | `usage summary`, `usage hourly`, `usage monthly-resources` | Usage and billing metrics |
 | Cost Management | ✅ | `costs datadog projected`, `costs datadog attribution`, `costs datadog by-org`, `costs datadog aws-config`, `costs datadog azure-config`, `costs datadog gcp-config`, `costs ccm custom-costs`, `costs ccm tag-descriptions`, `costs ccm tag-metadata`, `costs ccm tags`, `costs ccm tag-keys`, `costs ccm budgets`, `costs ccm commitments` | Cost attribution, cloud cost configs (AWS/Azure/GCP), and Cloud Cost Management (custom costs, tag descriptions, budgets, commitment programs) |
 | Product Analytics | ✅ | `product-analytics events send`, `product-analytics query` | Server-side product analytics events and queries |
 | Integrations | ✅ | `integrations slack`, `integrations pagerduty`, `integrations webhooks`, `integrations jira`, `integrations servicenow`, `integrations google-chat`, `integrations ms-teams` | Third-party integrations including Jira, ServiceNow, Google Chat, and Microsoft Teams |

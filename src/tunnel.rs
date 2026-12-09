@@ -1,10 +1,10 @@
 use anyhow::{anyhow, Result};
 use futures::{SinkExt, StreamExt};
+use russh::keys::ssh_key::{Algorithm, EcdsaCurve, LineEnding, PrivateKey as SshKey};
 use russh::keys::{decode_secret_key, PublicKey};
 use russh::server::{Auth, ChannelOpenHandle, Handler, Msg, Session};
 use russh::ChannelId;
 use serde::{Deserialize, Serialize};
-use ssh_key::{rand_core::OsRng, Algorithm, EcdsaCurve, LineEnding, PrivateKey as SshKey};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,7 +29,7 @@ impl Tunnel {
         let algo = Algorithm::Ecdsa {
             curve: EcdsaCurve::NistP256,
         };
-        let mut rng = OsRng;
+        let mut rng = rand::rng();
 
         let host_ssh_key = SshKey::random(&mut rng, algo.clone())
             .map_err(|e| anyhow!("failed to generate SSH host key: {e}"))?;
@@ -334,7 +334,7 @@ mod tests {
     use super::*;
 
     fn public_key() -> PublicKey {
-        let mut rng = OsRng;
+        let mut rng = rand::rng();
         let key = SshKey::random(
             &mut rng,
             Algorithm::Ecdsa {

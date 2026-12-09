@@ -402,9 +402,17 @@ pub static SKILLS: &[SkillEntry] = &[
     },
     SkillEntry {
         name: "notebooks",
-        description: "Manage investigation notebooks.",
+        description: "Work with notebook Markdown, sections, tasks, and widgets.",
         entry_type: "agent",
         content: include_str!("../agents/notebooks.md"),
+        platform: "",
+        files: &[],
+    },
+    SkillEntry {
+        name: "notebooks-widgets",
+        description: "Build and validate notebook visualization definitions and queries.",
+        entry_type: "agent",
+        content: include_str!("../agents/notebooks-widgets.md"),
         platform: "",
         files: &[],
     },

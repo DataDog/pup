@@ -1,0 +1,16 @@
+{
+  "data": {
+    "type": "notebook_widgets",
+    "id": "widget-b",
+    "attributes": {
+      "definition": {
+        "type": "timeseries",
+        "requests": [
+          {
+            "q": "avg:system.mem.used{*}"
+          }
+        ]
+      }
+    }
+  }
+}

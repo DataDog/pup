@@ -103,6 +103,7 @@ pub fn read_only_scopes() -> Vec<&'static str> {
         "ddsql_editor_read",
         "error_tracking_read",
         "events_read",
+        "execution_groups_read",
         "feature_flag_config_read",
         "feature_flag_environment_config_read",
         "gcp_configuration_read",
@@ -129,6 +130,7 @@ pub fn read_only_scopes() -> Vec<&'static str> {
         "reference_tables_read",
         "repo_info_read",
         "rum_apps_read",
+        "rum_rehydration_filter_read",
         "rum_retention_filters_read",
         "rum_session_replay_read",
         "security_monitoring_cws_agent_rules_read",
@@ -152,6 +154,8 @@ pub fn read_only_scopes() -> Vec<&'static str> {
 /// Default OAuth scopes requested during login.
 pub fn default_scopes() -> Vec<&'static str> {
     vec![
+        "execution_groups_read",
+        "execution_groups_write",
         // APM
         "apm_generate_metrics",
         "apm_read",
@@ -209,7 +213,6 @@ pub fn default_scopes() -> Vec<&'static str> {
         // Live Debugger
         "debugger_read",
         "debugger_write",
-        "debugger_capture_variables",
         // Dashboards
         "dashboards_read",
         "dashboards_write",
@@ -272,6 +275,7 @@ pub fn default_scopes() -> Vec<&'static str> {
         // Monitors
         "monitors_read",
         "monitors_write",
+        "monitors_draft_write",
         "monitors_downtime",
         // Notebooks
         "notebooks_read",
@@ -305,7 +309,12 @@ pub fn default_scopes() -> Vec<&'static str> {
         // RUM
         "rum_apps_read",
         "rum_apps_write",
+        "rum_delete_data",
         "rum_generate_metrics",
+        "rum_playlist_write",
+        "rum_rehydration_filter_read",
+        "rum_rehydration_filter_write",
+        "rum_rehydration_index",
         "rum_retention_filters_read",
         "rum_retention_filters_write",
         "rum_session_replay_read",
@@ -528,6 +537,17 @@ mod tests {
     }
 
     #[test]
+    fn test_execution_policy_scopes() {
+        let scopes = default_scopes();
+        assert!(scopes.contains(&"execution_groups_read"));
+        assert!(scopes.contains(&"execution_groups_write"));
+
+        let read_only = read_only_scopes();
+        assert!(read_only.contains(&"execution_groups_read"));
+        assert!(!read_only.contains(&"execution_groups_write"));
+    }
+
+    #[test]
     fn test_read_only_scopes_excludes_apm_generate_metrics() {
         let ro = read_only_scopes();
         assert!(!ro.contains(&"apm_generate_metrics"));
@@ -662,9 +682,112 @@ mod tests {
     }
 
     #[test]
+    fn test_default_scopes_rum_archives_and_playlists() {
+        let defaults = default_scopes();
+        let ro = read_only_scopes();
+        for scope in [
+            "rum_rehydration_filter_read",
+            "rum_rehydration_filter_write",
+            "rum_rehydration_index",
+            "rum_playlist_write",
+        ] {
+            assert!(defaults.contains(&scope), "{scope} missing from defaults");
+        }
+        assert!(ro.contains(&"rum_rehydration_filter_read"));
+        assert!(!ro.contains(&"rum_rehydration_filter_write"));
+        // rum_rehydration_index starts recovery jobs.
+        assert!(!ro.contains(&"rum_rehydration_index"));
+        assert!(!ro.contains(&"rum_playlist_write"));
+    }
+
+    #[test]
+    fn test_default_scopes_rum_sourcemaps() {
+        // rum sourcemaps delete/restore require rum_delete_data.
+        assert!(default_scopes().contains(&"rum_delete_data"));
+        // Deletes data, so it must stay out of the read-only profile.
+        assert!(!read_only_scopes().contains(&"rum_delete_data"));
+    }
+
+    #[test]
+    fn test_default_scopes_cover_generated_commands() {
+        use crate::generated::permissions::{Operator, REQUIRED_PERMISSIONS};
+        // Pre-existing gaps owned by other teams.
+        const KNOWN_GAPS: &[&str] = &[
+            // Pre-existing commands (#1201); requesting org_app_keys_read / app-key scopes is
+            // left to the owning team.
+            "action app-key-registrations get",
+            "action app-key-registrations list",
+            "action app-key-registrations register",
+            "action app-key-registrations unregister",
+            // user_access_manage is on the datadog-pup-cli client; requesting it is left to
+            // the owning team.
+            "authn-mappings create",
+            "authn-mappings delete",
+            "authn-mappings update",
+            // The spec's x-permission names security_monitoring_critical_assets_*, which no
+            // Datadog permission defines, so no credential can satisfy it.
+            "security dynamic-severity affecting",
+            "security dynamic-severity create",
+            "security dynamic-severity delete",
+            "security dynamic-severity get",
+            "security dynamic-severity list",
+            "security dynamic-severity update",
+        ];
+        let scopes = default_scopes();
+        let granted = |permission: &&str| scopes.contains(permission);
+        let unsatisfied: Vec<&str> = REQUIRED_PERMISSIONS
+            .iter()
+            .filter(|required| match required.operator {
+                Some(Operator::Open) => false,
+                Some(Operator::And) => !required.permissions.iter().all(granted),
+                Some(Operator::Or) | None => !required.permissions.iter().any(granted),
+            })
+            .map(|required| required.command)
+            .collect();
+        let new_gaps: Vec<String> = REQUIRED_PERMISSIONS
+            .iter()
+            .filter(|r| unsatisfied.contains(&r.command) && !KNOWN_GAPS.contains(&r.command))
+            .map(|r| match r.operator {
+                None => format!("pup {} declares no x-permission in the API spec", r.command),
+                Some(_) => format!("pup {} needs {:?}", r.command, r.permissions),
+            })
+            .collect();
+        assert!(
+            new_gaps.is_empty(),
+            "OAuth logins would get 403 on these generated commands; add the scopes to \
+             default_scopes() and enable them on the datadog-pup-cli OAuth client:\n{}",
+            new_gaps.join("\n")
+        );
+        let stale: Vec<&&str> = KNOWN_GAPS
+            .iter()
+            .filter(|command| !unsatisfied.contains(command))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "remove fixed entries from KNOWN_GAPS: {stale:?}"
+        );
+    }
+
+    #[test]
+    fn test_default_scopes_monitors_draft_write() {
+        // Users who may only create draft monitors lack monitors_write.
+        assert!(default_scopes().contains(&"monitors_draft_write"));
+        assert!(!read_only_scopes().contains(&"monitors_draft_write"));
+    }
+
+    #[test]
     fn test_default_scopes_mcp_gateway() {
         assert!(default_scopes().contains(&"mcp_gateway_usage"));
         assert!(!read_only_scopes().contains(&"mcp_gateway_usage"));
+    }
+
+    #[test]
+    fn test_default_scopes_live_debugger() {
+        let scopes = default_scopes();
+        assert!(scopes.contains(&"debugger_read"));
+        assert!(scopes.contains(&"debugger_write"));
+        // Deprecated, so Datadog no longer offers it as an OAuth scope.
+        assert!(!scopes.contains(&"debugger_capture_variables"));
     }
 
     #[test]

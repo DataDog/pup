@@ -115,56 +115,104 @@ fn test_traces_get_pruning_flags_require_pruned() {
 }
 
 // -------------------------------------------------------------------------
-// Notebook discovery
+// Notebook commands
 // -------------------------------------------------------------------------
 
 #[test]
-fn test_notebooks_search_parses_without_query() {
+fn test_notebooks_search_accepts_discovery_options_and_list_is_an_alias() {
     use clap::Parser;
 
-    let cli =
-        crate::Cli::try_parse_from(["pup", "notebooks", "search", "--filter", "tags:production"])
-            .expect("notebooks search should not require --query");
+    for command in ["search", "list"] {
+        let cli = crate::Cli::try_parse_from([
+            "pup",
+            "notebooks",
+            command,
+            "--query",
+            "deployment rollback",
+            "--filter",
+            "tags:production",
+            "--sort",
+            "-modified_at",
+            "--limit",
+            "50",
+        ])
+        .unwrap();
+        let crate::Commands::Notebooks { action } = cli.command else {
+            panic!("expected notebooks command");
+        };
+        assert!(matches!(action, crate::NotebookActions::Search(_)));
+    }
 
-    let crate::Commands::Notebooks { action } = cli.command else {
-        panic!("expected Commands::Notebooks");
-    };
-    let crate::NotebookActions::Search { query, options } = action else {
-        panic!("expected NotebookActions::Search");
-    };
-    assert_eq!(query, None);
-    assert_eq!(options.filters, ["tags:production"]);
-    assert_eq!(options.limit, 20);
+    let root = crate::Cli::command();
+    let notebooks = root.find_subcommand("notebooks").unwrap();
+    let command_names = notebooks
+        .get_subcommands()
+        .map(|command| command.get_name())
+        .collect::<Vec<_>>();
+    assert!(command_names.contains(&"search"));
+    assert!(!command_names.contains(&"list"));
+    assert!(notebooks
+        .find_subcommand("search")
+        .unwrap()
+        .get_visible_aliases()
+        .any(|alias| alias == "list"));
 }
 
 #[test]
-fn test_notebooks_list_is_a_hidden_search_alias() {
+fn test_notebooks_annotations_alias_parses() {
     use clap::Parser;
 
-    let cli = crate::Cli::try_parse_from(["pup", "notebooks", "list"])
-        .expect("notebooks list should remain a compatibility alias");
+    assert!(crate::Cli::try_parse_from([
+        "pup",
+        "notebooks",
+        "annotations",
+        "list",
+        "--page-id",
+        "notebook:123",
+        "--start",
+        "0",
+        "--end",
+        "3600",
+    ])
+    .is_ok());
+}
 
-    let crate::Commands::Notebooks { action } = cli.command else {
-        panic!("expected Commands::Notebooks");
-    };
-    let crate::NotebookActions::Search { query, options } = action else {
-        panic!("expected the list alias to resolve to NotebookActions::Search");
-    };
-    assert_eq!(query, None);
-    assert!(options.filters.is_empty());
-    assert_eq!(options.sort, "name");
-    assert_eq!(options.limit, 20);
+#[test]
+fn test_notebooks_document_cutover_commands() {
+    use clap::Parser;
 
-    let help = crate::Cli::command()
-        .find_subcommand("notebooks")
-        .expect("notebooks command should exist")
-        .clone()
-        .render_long_help()
-        .to_string();
-    assert!(
-        !help.contains("list"),
-        "hidden alias leaked into help: {help}"
-    );
+    for args in [
+        vec!["pup", "notebooks", "append", "123", "--", "# More"],
+        vec![
+            "pup",
+            "notebooks",
+            "replace",
+            "123",
+            "--file",
+            "notebook.md",
+        ],
+        vec!["pup", "notebooks", "update", "123", "--title", "Resolved"],
+    ] {
+        assert!(crate::Cli::try_parse_from(args.clone()).is_ok(), "{args:?}");
+    }
+    for args in [
+        vec!["pup", "notebooks", "edit", "123", "--replace", "teh", "the"],
+        vec![
+            "pup",
+            "notebooks",
+            "append",
+            "123",
+            "# Inline",
+            "--file",
+            "more.md",
+        ],
+        vec!["pup", "notebooks", "update", "123", "# Content"],
+    ] {
+        assert!(
+            crate::Cli::try_parse_from(args.clone()).is_err(),
+            "{args:?}"
+        );
+    }
 }
 
 // -------------------------------------------------------------------------
@@ -175,7 +223,9 @@ fn test_notebooks_list_is_a_hidden_search_alias() {
 fn test_is_write_command_name_writes() {
     assert!(crate::is_write_command_name("delete"));
     assert!(crate::is_write_command_name("create"));
+    assert!(crate::is_write_command_name("clone"));
     assert!(crate::is_write_command_name("update"));
+    assert!(crate::is_write_command_name("uncheck"));
     assert!(crate::is_write_command_name("cancel"));
     assert!(crate::is_write_command_name("trigger"));
     assert!(crate::is_write_command_name("submit"));
@@ -218,6 +268,16 @@ fn test_is_write_command_name_reads() {
     assert!(!crate::is_write_command_name("aggregate"));
     assert!(!crate::is_write_command_name("status"));
     assert!(!crate::is_write_command_name("dispatch"));
+    assert!(!crate::is_write_command_name("check"));
+}
+
+#[test]
+fn test_notebook_task_check_is_scoped_as_a_write() {
+    assert!(crate::is_write_command("notebooks tasks check", "check"));
+    assert!(!crate::is_write_command(
+        "apm adaptive-sampling check",
+        "check"
+    ));
 }
 
 #[test]
@@ -1137,7 +1197,8 @@ fn test_idp_entity_graph_commands_parse() {
         "--all",
         "--include-custom",
         "--include-low-level",
-        "--exclude-experimental",
+        "--exclude-integrations",
+        "--experimental",
     ])
     .expect("IDP kinds list should parse");
     match kinds.command {
@@ -1149,14 +1210,16 @@ fn test_idp_entity_graph_commands_parse() {
                             all,
                             include_custom,
                             include_low_level,
-                            exclude_experimental,
+                            exclude_integrations,
+                            experimental,
                         },
                 },
         } => {
             assert!(all);
             assert!(include_custom);
             assert!(include_low_level);
-            assert!(exclude_experimental);
+            assert!(exclude_integrations);
+            assert!(experimental);
         }
         _ => panic!("expected IdpKindsActions::List"),
     }
@@ -1186,6 +1249,115 @@ fn test_idp_entity_graph_commands_parse() {
             assert_eq!(cursor.as_deref(), Some("next-page"));
         }
         _ => panic!("expected IdpActions::Find"),
+    }
+}
+
+#[test]
+fn test_idp_experimental_and_integration_flags_parse() {
+    use clap::Parser;
+
+    // The pre-rename flag stays accepted for existing scripts.
+    let legacy =
+        crate::Cli::try_parse_from(["pup", "idp", "kinds", "list", "--exclude-experimental"])
+            .expect("the legacy --exclude-experimental alias should parse");
+    match legacy.command {
+        crate::Commands::Idp {
+            action:
+                crate::IdpActions::Kinds {
+                    action:
+                        crate::IdpKindsActions::List {
+                            exclude_integrations,
+                            experimental,
+                            ..
+                        },
+                },
+        } => {
+            assert!(exclude_integrations);
+            assert!(!experimental);
+        }
+        _ => panic!("expected IdpKindsActions::List"),
+    }
+
+    // The curated index is local, so the experimental opt-in needs the live list.
+    let error = crate::Cli::try_parse_from(["pup", "idp", "kinds", "list", "--experimental"])
+        .err()
+        .expect("--experimental without --all should be rejected");
+    assert!(error.to_string().contains("--all"), "{error}");
+
+    let describe = crate::Cli::try_parse_from([
+        "pup",
+        "idp",
+        "kinds",
+        "describe",
+        "code_violation",
+        "--experimental",
+    ])
+    .expect("IDP kinds describe should accept --experimental");
+    assert!(matches!(
+        describe.command,
+        crate::Commands::Idp {
+            action: crate::IdpActions::Kinds {
+                action: crate::IdpKindsActions::Describe {
+                    experimental: true,
+                    ..
+                },
+            },
+        }
+    ));
+
+    for args in [
+        &[
+            "pup",
+            "idp",
+            "entities",
+            "query",
+            "kind:code_violation",
+            "--experimental",
+        ][..],
+        &[
+            "pup",
+            "idp",
+            "entities",
+            "list",
+            "--filter-kind",
+            "code_violation",
+            "--experimental",
+        ],
+        &[
+            "pup",
+            "idp",
+            "entities",
+            "facets",
+            "kind:code_violation",
+            "--facet",
+            "status",
+            "--experimental",
+        ],
+        &[
+            "pup",
+            "idp",
+            "entities",
+            "aggregate",
+            "kind:code_violation",
+            "--group-by",
+            "status",
+            "--experimental",
+        ],
+    ] {
+        let cli = crate::Cli::try_parse_from(args).expect("entity command should parse");
+        let experimental = match cli.command {
+            crate::Commands::Idp {
+                action: crate::IdpActions::Entities { action },
+            } => match *action {
+                crate::IdpEntitiesActions::Query { options, .. }
+                | crate::IdpEntitiesActions::List { options, .. }
+                | crate::IdpEntitiesActions::Search { options, .. } => options.experimental,
+                crate::IdpEntitiesActions::Facets { experimental, .. }
+                | crate::IdpEntitiesActions::Aggregate { experimental, .. } => experimental,
+            },
+            _ => panic!("expected an IDP entities command"),
+        };
+        assert!(experimental, "{args:?}");
     }
 }
 

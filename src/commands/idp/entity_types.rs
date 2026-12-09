@@ -41,6 +41,8 @@ pub(super) struct KindAttributes {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub release_status: String,
+    #[serde(default)]
     pub display: KindDisplay,
     #[serde(default)]
     pub attribute_types: BTreeMap<String, KindAttribute>,
@@ -55,6 +57,8 @@ pub(super) struct KindAttribute {
     pub calculation: Option<KindCalculation>,
     #[serde(default)]
     pub scopes: Vec<KindScope>,
+    #[serde(default)]
+    pub release_status: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -86,6 +90,8 @@ pub(super) struct KindCalculation {
 pub(super) struct KindRelation {
     #[serde(default)]
     pub target_kind: String,
+    #[serde(default)]
+    pub release_status: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -194,6 +200,8 @@ pub(super) struct QueryEcho {
     pub free_text_match: Option<String>,
     pub include_total_count: bool,
     pub relation_limit: usize,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub experimental: bool,
 }
 
 #[derive(Debug, Serialize)]

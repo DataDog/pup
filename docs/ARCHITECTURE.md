@@ -34,7 +34,7 @@ Build targets:
 **Benefits:**
 1. **Industry standard** - Most popular Rust CLI framework
 2. **Rich features** - Subcommands, flags, derive macros, help generation
-3. **Shell completion** - Built-in bash/zsh/fish completion via clap_complete
+3. **Shell completion** - Built-in bash/zsh/fish completion via clap_complete's dynamic engine (a small shell stub calls `COMPLETE=<shell> pup` on each TAB; a static script for the full command tree is several MB and took zsh over a minute to load)
 4. **Type safety** - Derive-based argument parsing
 5. **Documentation** - Excellent docs and examples
 
@@ -157,7 +157,10 @@ Custom user agent identifies pup CLI and detects AI coding assistants:
 ```
 pup/v0.1.0 (rust; os darwin; arch arm64)                        # Without agent
 pup/v0.1.0 (rust; os darwin; arch arm64; ai-agent claude-code)  # With agent
+pup/v0.1.0 (rust; os darwin; arch arm64; cmd downtime.list; cmd-source generated)  # Running a command
 ```
+
+**Command source:** while a command runs, the User-Agent carries its subcommand path (`cmd`, dot-joined) and `cmd-source`: `generated` when the path is an operation line of `src/generated/surface.txt`, `hand_written` otherwise. Only the path is sent, never arguments or flag values.
 
 **AI Agent Detection** (`src/useragent.rs`):
 
@@ -245,7 +248,7 @@ rum
 Global flags available on all commands:
 - `--config` - Config file path
 - `--site` - Datadog site
-- `--output` - Output format (json, yaml, table)
+- `--output` - Output format (json, table, yaml, csv, tsv, or markdown where supported)
 - `--verbose` - Enable debug logging
 - `--yes` - Skip confirmations
 

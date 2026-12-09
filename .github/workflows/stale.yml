@@ -17,6 +17,8 @@ jobs:
         with:
           days-before-stale: 30
           days-before-close: 14
+          days-before-pr-stale: 3
+          days-before-pr-close: 4
           exempt-issue-labels: "no-stale,enhancement,bug"
           exempt-pr-labels: "no-stale,enhancement,bug"
           stale-issue-label: stale
@@ -27,7 +29,7 @@ jobs:
             Remove the stale label or comment to keep it open.
           stale-pr-message: >
             This pull request has been automatically marked as stale because it has not had
-            recent activity. It will be closed in 14 days if no further activity occurs.
+            recent activity. It will be closed in 4 days if no further activity occurs.
             Remove the stale label or comment to keep it open.
           close-issue-message: >
             This issue has been automatically closed due to inactivity. Feel free to

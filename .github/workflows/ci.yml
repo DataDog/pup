@@ -2,7 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - 'datadog-api-spec/generated/**'
   pull_request:
 
 permissions:
@@ -19,14 +21,103 @@ env:
   # before release.yml runs on the tag; every other run builds debug.
   BUILD_FLAGS: ${{ startsWith(github.head_ref, 'release/') && '--release' || '' }}
   BUILD_DIR: ${{ startsWith(github.head_ref, 'release/') && 'release' || 'debug' }}
+  # Same-repo generated branches already run CI on push. Required checks mirror the
+  # push run's verdict on pull_request events instead of skipping, so a failed or
+  # missing push run cannot be masked as a passing required check.
+  IS_GENERATED_PR: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) && 'true' || 'false' }}
 
 jobs:
   check-test-coverage:
     name: Check, Test & Coverage
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Wait for push CI check
+        if: env.IS_GENERATED_PR == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+          JOB_NAME: Check, Test & Coverage
+        run: |
+          set -euo pipefail
+          poll_interval="${POLL_INTERVAL:-30}"
+          grace_polls="${GRACE_POLLS:-2}"
+          max_polls="${MAX_POLLS:-120}"
+          missing_polls=0
+
+          for ((poll = 0; poll <= max_polls; poll++)); do
+            run_info=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+              -f head_sha="${HEAD_SHA}" \
+              -f event="push" \
+              -f branch="${HEAD_REF}" \
+              -f per_page=100 \
+              | jq -r --arg branch "$HEAD_REF" '[.workflow_runs[] | select(.head_branch == $branch)] | sort_by(.id) | last | if . then "\(.id) \(.run_attempt // 1) \(.status // "")" else "" end')
+            read -r run_id run_attempt run_status <<< "$run_info"
+            job_attempt=""
+            status=""
+            conclusion=""
+            if [[ -n "$run_id" ]]; then
+              job_state=$(gh api --paginate -X GET "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" \
+                -f filter=all \
+                -f per_page=100 \
+                | jq -rs --arg name "$JOB_NAME" '[.[].jobs[] | select(.name == $name)] | sort_by(.run_attempt // 0, .id) | last | if . then "\(.run_attempt // 1) \(.status) \(.conclusion // "")" else "" end')
+              read -r job_attempt status conclusion <<< "$job_state"
+            fi
+
+            if [[ -z "$status" ]]; then
+              if [[ -n "$run_id" && "$run_status" =~ ^(queued|in_progress|waiting|requested|pending)$ ]]; then
+                if (( poll >= max_polls )); then
+                  echo "::error::Timed out waiting for push CI job '${JOB_NAME}' to be created (run ${run_id}, status: ${run_status})"
+                  exit 1
+                fi
+                echo "Waiting for push CI run ${run_id} (${run_status}) to create job '${JOB_NAME}'..."
+                sleep "$poll_interval"
+                continue
+              fi
+              missing_polls=$((missing_polls + 1))
+              if (( missing_polls > grace_polls || poll >= max_polls )); then
+                echo "::error::Push CI job '${JOB_NAME}' not found for commit ${HEAD_SHA}"
+                exit 1
+              fi
+              echo "Waiting for push CI job '${JOB_NAME}' to be created for ${HEAD_SHA}..."
+              sleep "$poll_interval"
+              continue
+            fi
+
+            if [[ "$status" == "completed" ]]; then
+              if (( job_attempt < run_attempt )) && [[ "$run_status" != "completed" ]]; then
+                if (( poll >= max_polls )); then
+                  echo "::error::Timed out waiting for push CI job '${JOB_NAME}' (run ${run_id}, attempt ${run_attempt}, status: ${run_status})"
+                  exit 1
+                fi
+                echo "Waiting for push CI run ${run_id} attempt ${run_attempt} (${run_status}) before accepting attempt ${job_attempt} result for '${JOB_NAME}'..."
+                sleep "$poll_interval"
+                continue
+              fi
+              if [[ "$conclusion" == "success" ]]; then
+                echo "Push CI job '${JOB_NAME}' succeeded (run ${run_id}, attempt ${job_attempt})"
+                exit 0
+              fi
+              echo "::error::Push CI job '${JOB_NAME}' did not succeed (run ${run_id}, attempt ${job_attempt}, conclusion: ${conclusion:-unknown})"
+              exit 1
+            fi
+
+            if (( poll >= max_polls )); then
+              echo "::error::Timed out waiting for push CI job '${JOB_NAME}' (run ${run_id}, status: ${status})"
+              exit 1
+            fi
+            echo "Waiting for push CI job '${JOB_NAME}' (run ${run_id}, status: ${status})..."
+            sleep "$poll_interval"
+          done
+          echo "::error::Timed out waiting for push CI job '${JOB_NAME}'"
+          exit 1
+      - if: env.IS_GENERATED_PR != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: env.IS_GENERATED_PR != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -37,37 +128,44 @@ jobs:
           restore-keys: cargo-ubuntu-check-
       - name: Cache cargo-llvm-cov
         id: cache-llvm-cov
+        if: env.IS_GENERATED_PR != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-llvm-cov
           key: cargo-llvm-cov-${{ runner.os }}
       - name: Install Rust
+        if: env.IS_GENERATED_PR != 'true'
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt,llvm-tools-preview
           rustup default stable
       - name: Format check
+        if: env.IS_GENERATED_PR != 'true'
         run: cargo fmt --check
       - name: Clippy
+        if: env.IS_GENERATED_PR != 'true'
         run: cargo clippy --all-targets -- -D warnings
       - name: Install cargo-llvm-cov
-        if: steps.cache-llvm-cov.outputs.cache-hit != 'true'
+        if: env.IS_GENERATED_PR != 'true' && steps.cache-llvm-cov.outputs.cache-hit != 'true'
         run: cargo install cargo-llvm-cov
       - name: Test with coverage
+        if: env.IS_GENERATED_PR != 'true'
         run: cargo llvm-cov --lcov --output-path lcov.info --ignore-filename-regex 'main\.rs|auth/' -- --test-threads=1
       - name: Coverage summary
+        if: env.IS_GENERATED_PR != 'true'
         run: cargo llvm-cov report --ignore-filename-regex 'main\.rs|auth/'
       - name: Upload coverage artifact
+        if: env.IS_GENERATED_PR != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-report
           path: lcov.info
 
-  # Generated client-bump PRs only change platform-independent API client code, which
-  # the host build above already compiles. They skip the cross-compile jobs; main still
-  # builds every target on push.
+  # Generated client-bump branches only change platform-independent API client code,
+  # which the host build above already compiles. They skip the cross-compile jobs;
+  # main still builds every target on push.
   cross-compile-linux:
     name: Cross Compile (Linux)
-    if: ${{ !startsWith(github.head_ref, 'datadog-api-spec/generated/') }}
+    if: ${{ !startsWith(github.ref_name, 'datadog-api-spec/generated/') && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) }}
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: "-C target-feature=+crt-static"
@@ -105,7 +203,9 @@ jobs:
           "$bin" auth --help >"$config_dir/help"
           grep -q '^  token' "$config_dir/help"
           "$bin" completions zsh >"$config_dir/completions"
-          grep -q 'token:Print the current OAuth access token for credential-command integrations' "$config_dir/completions"
+          grep -q 'COMPLETE="zsh"' "$config_dir/completions"
+          COMPLETE=zsh _CLAP_COMPLETE_INDEX=2 "$bin" -- pup auth to >"$config_dir/candidates"
+          grep -q 'token:Print the current OAuth access token for credential-command integrations' "$config_dir/candidates"
           PUP_CONFIG_DIR="$config_dir" DD_TOKEN_STORAGE=file \
             "$bin" agent schema >"$config_dir/full-schema"
           ! grep -q '"full_path": "auth token"' "$config_dir/full-schema"
@@ -144,7 +244,7 @@ jobs:
 
   cross-compile-macos:
     name: Cross Compile (macOS)
-    if: ${{ !startsWith(github.head_ref, 'datadog-api-spec/generated/') }}
+    if: ${{ !startsWith(github.ref_name, 'datadog-api-spec/generated/') && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -188,7 +288,7 @@ jobs:
 
   cross-compile-windows:
     name: Cross Compile (Windows)
-    if: ${{ !startsWith(github.head_ref, 'datadog-api-spec/generated/') }}
+    if: ${{ !startsWith(github.ref_name, 'datadog-api-spec/generated/') && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) }}
     runs-on: windows-latest
     defaults:
       run:
@@ -226,10 +326,11 @@ jobs:
 
   npm-packaging:
     name: npm Packaging
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Test launcher and package builder
@@ -238,9 +339,94 @@ jobs:
   wasm:
     name: WASM (WASI + Browser)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Wait for push CI check
+        if: env.IS_GENERATED_PR == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+          JOB_NAME: WASM (WASI + Browser)
+        run: |
+          set -euo pipefail
+          poll_interval="${POLL_INTERVAL:-30}"
+          grace_polls="${GRACE_POLLS:-2}"
+          max_polls="${MAX_POLLS:-120}"
+          missing_polls=0
+
+          for ((poll = 0; poll <= max_polls; poll++)); do
+            run_info=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+              -f head_sha="${HEAD_SHA}" \
+              -f event="push" \
+              -f branch="${HEAD_REF}" \
+              -f per_page=100 \
+              | jq -r --arg branch "$HEAD_REF" '[.workflow_runs[] | select(.head_branch == $branch)] | sort_by(.id) | last | if . then "\(.id) \(.run_attempt // 1) \(.status // "")" else "" end')
+            read -r run_id run_attempt run_status <<< "$run_info"
+            job_attempt=""
+            status=""
+            conclusion=""
+            if [[ -n "$run_id" ]]; then
+              job_state=$(gh api --paginate -X GET "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" \
+                -f filter=all \
+                -f per_page=100 \
+                | jq -rs --arg name "$JOB_NAME" '[.[].jobs[] | select(.name == $name)] | sort_by(.run_attempt // 0, .id) | last | if . then "\(.run_attempt // 1) \(.status) \(.conclusion // "")" else "" end')
+              read -r job_attempt status conclusion <<< "$job_state"
+            fi
+
+            if [[ -z "$status" ]]; then
+              if [[ -n "$run_id" && "$run_status" =~ ^(queued|in_progress|waiting|requested|pending)$ ]]; then
+                if (( poll >= max_polls )); then
+                  echo "::error::Timed out waiting for push CI job '${JOB_NAME}' to be created (run ${run_id}, status: ${run_status})"
+                  exit 1
+                fi
+                echo "Waiting for push CI run ${run_id} (${run_status}) to create job '${JOB_NAME}'..."
+                sleep "$poll_interval"
+                continue
+              fi
+              missing_polls=$((missing_polls + 1))
+              if (( missing_polls > grace_polls || poll >= max_polls )); then
+                echo "::error::Push CI job '${JOB_NAME}' not found for commit ${HEAD_SHA}"
+                exit 1
+              fi
+              echo "Waiting for push CI job '${JOB_NAME}' to be created for ${HEAD_SHA}..."
+              sleep "$poll_interval"
+              continue
+            fi
+
+            if [[ "$status" == "completed" ]]; then
+              if (( job_attempt < run_attempt )) && [[ "$run_status" != "completed" ]]; then
+                if (( poll >= max_polls )); then
+                  echo "::error::Timed out waiting for push CI job '${JOB_NAME}' (run ${run_id}, attempt ${run_attempt}, status: ${run_status})"
+                  exit 1
+                fi
+                echo "Waiting for push CI run ${run_id} attempt ${run_attempt} (${run_status}) before accepting attempt ${job_attempt} result for '${JOB_NAME}'..."
+                sleep "$poll_interval"
+                continue
+              fi
+              if [[ "$conclusion" == "success" ]]; then
+                echo "Push CI job '${JOB_NAME}' succeeded (run ${run_id}, attempt ${job_attempt})"
+                exit 0
+              fi
+              echo "::error::Push CI job '${JOB_NAME}' did not succeed (run ${run_id}, attempt ${job_attempt}, conclusion: ${conclusion:-unknown})"
+              exit 1
+            fi
+
+            if (( poll >= max_polls )); then
+              echo "::error::Timed out waiting for push CI job '${JOB_NAME}' (run ${run_id}, status: ${status})"
+              exit 1
+            fi
+            echo "Waiting for push CI job '${JOB_NAME}' (run ${run_id}, status: ${status})..."
+            sleep "$poll_interval"
+          done
+          echo "::error::Timed out waiting for push CI job '${JOB_NAME}'"
+          exit 1
+      - if: env.IS_GENERATED_PR != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: env.IS_GENERATED_PR != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
@@ -250,34 +436,41 @@ jobs:
           key: cargo-ubuntu-wasm-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: cargo-ubuntu-wasm-
       - name: Install Rust
+        if: env.IS_GENERATED_PR != 'true'
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add wasm32-wasip2 wasm32-unknown-unknown
       - name: Cache wasm-pack
         id: cache-wasm-pack
+        if: env.IS_GENERATED_PR != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/wasm-pack
           key: wasm-pack-${{ runner.os }}
       - name: Build WASI
+        if: env.IS_GENERATED_PR != 'true'
         run: cargo build --target wasm32-wasip2 --no-default-features --features wasi --release
       - name: Install wasm-pack
-        if: steps.cache-wasm-pack.outputs.cache-hit != 'true'
+        if: env.IS_GENERATED_PR != 'true' && steps.cache-wasm-pack.outputs.cache-hit != 'true'
         run: cargo install wasm-pack
       - name: Build browser WASM
+        if: env.IS_GENERATED_PR != 'true'
         run: |
           CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
           CARGO_PROFILE_RELEASE_LTO=thin \
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
           CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             wasm-pack build --target web --no-default-features --features browser
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - if: env.IS_GENERATED_PR != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Test browser WASM runner
+        if: env.IS_GENERATED_PR != 'true'
         run: node --test tests/browser_wasm_runner.mjs
       - name: Report sizes
+        if: env.IS_GENERATED_PR != 'true'
         run: |
           echo "WASI:"
           ls -lh target/wasm32-wasip2/release/pup.wasm
@@ -287,7 +480,7 @@ jobs:
   report:
     name: Report status to datadog-api-spec
     runs-on: ubuntu-latest
-    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'datadog-api-spec/generated/')
+    if: always() && github.event_name == 'push' && startsWith(github.ref_name, 'datadog-api-spec/generated/')
     needs:
       - check-test-coverage
       - cross-compile-linux
@@ -303,13 +496,27 @@ jobs:
           scope: ddoghq/datadog-api-spec
           policy: pup.ci.post-status-check
       - name: Post status check
-        uses: DataDog/github-actions/post-status-check@65b4875f33ad773d7ba4b005a2cb5f35020295f3 # v2.3.0
-        with:
-          github-token: ${{ steps.octo-sts.outputs.token }}
-          owner: ddoghq
-          repo: datadog-api-spec
-          # A cancelled run was superseded by a newer push to the generated branch.
-          # The cross-compile jobs are skipped on generated branches, so only the
-          # host check and WASM jobs must succeed.
-          status: ${{ contains(needs.*.result, 'cancelled') && 'pending' || (contains(needs.*.result, 'failure') || needs.check-test-coverage.result != 'success' || needs.wasm.result != 'success') && 'failure' || 'success' }}
-          context: main/unit
+        # A cancelled run was superseded by a newer push to the generated branch.
+        # The cross-compile jobs are skipped on generated branches, so only the
+        # host check and WASM jobs must succeed.
+        env:
+          GH_TOKEN: ${{ steps.octo-sts.outputs.token }}
+          TARGET_REPO: ddoghq/datadog-api-spec
+          STATUS: ${{ contains(needs.*.result, 'cancelled') && 'pending' || (contains(needs.*.result, 'failure') || needs.check-test-coverage.result != 'success' || needs.wasm.result != 'success') && 'failure' || 'success' }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_REF_NAME" =~ ^datadog-api-spec/generated/([0-9]+)$ ]]; then
+            echo "::error::Could not extract numeric PR number from ref '$GITHUB_REF_NAME'"
+            exit 1
+          fi
+          pr_number="${BASH_REMATCH[1]}"
+          sha=$(gh api "repos/${TARGET_REPO}/pulls/${pr_number}" --jq '.head.sha')
+          if [[ ! "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error::Could not resolve head SHA for PR #${pr_number}"
+            exit 1
+          fi
+          gh api --silent --method POST "repos/${TARGET_REPO}/statuses/${sha}" \
+            -f state="${STATUS}" \
+            -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            -f description="${GITHUB_WORKFLOW}" \
+            -f context="pup/main/unit"

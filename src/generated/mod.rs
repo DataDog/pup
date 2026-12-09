@@ -4,10 +4,13 @@
 // operations with many params make long handler signatures and large command variants.
 #![allow(clippy::too_many_arguments, clippy::large_enum_variant)]
 
+pub mod action;
 pub mod authn_mappings;
 pub mod datastores;
 pub mod domain_allowlist;
 pub mod downtime;
+#[cfg(test)]
+pub mod permissions;
 pub mod rum;
 pub mod security;
 pub mod sensitive_data_scanner;
@@ -23,6 +26,11 @@ use crate::config::Config;
 /// for new commands.
 #[derive(clap::Subcommand)]
 pub enum GeneratedCommand {
+    /// Manage action resources
+    Action {
+        #[command(subcommand)]
+        action: action::Command,
+    },
     /// Manage datastores resources
     Datastores {
         #[command(subcommand)]
@@ -42,6 +50,7 @@ pub enum GeneratedCommand {
 
 pub async fn run(cfg: &Config, command: GeneratedCommand) -> Result<()> {
     match command {
+        GeneratedCommand::Action { action } => action::run(cfg, action).await,
         GeneratedCommand::Datastores { action } => datastores::run(cfg, action).await,
         GeneratedCommand::DomainAllowlist { action } => domain_allowlist::run(cfg, action).await,
         GeneratedCommand::SensitiveDataScanner { action } => {

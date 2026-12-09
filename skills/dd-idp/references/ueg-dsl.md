@@ -90,6 +90,7 @@ Simple identifiers can remain bare: `owner:payments`.
 | `--scope env=prod` | Scope supported properties of the result kind; repeatable; discover names in field scopes |
 | `--include-total-count` | Request a total when the backend can provide one |
 | `--free-text-match partial` | Mode for bare terms such as `kind:service AND catalog`; does not change field filters |
+| `--experimental` | Include kinds, fields, and relations UEG marks experimental; honored only in Datadog dogfooding organizations; also on `kinds describe`, `facets`, and `aggregate` |
 | `--raw` | Original JSON:API response; prefer normalized output for reasoning |
 
 Request only the fields and relations needed to answer the question. Start with `--limit 25`; widen only after the query is proven useful.
@@ -103,7 +104,11 @@ fields for the deployed API and check that the requested values were returned.
 Pup validates explicit entity fields when live schema is available; typos fail
 before running the entity query. Schema lookup failures remain recoverable and
 produce a warning. `kinds describe` includes descriptions, display properties,
-field scopes, and calculation details when supplied by UEG.
+field scopes, and calculation details when supplied by UEG. It reports the
+kind's `release_status` and marks only fields and relations whose status differs.
+With `--experimental`, it also marks as experimental anything UEG hides without
+the opt-in, such as a relation to an experimental kind; those need
+`--experimental` in queries too.
 
 ## Pagination and completeness
 

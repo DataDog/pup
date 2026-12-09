@@ -255,6 +255,7 @@ which can break those commands.
 ### Monitors
 - `monitors_read` - Read monitors
 - `monitors_write` - Create/update monitors
+- `monitors_draft_write` - Create/update draft monitors
 - `monitors_downtime` - Manage downtimes
 
 ### APM/Traces
@@ -292,6 +293,11 @@ which can break those commands.
 ### RUM
 - `rum_apps_read` - Read RUM applications
 - `rum_apps_write` - Manage RUM applications
+- `rum_delete_data` - Delete and restore RUM source maps; delete RUM data
+- `rum_playlist_write` - Manage session replay playlists and viewership
+- `rum_rehydration_filter_read` - Read RUM managed archive configs; get and search recovery requests
+- `rum_rehydration_filter_write` - Update/delete RUM managed archive configs
+- `rum_rehydration_index` - Create, list, count and cancel RUM recovery requests
 
 ### Infrastructure
 - `hosts_read` - Read host information

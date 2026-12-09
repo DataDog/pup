@@ -4,3 +4,7 @@ runner = "wasmtime run --"
 [target.wasm32-unknown-unknown]
 rustflags = ["-C", "link-arg=-zstack-size=8388608"]
 
+# Unoptimized clap derive frames (Commands::augment_subcommands is ~1.1 MiB) nearly
+# fill the 2 MiB default test thread stack; adding commands overflows it.
+[env]
+RUST_MIN_STACK = "8388608"

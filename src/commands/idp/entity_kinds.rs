@@ -36,6 +36,8 @@ struct KindSummary {
     #[serde(skip_serializing_if = "String::is_empty")]
     display_name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
+    release_status: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     why_use: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     top_fields: Vec<String>,
@@ -58,6 +60,8 @@ struct DescribeKindResponse {
     description: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     display_name_property: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    release_status: String,
     kind_exists: bool,
     schema_available: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -87,6 +91,10 @@ struct AttributeSummary {
     calculation_details: Option<KindCalculation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     scopes: Vec<KindScope>,
+    /// Present only when it differs from the kind's release status, or, with
+    /// `--experimental`, when UEG hides the field without the opt-in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_status: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -94,6 +102,10 @@ struct RelationSummary {
     name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     target_kind: String,
+    /// Present only when it differs from the kind's release status, or, with
+    /// `--experimental`, when UEG hides the relation without the opt-in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_status: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -108,33 +120,46 @@ struct QueryExample {
     timeseries_interval: Option<String>,
 }
 
+/// UEG hides experimental kinds, fields, and relations unless a request opts in
+/// with this query parameter. UEG honors it only for dogfooding organizations.
+pub(super) const EXPERIMENTAL_QUERY: (&str, &str) = ("experimental", "true");
+
+pub(super) fn experimental_query(experimental: bool) -> &'static [(&'static str, &'static str)] {
+    if experimental {
+        &[EXPERIMENTAL_QUERY]
+    } else {
+        &[]
+    }
+}
+
 pub async fn list_kinds(
     cfg: &Config,
     all: bool,
     include_custom: bool,
     include_low_level: bool,
-    exclude_experimental: bool,
+    exclude_integrations: bool,
+    experimental: bool,
 ) -> Result<()> {
-    let include_experimental = !exclude_experimental;
+    let include_integrations = !exclude_integrations;
     if all || include_custom {
         cfg.validate_auth()?;
-        let live = fetch_kinds(cfg).await?;
+        let live = fetch_kinds(cfg, experimental).await?;
         if all {
             let response = build_all_kinds_response(
                 live,
                 include_custom,
                 include_low_level,
-                include_experimental,
+                include_integrations,
             );
             return formatter::output_with_meta(cfg, &response, &kind_metadata(response.count));
         }
-        let mut response = curated_kinds(include_low_level, include_experimental);
+        let mut response = curated_kinds(include_low_level, include_integrations);
         response.custom_kinds = custom_kind_summaries(&live);
         let meta = kind_metadata(curated_count(&response));
         return formatter::output_with_meta(cfg, &response, &meta);
     }
 
-    let response = curated_kinds(include_low_level, include_experimental);
+    let response = curated_kinds(include_low_level, include_integrations);
     formatter::output_with_meta(cfg, &response, &kind_metadata(curated_count(&response)))
 }
 
@@ -155,61 +180,71 @@ fn curated_count(response: &CuratedKindsResponse) -> usize {
         + response.custom_kinds.len()
 }
 
-pub async fn describe_kind(cfg: &Config, kind: &str, no_examples: bool) -> Result<()> {
+pub async fn describe_kind(
+    cfg: &Config,
+    kind: &str,
+    no_examples: bool,
+    experimental: bool,
+) -> Result<()> {
     let kind = kind.trim();
     validate_kind_name(kind)?;
     cfg.validate_auth()?;
 
-    let response = match fetch_kind(cfg, kind).await {
+    let action = format!("failed to describe entity kind {kind:?}");
+    let mut response = match fetch_kind(cfg, kind, experimental).await {
         Ok(schema) => describe_response(schema, !no_examples),
         Err(detail_error) if http_status(&detail_error) == Some(404) => {
-            match fetch_kind_from_list(cfg, kind).await {
-                Ok(schema) => {
-                    let mut response = describe_response(schema, !no_examples);
-                    response.warnings.push(format!(
-                        "The kind detail endpoint returned 404 for {kind:?}; schema was loaded from the kind list instead."
-                    ));
-                    response
-                }
-                Err(_) => {
-                    if let Some(summary) = curated_kind_summary(kind) {
-                        describe_fallback_response(summary, !no_examples, &detail_error)
-                    } else {
-                        bail!(
-                            "failed to describe entity kind {kind:?}: {detail_error}{}",
-                            unknown_kind_suggestion(kind)
-                        );
-                    }
-                }
-            }
+            let Some(schema) = fetch_kind_from_list(cfg, kind, experimental).await? else {
+                return Err(kind_request_error(
+                    detail_error,
+                    &action,
+                    kind,
+                    experimental,
+                ));
+            };
+            let mut response = describe_response(schema, !no_examples);
+            response.warnings.push(format!(
+                "The kind detail endpoint returned 404 for {kind:?}; schema was loaded from the kind list instead."
+            ));
+            response
         }
-        Err(error) => bail!(
-            "failed to describe entity kind {kind:?}: {error}{}",
-            unknown_kind_suggestion(kind)
-        ),
+        Err(error) => return Err(kind_request_error(error, &action, kind, experimental)),
     };
+    if experimental && response.release_status != "experimental" {
+        match fetch_kind(cfg, kind, false).await {
+            Ok(released) => mark_hidden_without_opt_in(&mut response, &released),
+            Err(_) => response.warnings.push(format!(
+                "The schema for {kind:?} without --experimental was unavailable, so only release statuses UEG reports are marked."
+            )),
+        }
+    }
 
+    let experimental_flag = if experimental { " --experimental" } else { "" };
     let meta = formatter::Metadata {
         count: Some(response.attributes.len() + response.relations.len()),
         next_action: Some(format!(
-            "Query this kind with: pup idp entities query 'kind:{kind}'"
+            "Query this kind with: pup idp entities query 'kind:{kind}'{experimental_flag}"
         )),
         ..Default::default()
     };
     formatter::output_with_meta(cfg, &response, &meta)
 }
 
-pub(super) async fn fetch_kind(cfg: &Config, kind: &str) -> Result<KindResource> {
+pub(super) async fn fetch_kind(
+    cfg: &Config,
+    kind: &str,
+    experimental: bool,
+) -> Result<KindResource> {
     validate_kind_name(kind)?;
     let path = format!("{KINDS_PATH}/{}", util_ext::percent_encode(kind));
-    let value = raw_client::raw_get(cfg, &path, &[]).await?;
+    let value = raw_client::raw_get(cfg, &path, experimental_query(experimental)).await?;
     let response: KindResponse =
         serde_json::from_value(value).context("failed to decode entity kind schema")?;
     Ok(response.data)
 }
 
-async fn fetch_kinds(cfg: &Config) -> Result<Vec<KindResource>> {
-    let value = raw_client::raw_get(cfg, KINDS_PATH, &[])
+async fn fetch_kinds(cfg: &Config, experimental: bool) -> Result<Vec<KindResource>> {
+    let value = raw_client::raw_get(cfg, KINDS_PATH, experimental_query(experimental))
         .await
         .context("failed to list Datadog entity kinds")?;
     let response: KindListResponse =
@@ -217,12 +252,35 @@ async fn fetch_kinds(cfg: &Config) -> Result<Vec<KindResource>> {
     Ok(response.data)
 }
 
-async fn fetch_kind_from_list(cfg: &Config, kind: &str) -> Result<KindResource> {
-    fetch_kinds(cfg)
+async fn fetch_kind_from_list(
+    cfg: &Config,
+    kind: &str,
+    experimental: bool,
+) -> Result<Option<KindResource>> {
+    Ok(fetch_kinds(cfg, experimental)
         .await?
         .into_iter()
-        .find(|candidate| candidate.kind() == kind)
-        .ok_or_else(|| anyhow::anyhow!("kind {kind:?} was not found in the kind list"))
+        .find(|candidate| candidate.kind() == kind))
+}
+
+/// Adds the action to a kind-scoped request error. UEG answers 404 when the
+/// organization cannot see a kind, so those errors also explain the
+/// experimental opt-in and how to list the kinds that are available.
+pub(super) fn kind_request_error(
+    error: anyhow::Error,
+    action: &str,
+    kind: &str,
+    experimental: bool,
+) -> anyhow::Error {
+    if http_status(&error) != Some(404) {
+        return error.context(action.to_string());
+    }
+    let guidance = unknown_kind_suggestion(kind).unwrap_or(if experimental {
+        "Passing --experimental did not make it visible to this organization. List available kinds with: pup idp kinds list --all --experimental"
+    } else {
+        "UEG hides experimental kinds, fields, and relations unless a request passes --experimental, which UEG honors only for Datadog dogfooding organizations. List available kinds with: pup idp kinds list --all"
+    });
+    anyhow::anyhow!("{action}: {error:#}. Kind {kind:?} is not available. {guidance}")
 }
 
 pub(super) fn validate_kind_name(kind: &str) -> Result<()> {
@@ -295,13 +353,13 @@ fn build_all_kinds_response(
     kinds: Vec<KindResource>,
     include_custom: bool,
     include_low_level: bool,
-    include_experimental: bool,
+    include_integrations: bool,
 ) -> AllKindsResponse {
     let mut summaries = kinds
         .iter()
         .filter(|kind| include_custom || !kind.kind().starts_with("idp_custom_entities."))
         .filter(|kind| include_low_level || !is_low_level_kind(kind.kind()))
-        .filter(|kind| include_experimental || !is_experimental_kind(kind.kind()))
+        .filter(|kind| include_integrations || !is_integration_kind(kind.kind()))
         .map(live_kind_summary)
         .collect::<Vec<_>>();
     summaries.sort_by(|left, right| left.kind.cmp(&right.kind));
@@ -333,6 +391,7 @@ fn live_kind_summary_with_limits(
     KindSummary {
         kind: kind.kind().to_string(),
         display_name: kind.attributes.display_name.clone(),
+        release_status: kind.attributes.release_status.clone(),
         why_use: String::new(),
         top_fields: kind
             .attributes
@@ -354,8 +413,9 @@ fn live_kind_summary_with_limits(
 fn describe_response(schema: KindResource, include_examples: bool) -> DescribeKindResponse {
     let kind = schema.kind().to_string();
     let default_fields = default_fields_from_schema(&schema);
-    let attributes = summarize_attributes(&schema.attributes.attribute_types);
-    let relations = summarize_relations(&schema.attributes.relations);
+    let kind_status = schema.attributes.release_status.as_str();
+    let attributes = summarize_attributes(&schema.attributes.attribute_types, kind_status);
+    let relations = summarize_relations(&schema.attributes.relations, kind_status);
     let examples = if include_examples {
         examples_for_kind(
             &kind,
@@ -370,6 +430,8 @@ fn describe_response(schema: KindResource, include_examples: bool) -> DescribeKi
         display_name: schema.attributes.display_name,
         description: schema.attributes.description,
         display_name_property: schema.attributes.display.display_name_property,
+        release_status: schema.attributes.release_status,
+        // Always true now that describe requires live schema; kept for output compatibility.
         kind_exists: true,
         schema_available: true,
         default_fields,
@@ -382,50 +444,48 @@ fn describe_response(schema: KindResource, include_examples: bool) -> DescribeKi
     }
 }
 
-fn describe_fallback_response(
-    summary: KindSummary,
-    include_examples: bool,
-    cause: &anyhow::Error,
-) -> DescribeKindResponse {
-    let examples = if include_examples {
-        examples_for_kind(&summary.kind, &BTreeMap::new(), &BTreeMap::new())
+/// Fields and relations default to their kind's release status, so describe
+/// output reports only the ones UEG marks differently, such as an experimental
+/// field on a prod kind.
+fn status_exception(release_status: &str, kind_status: &str) -> Option<String> {
+    let kind_status = if kind_status.is_empty() {
+        "prod"
     } else {
-        Vec::new()
+        kind_status
     };
-    let relations = summary
-        .top_relations
-        .iter()
-        .map(|name| RelationSummary {
-            name: name.clone(),
-            target_kind: String::new(),
-        })
-        .collect();
-    let mut hints = hints_for_kind(&summary.kind);
-    hints.push(
-        "Live schema is unavailable for this curated kind. A query may still work with the curated fields, relations, and examples shown here."
-            .into(),
-    );
-    DescribeKindResponse {
-        kind: summary.kind.clone(),
-        display_name: summary.display_name,
-        description: summary.why_use,
-        display_name_property: String::new(),
-        kind_exists: true,
-        schema_available: false,
-        default_fields: summary.top_fields,
-        attributes: Vec::new(),
-        relations,
-        examples,
-        hints,
-        caveats: common_caveats(),
-        warnings: vec![format!(
-            "Live schema detail was unavailable for {:?} ({cause}). This does not mean the kind is invalid.",
-            summary.kind
-        )],
+    (!release_status.is_empty() && release_status != kind_status)
+        .then(|| release_status.to_string())
+}
+
+/// UEG reports a relation's own release status but also hides relations whose
+/// target kind is experimental, so a relation reported as prod can still need
+/// the opt-in. Anything missing from the schema returned without the opt-in
+/// is marked experimental.
+fn mark_hidden_without_opt_in(response: &mut DescribeKindResponse, released: &KindResource) {
+    for attribute in &mut response.attributes {
+        if !released
+            .attributes
+            .attribute_types
+            .contains_key(&attribute.name)
+        {
+            attribute
+                .release_status
+                .get_or_insert_with(|| "experimental".into());
+        }
+    }
+    for relation in &mut response.relations {
+        if !released.attributes.relations.contains_key(&relation.name) {
+            relation
+                .release_status
+                .get_or_insert_with(|| "experimental".into());
+        }
     }
 }
 
-fn summarize_attributes(attributes: &BTreeMap<String, KindAttribute>) -> Vec<AttributeSummary> {
+fn summarize_attributes(
+    attributes: &BTreeMap<String, KindAttribute>,
+    kind_status: &str,
+) -> Vec<AttributeSummary> {
     attributes
         .iter()
         .map(|(name, attribute)| AttributeSummary {
@@ -439,6 +499,7 @@ fn summarize_attributes(attributes: &BTreeMap<String, KindAttribute>) -> Vec<Att
                 .filter(|calculation| !calculation.is_empty()),
             calculation_details: attribute.calculation.clone(),
             scopes: attribute.scopes.clone(),
+            release_status: status_exception(&attribute.release_status, kind_status),
         })
         .collect()
 }
@@ -478,12 +539,16 @@ pub(super) fn validate_fields(kind: &str, fields: &[String], schema: &KindResour
     Ok(())
 }
 
-fn summarize_relations(relations: &BTreeMap<String, KindRelation>) -> Vec<RelationSummary> {
+fn summarize_relations(
+    relations: &BTreeMap<String, KindRelation>,
+    kind_status: &str,
+) -> Vec<RelationSummary> {
     relations
         .iter()
         .map(|(name, relation)| RelationSummary {
             name: name.clone(),
             target_kind: relation.target_kind.clone(),
+            release_status: status_exception(&relation.release_status, kind_status),
         })
         .collect()
 }
@@ -532,14 +597,12 @@ fn hints_for_kind(kind: &str) -> Vec<String> {
             "Contact metadata for what a team owns usually lives on service entities. Query services owned by the team and request contacts, links, owner, team, and additional_owners.",
         ],
         "ai_skill" => &["Use ai_skill for agent skill inventory and source lookup. Repository/source fields connect skills back to code."],
-        "scorecard_outcome" => &["scorecard_outcome is deprecated in the entity graph. Prefer service aggregate fields such as highest_completed_scorecard_level."],
-        "scorecard_rule" | "scorecard_entity" => &["Do not expand the deprecated scorecard_outcomes relation. Prefer service aggregate fields for high-level scorecard reports."],
         "integration.github.pull_request" => &["When filtering by pull request number, also scope by repository.full_name to avoid repository fanout limits."],
         "github.repository" => &[
             "Native repository reads require hostname and owner.login filters; add name to select one repository.",
             "The GitHub provider can require a separate GitHub app login in addition to Pup's Datadog OAuth session.",
         ],
-        "source_code_vulnerability_secfinding" => &["service_name is useful when populated, but many rows may not be service-attributed. Treat repository-scoped monorepo results as broad fan-in, not exact service ownership."],
+        "source_code_vulnerability" => &["service_name is useful when populated, but many rows may not be service-attributed. Treat repository-scoped monorepo results as broad fan-in, not exact service ownership."],
         "integration.k8s.deployment" => &["Always scope deployment queries by team or service. Unscoped fleet-wide queries can return very large result sets."],
         "recommended_system" => &["Use recommended_system for system-grouping recommendations."],
         _ => &[],
@@ -764,10 +827,10 @@ fn example(
     }
 }
 
-fn curated_kinds(include_low_level: bool, include_experimental: bool) -> CuratedKindsResponse {
+fn curated_kinds(include_low_level: bool, include_integrations: bool) -> CuratedKindsResponse {
     let mut categories = base_categories();
-    if include_experimental {
-        categories.extend(experimental_categories());
+    if include_integrations {
+        categories.extend(integration_categories());
     }
     if include_low_level {
         categories.push(category(
@@ -777,7 +840,6 @@ fn curated_kinds(include_low_level: bool, include_experimental: bool) -> Curated
                 summary("deployment", "Deployment", "", &["name", "cluster_name", "namespace"], &["namespaces"]),
                 summary("host", "Host", "", &["hostname", "service", "team"], &["services"]),
                 summary("pod", "Pod", "", &["name", "service", "namespace"], &["services", "namespace"]),
-                summary("container", "Container", "", &["name", "service"], &["services"]),
                 summary("namespace", "Namespace", "", &["name"], &["services", "pods"]),
                 summary("cluster", "Cluster", "", &["cluster_name", "cluster_id", "node_count"], &[]),
                 summary("environment", "Environment", "", &["name"], &[]),
@@ -790,6 +852,7 @@ fn curated_kinds(include_low_level: bool, include_experimental: bool) -> Curated
         hints: vec![
             "For contact or channel questions about a team, query the team's owned services and request service fields such as contacts, links, owner, team, and additional_owners.".into(),
             "The integration.github.* and github.* families overlap; prefer integration.github.* for repository and work-mirror data. Use native github.* when check/status graph details are specifically needed.".into(),
+            "This index lists kinds UEG releases to every organization. UEG hides experimental kinds; Datadog dogfooding organizations can list them with: pup idp kinds list --all --experimental".into(),
         ],
     }
 }
@@ -822,11 +885,8 @@ fn base_categories() -> Vec<KindCategory> {
         ),
         category(
             "scorecards_governance",
-            "Software Catalog opinion and governance layer.",
+            "Software Catalog governance layer. Scorecard levels are service fields such as highest_completed_scorecard_level, not separate kinds.",
             vec![
-                summary("scorecard_outcome", "Scorecard Outcome", "Deprecated entity kind. Prefer service scorecard aggregate fields such as highest_completed_scorecard_level.", &["entity_reference", "entity_kind", "entity_owner", "rule_name", "state", "level"], &["scorecard_rule", "scorecard_entity"]),
-                summary("scorecard_rule", "Scorecard Rule", "Rule definitions. Do not expand the deprecated scorecard_outcomes relation.", &["name", "description", "level"], &["scorecard_outcomes"]),
-                summary("scorecard_entity", "Scorecard Entity", "Scorecard-scoped entity records. Do not expand the deprecated scorecard_outcomes relation.", &["reference", "entity_kind", "owner"], &["scorecard_outcomes"]),
                 summary("recommended_system", "Recommended System", "System-grouping recommendations for catalog hygiene and ownership cleanup.", &["name", "display_name", "status", "owners", "components", "html_url"], &[]),
                 summary("campaign", "Campaign", "Governance campaigns connected to remediation work.", &["title", "status", "status_name"], &[]),
                 summary("work", "Work", "Governance and remediation work items.", &["title", "status", "status_name", "assignee_id"], &[]),
@@ -838,10 +898,8 @@ fn base_categories() -> Vec<KindCategory> {
             vec![
                 summary("library_vulnerability", "Library Vulnerability", "Dependency vulnerabilities with repository id and affected services fields.", &["severity", "repository_id", "services"], &[]),
                 summary("source_code_vulnerability", "Source Code Vulnerability", "Code vulnerabilities with repository id and service name fields.", &["severity", "repository_id", "service_name"], &[]),
-                summary("code_violation", "Code Violation", "Code quality findings with associated service and repository id fields.", &["status", "k9_severity", "associated_service", "repository_id"], &[]),
                 summary("secret", "Secret", "Secret-scanning findings by repository.", &["severity", "repository_id"], &[]),
                 summary("iac_misconfiguration", "IaC Misconfiguration", "Infrastructure-as-code findings by repository.", &["severity", "repository_id"], &[]),
-                summary("source_code_vulnerability_secfinding", "Source Code Vulnerability SecFinding", "Security finding projection for source-code vulnerabilities by repository.", &["severity", "finding_type", "repository_id", "service_name", "code_location_filename"], &[]),
             ],
         ),
         category(
@@ -850,7 +908,7 @@ fn base_categories() -> Vec<KindCategory> {
             vec![
                 summary("api_endpoint", "API Endpoint", "API exposure, authentication, rate-limit, service, and team ownership questions.", &["resource_name", "http_method", "http_route", "endpoint_is_public", "endpoint_authenticated", "endpoint_is_rate_limited", "service_name", "team_names"], &["service", "teams", "apis"]),
                 summary("api", "API", "API inventory connected to source and system metadata.", &["name", "display_name"], &["code_locations", "current_oncalls", "systems"]),
-                summary("frontend", "Frontend", "Frontend product surface connected to source, monitors, and systems.", &["name", "display_name", "owner"], &["code_locations", "current_oncalls", "monitors"]),
+                summary("frontend", "Frontend", "Frontend product surface connected to services and monitors.", &["name", "display_name", "owner"], &["services", "monitors"]),
                 summary("datastore", "Datastore", "Dependency and blast-radius entity for persistence.", &["name", "display_name"], &["systems", "incidents", "slos", "monitors"]),
                 summary("queue", "Queue", "Dependency and blast-radius entity for asynchronous systems.", &["name", "display_name"], &["systems", "current_oncalls", "code_locations"]),
             ],
@@ -858,12 +916,12 @@ fn base_categories() -> Vec<KindCategory> {
     ]
 }
 
-fn experimental_categories() -> Vec<KindCategory> {
+fn integration_categories() -> Vec<KindCategory> {
     vec![
         category(
             "agent_native",
             "Agent-facing skills and automation assets connected back to source.",
-            vec![summary("ai_skill", "AI Skill", "Agent skill inventory with owner, team, scope, source repository, path, and source URL.", &["name", "description", "owner", "team", "scope", "source_repo", "source_path", "source_url", "tags", "updated_at"], &["repository"])],
+            vec![summary("ai_skill", "AI Skill", "Agent skill inventory with owner, team, source repository, path, and source URL.", &["name", "description", "owner", "team", "source_repo", "source_path", "source_url", "updated_at"], &["repository"])],
         ),
         category(
             "work_integrations",
@@ -914,6 +972,7 @@ fn summary(
     KindSummary {
         kind: kind.into(),
         display_name: display_name.into(),
+        release_status: String::new(),
         why_use: why_use.into(),
         top_fields: strings(top_fields),
         top_relations: strings(top_relations),
@@ -931,39 +990,28 @@ fn is_low_level_kind(kind: &str) -> bool {
     )
 }
 
-fn is_experimental_kind(kind: &str) -> bool {
+/// Integration-backed and agent-native kinds that `--exclude-integrations`
+/// hides. UEG releases these kinds; this is not UEG's experimental status.
+fn is_integration_kind(kind: &str) -> bool {
     kind == "ai_skill" || kind.starts_with("integration.") || kind.starts_with("github.")
 }
 
-fn curated_kind_summary(kind: &str) -> Option<KindSummary> {
-    curated_kinds(true, true)
-        .categories
-        .into_iter()
-        .flat_map(|category| category.kinds)
-        .find(|summary| summary.kind == kind)
-}
-
-fn unknown_kind_suggestion(kind: &str) -> String {
-    let suggestions: &[&str] = match kind.trim().to_ascii_lowercase().as_str() {
+fn unknown_kind_suggestion(kind: &str) -> Option<&'static str> {
+    match kind.trim().to_ascii_lowercase().as_str() {
         "github_pr"
         | "github_prs"
         | "github.pullrequest"
         | "github_pull_request"
-        | "github_pull_requests" => &["integration.github.pull_request", "github.pull_request"],
-        "scorecard" | "scorecards" => &["scorecard_outcome", "scorecard_rule", "scorecard_entity"],
-        _ => &[],
-    };
-    if suggestions.is_empty() {
-        String::new()
-    } else {
-        format!(
-            ". Did you mean {}?",
-            suggestions
-                .iter()
-                .map(|suggestion| format!("{suggestion:?}"))
-                .collect::<Vec<_>>()
-                .join(" or ")
-        )
+        | "github_pull_requests" => {
+            Some(r#"Did you mean "integration.github.pull_request" or "github.pull_request"?"#)
+        }
+        "scorecard" | "scorecards" | "scorecard_outcome" | "scorecard_rule"
+        | "scorecard_entity" => Some(
+            "Scorecard levels are service fields such as highest_completed_scorecard_level; query kind:service instead.",
+        ),
+        "source_code_vulnerability_secfinding" => Some(r#"Did you mean "source_code_vulnerability"?"#),
+        "library_vulnerability_secfinding" => Some(r#"Did you mean "library_vulnerability"?"#),
+        _ => None,
     }
 }
 
@@ -987,10 +1035,19 @@ mod tests {
         .unwrap()
     }
 
+    fn curated_kind_names(response: &CuratedKindsResponse) -> Vec<&str> {
+        response
+            .categories
+            .iter()
+            .flat_map(|category| &category.kinds)
+            .map(|summary| summary.kind.as_str())
+            .collect()
+    }
+
     #[test]
     fn curated_list_filters_optional_categories() {
         let default = curated_kinds(false, true);
-        assert!(curated_kind_summary("service").is_some());
+        assert!(curated_kind_names(&default).contains(&"service"));
         assert!(default
             .categories
             .iter()
@@ -1012,9 +1069,41 @@ mod tests {
     }
 
     #[test]
+    fn curated_list_offers_only_kinds_every_org_can_query() {
+        let everything = curated_kinds(true, true);
+        let kinds = curated_kind_names(&everything);
+        // UEG removed these kinds or marks them experimental, which hides them.
+        for hidden in [
+            "scorecard_outcome",
+            "scorecard_rule",
+            "scorecard_entity",
+            "source_code_vulnerability_secfinding",
+            "code_violation",
+            "container",
+        ] {
+            assert!(!kinds.contains(&hidden), "{hidden} should not be curated");
+        }
+        let ai_skill = everything
+            .categories
+            .iter()
+            .flat_map(|category| &category.kinds)
+            .find(|summary| summary.kind == "ai_skill")
+            .unwrap();
+        assert!(!ai_skill
+            .top_fields
+            .iter()
+            .any(|field| field == "scope" || field == "tags"));
+        assert!(everything
+            .hints
+            .iter()
+            .any(|hint| hint.contains("--all --experimental")));
+    }
+
+    #[test]
     fn describe_summarizes_schema_and_operators() {
         let response = describe_response(schema(), true);
         assert!(response.schema_available);
+        assert!(response.release_status.is_empty());
         assert_eq!(response.relations[0].name, "owner_teams");
         let numeric = response
             .attributes
@@ -1084,19 +1173,214 @@ mod tests {
     }
 
     #[test]
-    fn all_kinds_filters_custom_low_level_and_experimental() {
+    fn describe_reports_kind_status_and_only_differing_field_statuses() {
+        let prod: KindResource = serde_json::from_value(serde_json::json!({
+            "id": "host",
+            "attributes": {
+                "release_status": "prod",
+                "attribute_types": {
+                    "name": {"dataType": "string", "release_status": "prod"},
+                    "preview_field": {"dataType": "string", "release_status": "experimental"}
+                },
+                "relations": {
+                    "services": {"target_kind": "service"},
+                    "aws_ec2_instance": {
+                        "target_kind": "aws.ec2_instance",
+                        "release_status": "experimental"
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let described = describe_response(prod, false);
+        assert_eq!(described.release_status, "prod");
+        let status = |name: &str| {
+            described
+                .attributes
+                .iter()
+                .find(|field| field.name == name)
+                .unwrap()
+                .release_status
+                .clone()
+        };
+        assert_eq!(status("name"), None);
+        assert_eq!(status("preview_field").as_deref(), Some("experimental"));
+        let relation_status = |name: &str| {
+            described
+                .relations
+                .iter()
+                .find(|relation| relation.name == name)
+                .unwrap()
+                .release_status
+                .clone()
+        };
+        assert_eq!(relation_status("services"), None);
+        assert_eq!(
+            relation_status("aws_ec2_instance").as_deref(),
+            Some("experimental")
+        );
+
+        // Fields inherit an experimental kind's status, so they are not repeated.
+        let experimental: KindResource = serde_json::from_value(serde_json::json!({
+            "id": "code_violation",
+            "attributes": {
+                "release_status": "experimental",
+                "attribute_types": {"status": {"dataType": "string", "release_status": "experimental"}}
+            }
+        }))
+        .unwrap();
+        let described = describe_response(experimental, false);
+        assert_eq!(described.release_status, "experimental");
+        assert_eq!(described.attributes[0].release_status, None);
+        let json = serde_json::to_value(&described).unwrap();
+        assert!(json["attributes"][0].get("release_status").is_none());
+    }
+
+    #[test]
+    fn describe_marks_what_only_the_opt_in_reveals() {
+        // Shaped like staging's host schema: UEG reports `containers` as prod
+        // but hides it without the opt-in, because the container kind is experimental.
+        let opted_in: KindResource = serde_json::from_value(serde_json::json!({
+            "id": "host",
+            "attributes": {
+                "release_status": "prod",
+                "attribute_types": {
+                    "name": {"dataType": "string", "release_status": "prod"},
+                    "preview_field": {"dataType": "string", "release_status": "prod"}
+                },
+                "relations": {
+                    "aws_ec2_instance": {"target_kind": "aws.ec2_instance", "release_status": "experimental"},
+                    "containers": {"target_kind": "container", "release_status": "prod"},
+                    "services": {"target_kind": "service", "release_status": "prod"}
+                }
+            }
+        }))
+        .unwrap();
+        let released: KindResource = serde_json::from_value(serde_json::json!({
+            "id": "host",
+            "attributes": {
+                "release_status": "prod",
+                "attribute_types": {"name": {"dataType": "string", "release_status": "prod"}},
+                "relations": {"services": {"target_kind": "service", "release_status": "prod"}}
+            }
+        }))
+        .unwrap();
+
+        let mut described = describe_response(opted_in, false);
+        mark_hidden_without_opt_in(&mut described, &released);
+
+        let relations: Vec<_> = described
+            .relations
+            .iter()
+            .map(|relation| (relation.name.as_str(), relation.release_status.as_deref()))
+            .collect();
+        assert_eq!(
+            relations,
+            [
+                ("aws_ec2_instance", Some("experimental")),
+                ("containers", Some("experimental")),
+                ("services", None)
+            ]
+        );
+        let fields: Vec<_> = described
+            .attributes
+            .iter()
+            .map(|field| (field.name.as_str(), field.release_status.as_deref()))
+            .collect();
+        assert_eq!(
+            fields,
+            [("name", None), ("preview_field", Some("experimental"))]
+        );
+    }
+
+    #[test]
+    fn all_kinds_filters_custom_low_level_and_integrations() {
         let kinds: KindListResponse = serde_json::from_value(serde_json::json!({
             "data": [
-                {"id": "service", "attributes": {}},
+                {"id": "service", "attributes": {"release_status": "prod"}},
+                {"id": "code_violation", "attributes": {"release_status": "experimental"}},
                 {"id": "pod", "attributes": {}},
                 {"id": "integration.github.pull_request", "attributes": {}},
                 {"id": "idp_custom_entities.widget", "attributes": {}}
             ]
         }))
         .unwrap();
-        let response = build_all_kinds_response(kinds.data, false, false, false);
-        assert_eq!(response.count, 1);
-        assert_eq!(response.kinds[0].kind, "service");
+        let response = build_all_kinds_response(kinds.data.clone(), false, false, false);
+        let names: Vec<_> = response
+            .kinds
+            .iter()
+            .map(|kind| kind.kind.as_str())
+            .collect();
+        assert_eq!(names, ["code_violation", "service"]);
+        assert_eq!(response.kinds[0].release_status, "experimental");
+        assert_eq!(response.kinds[1].release_status, "prod");
+
+        let response = build_all_kinds_response(kinds.data, true, true, true);
+        assert_eq!(response.count, 5);
+    }
+
+    #[test]
+    fn unavailable_kind_errors_explain_the_experimental_opt_in() {
+        let not_found = || -> anyhow::Error {
+            raw_client::HttpError {
+                status: 404,
+                method: "GET".into(),
+                url: "https://api.datadoghq.com/api/v2/idp/entity_graph/kinds/code_violation"
+                    .into(),
+                body: r#"{"errors":[{"status":"404","title":"Not Found"}]}"#.into(),
+                rate_limit: None,
+            }
+            .into()
+        };
+        let message =
+            kind_request_error(not_found(), "failed", "code_violation", false).to_string();
+        assert!(message.contains("HTTP 404"), "{message}");
+        assert!(
+            message.contains("Kind \"code_violation\" is not available"),
+            "{message}"
+        );
+        assert!(message.contains("passes --experimental"), "{message}");
+        assert!(message.contains("pup idp kinds list --all"), "{message}");
+
+        let message = kind_request_error(not_found(), "failed", "code_violation", true).to_string();
+        assert!(
+            message.contains("Passing --experimental did not make it visible"),
+            "{message}"
+        );
+        assert!(message.contains("--all --experimental"), "{message}");
+
+        // Known stale kind names point to their replacement instead.
+        let message =
+            kind_request_error(not_found(), "failed", "scorecard_outcome", false).to_string();
+        assert!(
+            message.contains("highest_completed_scorecard_level"),
+            "{message}"
+        );
+        assert!(!message.contains("--experimental"), "{message}");
+        let message = kind_request_error(
+            not_found(),
+            "failed",
+            "source_code_vulnerability_secfinding",
+            false,
+        )
+        .to_string();
+        assert!(
+            message.contains("Did you mean \"source_code_vulnerability\"?"),
+            "{message}"
+        );
+
+        // Other failures keep their typed error and gain only the action.
+        let server_error: anyhow::Error = raw_client::HttpError {
+            status: 500,
+            method: "GET".into(),
+            url: "https://api.datadoghq.com/api/v2/idp/entity_graph/entities".into(),
+            body: "unavailable".into(),
+            rate_limit: None,
+        }
+        .into();
+        let error = kind_request_error(server_error, "failed to query", "service", false);
+        assert_eq!(http_status(&error), Some(500));
+        assert!(!format!("{error:#}").contains("--experimental"));
     }
 
     #[tokio::test]
@@ -1114,10 +1398,40 @@ mod tests {
             .await;
         let cfg = crate::test_support::test_config(&server.url());
 
-        let kind = fetch_kind(&cfg, "service").await.unwrap();
+        let kind = fetch_kind(&cfg, "service", false).await.unwrap();
 
         assert_eq!(kind.kind(), "service");
         assert_eq!(kind.attributes.display_name, "Service");
+        mock.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn fetch_kind_sends_experimental_opt_in() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/api/v2/idp/entity_graph/kinds/code_violation")
+            .match_query(mockito::Matcher::UrlEncoded(
+                "experimental".into(),
+                "true".into(),
+            ))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"data":{"id":"code_violation","attributes":{"release_status":"experimental","attribute_types":{"status":{"dataType":"string","release_status":"experimental"}}}}}"#,
+            )
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+
+        let kind = fetch_kind(&cfg, "code_violation", true).await.unwrap();
+
+        assert_eq!(kind.attributes.release_status, "experimental");
+        assert_eq!(
+            kind.attributes.attribute_types["status"].release_status,
+            "experimental"
+        );
         mock.assert_async().await;
         crate::test_support::cleanup_env();
     }
@@ -1135,7 +1449,7 @@ mod tests {
             .await;
         let cfg = crate::test_support::test_config(&server.url());
 
-        let error = fetch_kind(&cfg, "service").await.unwrap_err();
+        let error = fetch_kind(&cfg, "service", false).await.unwrap_err();
 
         assert!(error
             .to_string()
@@ -1159,7 +1473,36 @@ mod tests {
             .await;
         let cfg = crate::test_support::test_config(&server.url());
 
-        list_kinds(&cfg, true, false, false, false).await.unwrap();
+        list_kinds(&cfg, true, false, false, false, false)
+            .await
+            .unwrap();
+
+        mock.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn list_kinds_sends_experimental_opt_in_for_all() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", KINDS_PATH)
+            .match_query(mockito::Matcher::UrlEncoded(
+                "experimental".into(),
+                "true".into(),
+            ))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"data":[{"id":"code_violation","attributes":{"release_status":"experimental"}}]}"#,
+            )
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+
+        list_kinds(&cfg, true, false, false, false, true)
+            .await
+            .unwrap();
 
         mock.assert_async().await;
         crate::test_support::cleanup_env();
@@ -1186,7 +1529,7 @@ mod tests {
             .await;
         let cfg = crate::test_support::test_config(&server.url());
 
-        describe_kind(&cfg, "service", false).await.unwrap();
+        describe_kind(&cfg, "service", false, false).await.unwrap();
 
         detail.assert_async().await;
         list.assert_async().await;
@@ -1194,17 +1537,90 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn describe_kind_errors_for_unknown_kind() {
+    async fn describe_kind_explains_hidden_experimental_kinds() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        // UEG answers 404 and leaves the kind out of the list unless the request opts in.
+        let detail = server
+            .mock("GET", "/api/v2/idp/entity_graph/kinds/code_violation")
+            .match_query(mockito::Matcher::Missing)
+            .with_status(404)
+            .with_body(r#"{"errors":[{"status":"404","title":"Not Found"}]}"#)
+            .create_async()
+            .await;
+        let list = server
+            .mock("GET", KINDS_PATH)
+            .match_query(mockito::Matcher::Missing)
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[{"id":"service","attributes":{}}]}"#)
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+
+        let error = describe_kind(&cfg, "code_violation", false, false)
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            error.starts_with("failed to describe entity kind \"code_violation\""),
+            "{error}"
+        );
+        assert!(error.contains("passes --experimental"), "{error}");
+        assert!(
+            !error.contains("does not mean the kind is invalid"),
+            "{error}"
+        );
+        detail.assert_async().await;
+        list.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn describe_kind_reports_list_failures_instead_of_curated_guesses() {
         let _guard = crate::test_support::lock_env().await;
         let mut server = mockito::Server::new_async().await;
         let detail = server
-            .mock("GET", "/api/v2/idp/entity_graph/kinds/unknown")
+            .mock("GET", "/api/v2/idp/entity_graph/kinds/service")
             .with_status(404)
             .with_body("not found")
             .create_async()
             .await;
         let list = server
             .mock("GET", KINDS_PATH)
+            .with_status(503)
+            .with_body("kind list unavailable")
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+
+        let error = describe_kind(&cfg, "service", false, false)
+            .await
+            .unwrap_err();
+
+        assert!(format!("{error:#}").contains("failed to list Datadog entity kinds"));
+        assert!(format!("{error:#}").contains("HTTP 503"));
+        detail.assert_async().await;
+        list.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn describe_kind_errors_for_unknown_kind_even_with_opt_in() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let opted_in = || mockito::Matcher::UrlEncoded("experimental".into(), "true".into());
+        let detail = server
+            .mock("GET", "/api/v2/idp/entity_graph/kinds/unknown")
+            .match_query(opted_in())
+            .with_status(404)
+            .with_body("not found")
+            .create_async()
+            .await;
+        let list = server
+            .mock("GET", KINDS_PATH)
+            .match_query(opted_in())
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(r#"{"data":[]}"#)
@@ -1212,11 +1628,19 @@ mod tests {
             .await;
         let cfg = crate::test_support::test_config(&server.url());
 
-        let error = describe_kind(&cfg, "unknown", false).await.unwrap_err();
+        let error = describe_kind(&cfg, "unknown", false, true)
+            .await
+            .unwrap_err()
+            .to_string();
 
-        assert!(error
-            .to_string()
-            .contains("failed to describe entity kind \"unknown\""));
+        assert!(
+            error.contains("failed to describe entity kind \"unknown\""),
+            "{error}"
+        );
+        assert!(
+            error.contains("Passing --experimental did not make it visible"),
+            "{error}"
+        );
         detail.assert_async().await;
         list.assert_async().await;
         crate::test_support::cleanup_env();

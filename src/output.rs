@@ -207,6 +207,7 @@ const CURSOR_POINTERS: &[&str] = &[
     "/meta/after",
     "/meta/next_cursor",
     "/meta/pagination/next_page",
+    "/meta/pagination/next_record_id",
     "/page/next_cursor",
     "/data/next_cursor",
     "/next_cursor",
@@ -355,6 +356,14 @@ pub fn set_command(path: String, flags: ContinuationFlags) {
     }
 }
 
+/// The running command's path as recorded by `set_command`, if any.
+pub fn command_path() -> Option<String> {
+    COMMAND
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|info| info.path.clone()))
+}
+
 #[cfg(feature = "browser")]
 pub fn clear_command() {
     if let Ok(mut guard) = COMMAND.write() {
@@ -431,10 +440,7 @@ fn resolve_metadata(
         meta.count = data.as_array().map(Vec::len);
     }
     if meta.command.is_none() {
-        meta.command = COMMAND
-            .read()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|info| info.path.clone()));
+        meta.command = command_path();
     }
     if meta.next_cursor.is_none() {
         meta.next_cursor = derive_cursor(raw);
@@ -3110,6 +3116,12 @@ mod tests {
         assert_eq!(derive_cursor(&points).as_deref(), Some("tok"));
         let flaky = serde_json::json!({"data": [], "meta": {"pagination": {"next_page": "p2"}}});
         assert_eq!(derive_cursor(&flaky).as_deref(), Some("p2"));
+        let monthly =
+            serde_json::json!({"data": [], "meta": {"pagination": {"next_record_id": "r2"}}});
+        assert_eq!(derive_cursor(&monthly).as_deref(), Some("r2"));
+        let monthly_last =
+            serde_json::json!({"data": [], "meta": {"pagination": {"next_record_id": null}}});
+        assert!(derive_cursor(&monthly_last).is_none());
         let mcp = serde_json::json!({"status": "success", "data": {"next_cursor": "m2", "truncated": true}});
         assert_eq!(derive_cursor(&mcp).as_deref(), Some("m2"));
         assert!(derive_truncated(&mcp));

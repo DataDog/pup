@@ -358,3 +358,126 @@ test('files_json base64 values upload binary image bytes unchanged', async () =>
 		/invalid base64 for file "shot.png"/,
 	);
 });
+
+
+test('notebook mutations confirm using virtual stdin without --yes', async () => {
+	const client = makeSessionClient();
+	for (const [answer, accepted] of [['yes\n', true], ['YES\n', false], ['no\n', false], ['', false]]) {
+		let writes = 0;
+		await withMockFetch(async req => {
+			assert.equal(new URL(req.url).pathname, '/api/v2/notebooks');
+			assert.equal(req.method, 'POST');
+			assert.equal(req.headers.get('prefer'), 'handling=lenient');
+			assert.equal(await req.text(), '# Secret');
+			writes++;
+			return jsonResponse({data: {type: 'notebooks', id: '123'}});
+		}, async () => {
+			const result = await client.run_cli(['notebooks', 'create', '--', '# Secret'], answer, undefined);
+			assert.equal(result.exit_code, 0, result.stderr);
+			assert.match(result.stderr, /Type 'yes' to confirm/);
+			assert.equal(writes, accepted ? 1 : 0);
+			if (accepted) assert.equal(JSON.parse(result.stdout).data.id, '123');
+			else assert.equal(result.stdout, '');
+		});
+	}
+});
+
+
+test('notebook stdin payloads require --yes instead of reusing confirmation text', async () => {
+	const client = makeSessionClient();
+	await withMockFetch(async () => {
+		assert.fail('stdin confirmation must not send a write');
+	}, async () => {
+		for (const args of [
+			['create'],
+			['replace', '123'],
+			['append', '123'],
+			['create', '--file', '-'],
+			['create', '--private', '--file', '-'],
+			['replace', '123', '--file', '-'],
+			['append', '123', '--file-json', '-'],
+			['remove', '123', '--file-json', '-'],
+			['edit', '123', '--file-json', '-'],
+			['edit', '123', '--base', '-', '--', 'old', 'new'],
+			['update', '123', '--file', '-'],
+			['tasks', 'update', '123', 'task_1', '--file', '-'],
+			['widgets', 'update', '123', 'widget_1', '--file', '-'],
+		]) {
+			const result = await client.run_cli(['notebooks', ...args], 'yes\n# Body', undefined);
+			assert.notEqual(result.exit_code, 0, JSON.stringify(args));
+			assert.match(result.stderr, /requires --yes/);
+			assert.doesNotMatch(result.stderr, /Type 'yes' to confirm/);
+			assert.equal(result.stdout, '');
+		}
+	});
+});
+
+
+test('private notebook creation validates the policy before writing content', async () => {
+	const client = makeSessionClient();
+	const steps = [];
+	await withMockFetch(async req => {
+		const pathname = new URL(req.url).pathname;
+		if (pathname === '/api/v2/current_user') {
+			steps.push('current_user');
+			return jsonResponse({data: {attributes: {uuid: 'user-42'}}});
+		}
+		if (pathname === '/api/v2/notebooks') {
+			steps.push('empty_create');
+			assert.deepEqual(await req.json(), {data: {type: 'notebooks', attributes: {title: '', markdown: ''}}});
+			return jsonResponse({data: {type: 'notebooks', id: '98765'}});
+		}
+		if (pathname === '/api/v2/restriction_policy/notebook:98765') {
+			steps.push('restrict');
+			const policy = await req.json();
+			assert.deepEqual(policy.data.attributes.bindings, [{relation: 'editor', principals: ['user:user-42']}]);
+			return jsonResponse(policy);
+		}
+		assert.equal(pathname, '/api/v2/notebooks/98765');
+		steps.push('initialize');
+		assert.equal(await req.text(), '# Secret');
+		return jsonResponse({data: {type: 'notebooks', id: '98765'}});
+	}, async () => {
+		const result = await client.run_cli(['--yes', 'notebooks', 'create', '--private', '--', '# Secret']);
+		assert.equal(result.exit_code, 0, result.stderr);
+		assert.deepEqual(steps, ['current_user', 'empty_create', 'restrict', 'initialize']);
+	});
+});
+
+test('declining private notebook creation makes no requests', async () => {
+	const client = makeSessionClient();
+	await withMockFetch(async () => assert.fail('declined private creation must not send requests'), async () => {
+		const result = await client.run_cli(['notebooks', 'create', '--private', '--title', 'Secret'], 'no\n');
+		assert.equal(result.exit_code, 0, result.stderr);
+		assert.match(result.stderr, /Operation cancelled/);
+		assert.equal(result.stdout, '');
+	});
+});
+
+
+test('declining task writes makes no requests', async () => {
+    const client = makeSessionClient();
+    await withMockFetch(async () => assert.fail('declined task writes must not send requests'), async () => {
+        for (const args of [
+            ['check', '123', 'task_1'],
+            ['uncheck', '123', 'task_1'],
+            ['update', '123', 'task_1', '--text', 'Changed'],
+        ]) {
+            const result = await client.run_cli(['notebooks', 'tasks', ...args], 'no\n');
+            assert.equal(result.exit_code, 0, result.stderr);
+            assert.match(result.stderr, /Operation cancelled/);
+            assert.equal(result.stdout, '');
+        }
+    });
+});
+
+
+test('declining guarded prose edits makes no requests', async () => {
+    const client = makeSessionClient();
+    await withMockFetch(async () => assert.fail('declined edits must not send requests'), async () => {
+        const result = await client.run_cli(['notebooks', 'edit', '123', '--', 'old', 'new'], 'no\n');
+        assert.equal(result.exit_code, 0, result.stderr);
+        assert.match(result.stderr, /Operation cancelled/);
+        assert.equal(result.stdout, '');
+    });
+});

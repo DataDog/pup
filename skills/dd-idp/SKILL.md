@@ -31,7 +31,6 @@ the user has.
 | Which services need ownership or standards cleanup? | Platform engineer | [Ownership gaps](references/recipes.md#which-services-are-missing-a-primary-owner) and [scorecard levels](references/recipes.md#which-services-are-below-our-scorecard-target) |
 | Which public endpoints lack protections, and who owns them? | Security engineer | [API posture](references/recipes.md#which-public-endpoints-need-security-attention) |
 | Which services and owners need to act on this vulnerability advisory? | Security engineer | [Advisory to owners](references/recipes.md#which-services-and-owners-are-affected-by-this-advisory) |
-| Which Terraform workspaces have drift, and where is their configuration? | Platform engineer | [Terraform drift](references/recipes.md#which-terraform-workspaces-have-drift) |
 
 Connect resources only through returned relationships; sharing a repository or
 a similar name does not establish service impact.
@@ -57,7 +56,9 @@ a similar name does not establish service impact.
    ```
 
    Add `--include-low-level` when looking for infrastructure kinds such as pods
-   or containers.
+   or hosts. UEG hides kinds, fields, and relations it marks experimental unless
+   a command passes `--experimental`, which UEG honors only in Datadog's
+   dogfooding organizations; see [experimental kinds](references/recipes.md#experimental-kinds).
 
 2. Describe a candidate kind to discover attribute names and types, supported
    filters, and relations with their target kinds:

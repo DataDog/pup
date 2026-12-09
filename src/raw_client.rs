@@ -348,6 +348,7 @@ pub async fn raw_get(
         .header("User-Agent", useragent::get())
         .send()
         .await?;
+    crate::rate_limit::store_last(crate::rate_limit::extract_from_headers(resp.headers()));
     if !resp.status().is_success() {
         let status = resp.status();
         let headers = resp.headers().clone();
@@ -1046,6 +1047,74 @@ mod tests {
             .await
             .expect("raw_get with JSON body should succeed");
         assert_eq!(resp["data"]["id"], "12345");
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_raw_get_captures_rate_limit_headers_on_success() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _mock = server
+            .mock("GET", "/api/v1/rate-limited")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_header("X-RateLimit-Limit", "100")
+            .with_header("X-RateLimit-Remaining", "99")
+            .with_body(r#"{"ok": true}"#)
+            .create_async()
+            .await;
+        crate::rate_limit::store_last(None);
+        super::raw_get(&cfg, "/api/v1/rate-limited", &[])
+            .await
+            .expect("raw_get should succeed");
+        let info = crate::rate_limit::take_last_captured().expect("headers captured");
+        assert_eq!(info.limit.as_deref(), Some("100"));
+        assert_eq!(info.remaining.as_deref(), Some("99"));
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_raw_get_captures_rate_limit_headers_on_error() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _mock = server
+            .mock("GET", "/api/v1/rate-limited")
+            .with_status(400)
+            .with_header("X-RateLimit-Remaining", "7")
+            .with_body(r#"{"errors": ["bad"]}"#)
+            .create_async()
+            .await;
+        crate::rate_limit::store_last(None);
+        assert!(super::raw_get(&cfg, "/api/v1/rate-limited", &[])
+            .await
+            .is_err());
+        let info = crate::rate_limit::take_last_captured().expect("headers captured");
+        assert_eq!(info.remaining.as_deref(), Some("7"));
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_raw_get_without_rate_limit_headers_clears_capture() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _mock = server
+            .mock("GET", "/api/v1/plain")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"ok": true}"#)
+            .create_async()
+            .await;
+        crate::rate_limit::store_last(Some(crate::rate_limit::RateLimitInfo {
+            limit: Some("stale".into()),
+            ..Default::default()
+        }));
+        super::raw_get(&cfg, "/api/v1/plain", &[])
+            .await
+            .expect("raw_get should succeed");
+        assert!(crate::rate_limit::take_last_captured().is_none());
         cleanup_env();
     }
 

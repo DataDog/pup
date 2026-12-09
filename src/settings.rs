@@ -144,6 +144,17 @@ impl Config {
     /// Flag overrides are applied by the caller after this returns.
     #[cfg(not(feature = "browser"))]
     pub fn from_env() -> Result<Self> {
+        Self::load_settings(true)
+    }
+
+    /// Load ordinary settings without consulting saved sessions or credentials.
+    #[cfg(not(feature = "browser"))]
+    pub fn without_credentials() -> Result<Self> {
+        Self::load_settings(false)
+    }
+
+    #[cfg(not(feature = "browser"))]
+    fn load_settings(resolve_credentials: bool) -> Result<Self> {
         let file_cfg = load_config_file().unwrap_or_default();
 
         let access_token = env_or("DD_ACCESS_TOKEN", file_cfg.access_token);
@@ -170,6 +181,7 @@ impl Config {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     org.as_deref()
+                        .filter(|_| resolve_credentials)
                         .and_then(crate::auth::storage::find_session_site)
                 }
                 #[cfg(target_arch = "wasm32")]
@@ -190,7 +202,7 @@ impl Config {
                 // named org never keeps the no-org session's site.
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    if org.is_none() {
+                    if resolve_credentials && org.is_none() {
                         crate::auth::storage::find_default_session_site()
                     } else {
                         None
@@ -212,7 +224,11 @@ impl Config {
 
         // If no token from env/file, try loading from keychain/storage (where `pup auth login` saves)
         #[cfg(not(target_arch = "wasm32"))]
-        let access_token = access_token.or_else(|| load_token_from_storage(&site, org.as_deref()));
+        let access_token = access_token.or_else(|| {
+            resolve_credentials
+                .then(|| load_token_from_storage(&site, org.as_deref()))
+                .flatten()
+        });
 
         let cfg = Config {
             api_key: env_or("DD_API_KEY", file_cfg.api_key),

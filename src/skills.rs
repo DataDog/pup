@@ -136,10 +136,10 @@ pub static SKILLS: &[SkillEntry] = &[
         files: &[],
     },
     SkillEntry {
-        name: "dd-gpu-benchmarks",
-        description: "GPU Monitoring inference benchmarks - load-test a model endpoint, wait for runs, and compare results.",
+        name: "dd-inference-benchmarks",
+        description: "Inference benchmarks (GPU Monitoring) - load-test a model endpoint, wait for runs, compare results, and replay uploaded traces.",
         entry_type: "skill",
-        content: include_str!("../skills/dd-gpu-benchmarks/SKILL.md"),
+        content: include_str!("../skills/dd-inference-benchmarks/SKILL.md"),
         platform: "",
         files: &[],
     },

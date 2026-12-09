@@ -49,10 +49,10 @@ Unit tests co-located with source code using `#[cfg(test)]` modules:
 
 ```
 src/auth/        # Authentication logic
-src/client.rs    # Datadog API client wrapper
-src/settings.rs  # Configuration loading and precedence
-src/output.rs    # Output rendering and printing
-src/util.rs      # Utilities (time, validation)
+src/sdk_client.rs # Datadog SDK client construction and middlewares
+src/settings.rs   # Configuration loading and precedence
+src/output.rs     # Output rendering and printing
+src/util_ext.rs   # Utilities (JSON file loading, time parsing, diffs)
 src/commands/    # Command implementations
 ```
 

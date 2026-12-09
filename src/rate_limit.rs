@@ -1,7 +1,7 @@
 //! Datadog `X-RateLimit-*` response header capture and readable 429 reporting,
 //! plus readable 403 reporting for endpoints gated per organization.
 //!
-//! Typed SDK commands discard response headers; middleware in `client.rs` captures
+//! Typed SDK commands discard response headers; middleware in `sdk_client.rs` captures
 //! rate-limit metadata so 429 errors can name the throttling rule.
 
 use std::cell::Cell;

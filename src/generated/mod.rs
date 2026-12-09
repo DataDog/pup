@@ -26,11 +26,6 @@ use crate::config::Config;
 /// for new commands.
 #[derive(clap::Subcommand)]
 pub enum GeneratedCommand {
-    /// Manage action resources
-    Action {
-        #[command(subcommand)]
-        action: action::Command,
-    },
     /// Manage datastores resources
     Datastores {
         #[command(subcommand)]
@@ -50,7 +45,6 @@ pub enum GeneratedCommand {
 
 pub async fn run(cfg: &Config, command: GeneratedCommand) -> Result<()> {
     match command {
-        GeneratedCommand::Action { action } => action::run(cfg, action).await,
         GeneratedCommand::Datastores { action } => datastores::run(cfg, action).await,
         GeneratedCommand::DomainAllowlist { action } => domain_allowlist::run(cfg, action).await,
         GeneratedCommand::SensitiveDataScanner { action } => {

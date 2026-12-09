@@ -1034,6 +1034,21 @@ pup obs-pipelines diff <pipeline-id> pipeline.json --only data.attributes.config
 pup obs-pipelines diff <pipeline-id> pipeline.json --ignore data.attributes.updated_at
 ```
 
+## Action Connections
+
+Connections can be managed through either `pup action connections` or
+`pup workflows connections`, with the same arguments and behavior.
+
+```bash
+pup action connections get <connection-id>
+pup action connections create --file=connection.json
+pup action connections update <connection-id> --file=connection.json
+pup action connections delete <connection-id>
+```
+
+With OAuth2, writes require `pup auth login --extra-scopes connections_write`.
+API and application keys require Actions API access.
+
 ## Workflows
 
 ### Get a Workflow

@@ -1,15 +1,15 @@
 ---
-name: dd-gpu-benchmarks
-description: GPU Monitoring inference benchmarks - load-test a model endpoint, wait for runs, and compare results.
+name: dd-inference-benchmarks
+description: Inference benchmarks (GPU Monitoring) - load-test a model endpoint, wait for runs, compare results, and replay uploaded traces.
 metadata:
   version: "1.0.0"
   author: datadog-labs
   repository: https://github.com/datadog-labs/agent-skills
-  tags: datadog,gpu,inference,benchmarks,llm,vllm,sglang,dynamo,dd-gpu-benchmarks
+  tags: datadog,gpu,inference,benchmarks,llm,vllm,sglang,dynamo,dd-inference-benchmarks
   alwaysApply: "false"
 ---
 
-# Datadog GPU Inference Benchmarks
+# Datadog Inference Benchmarks
 
 Load-test an OpenAI-compatible inference endpoint with AIPerf, from Datadog's benchmark cluster or your own Kubernetes cluster, and read the results. Use this skill to answer "how fast is my endpoint?", "did this change make it faster?", and "how many concurrent users can it serve within my latency targets?".
 
@@ -35,10 +35,10 @@ Runs and sweeps send real traffic to the endpoint, and can load a production mod
 ## Find existing benchmarks
 
 ```bash
-pup gpu benchmarks list
-pup gpu benchmarks list --deployment-name llama-70b-vllm --deployment-env prod
-pup gpu benchmarks get <benchmark-id>
-pup gpu benchmarks runs list <benchmark-id>
+pup inference benchmarks list
+pup inference benchmarks list --deployment-name llama-70b-vllm --deployment-env prod
+pup inference benchmarks get <benchmark-id>
+pup inference benchmarks runs list <benchmark-id>
 ```
 
 ## Create a benchmark
@@ -50,7 +50,7 @@ cat > endpoint.json <<'EOF'
 {"url": "https://llm-gateway.example.com/v1", "model": "meta-llama/Llama-3.1-70B-Instruct", "streaming": true,
  "headers": [{"name": "Authorization", "value": "Bearer <token>"}]}
 EOF
-pup gpu benchmarks test-connection --file endpoint.json
+pup inference benchmarks test-connection --file endpoint.json
 ```
 
 Then create the benchmark. `endpoint` is required; everything else has defaults:
@@ -67,7 +67,7 @@ cat > benchmark.json <<'EOF'
   "deployment": {"source": "vllm", "tag_key": "service", "name": "llama-70b-vllm", "env": "prod"}
 }
 EOF
-pup gpu benchmarks create --file benchmark.json
+pup inference benchmarks create --file benchmark.json
 ```
 
 - Header values are write-only: responses list header names only.
@@ -78,8 +78,8 @@ pup gpu benchmarks create --file benchmark.json
 ## Run and wait
 
 ```bash
-pup gpu benchmarks runs start <benchmark-id> --idempotency-key vllm-0.6.3-upgrade
-pup gpu benchmarks runs wait <run-id> --timeout 30m
+pup inference benchmarks runs start <benchmark-id> --idempotency-key vllm-0.6.3-upgrade
+pup inference benchmarks runs wait <run-id> --timeout 30m
 ```
 
 `wait` returns once the run is `completed`, `failed`, `invalid`, `timeout` or `cancelled`. Check `status` and `reason` before reading results.
@@ -97,12 +97,14 @@ The run also has snapshots of what it ran: `endpoint`, `workload`, `targets`, `d
 
 ## Compare two runs
 
-1. Check that they are comparable: the same `endpoint`, `workload` and `targets` in both snapshots. If `deployment_config` differs, that difference is what you are measuring (for example a new engine version).
-2. For each metric, compute the relative change: `(new - old) / old`. For latencies lower is better; for throughputs higher is better.
-3. Before calling a latency change a regression or an improvement, check that it is beyond noise. Use Welch's t-test at 95% on `mean`, `std` and `successful_request_count`:
-   - `se = sqrt(std_a² / n_a + std_b² / n_b)` and `t = |mean_a - mean_b| / se`.
-   - The difference is significant when `t > 1.96` (with more than about 100 requests per run).
-   - Percentile moves without a significant mean change are usually noise.
+```bash
+# With the benchmark's baseline, or its previous run with the same settings
+pup inference benchmarks runs compare <run-id>
+# With any run of the org, for example a hosted API with the same workload
+pup inference benchmarks runs compare <run-id> --with <other-run-id>
+```
+
+The response leads with a `verdict` (`improvement`, `regression`, `neutral` or `not_comparable`) and `comparability`, then the settings that differ and each metric's delta with a noise marker (Welch's t-test where the stats allow). Trust the verdict over your own arithmetic, and report the settings that differ: when `deployment_config` differs (for example a new engine version), that difference is what was measured. `sweeps compare <sweep-id> [--with <sweep-id>]` does the same for each step of a sweep, at the same concurrency.
 
 ## Find the highest load within targets
 
@@ -110,14 +112,27 @@ A sweep runs the benchmark once per concurrency level. It needs the benchmark to
 
 ```bash
 # The highest concurrency where at least 95% of requests meet the targets
-pup gpu benchmarks sweeps start <benchmark-id> --kind search --max-concurrency 64 --idempotency-key capacity-1
+pup inference benchmarks sweeps start <benchmark-id> --kind search --max-concurrency 64 --idempotency-key capacity-1
 # Throughput and latency at fixed levels
-pup gpu benchmarks sweeps start <benchmark-id> --kind curve --concurrency-levels 1,4,16,32,64
+pup inference benchmarks sweeps start <benchmark-id> --kind curve --concurrency-levels 1,4,16,32,64
 
-pup gpu benchmarks sweeps get <sweep-id>
+pup inference benchmarks sweeps get <sweep-id>
 ```
 
 `sweeps get` returns `steps` (`concurrency`, `status`, `passed`, `summary` for each) and the `result`: `found` with the `concurrency`, `reached_max` when every level passed, or `none` when even the lowest failed. A sweep runs its steps one after another, so it takes several run durations. Poll `sweeps get` rather than waiting on each run.
+
+## Replay your own traffic
+
+Benchmarks can replay Mooncake or Weka traces instead of synthetic prompts. Upload them as a dataset, in parts of JSONL records (optionally gzipped, at most 64 MiB each, up to 16 parts), then complete it:
+
+```bash
+echo '{"name": "Production chat traffic", "format": "mooncake_trace"}' > dataset.json
+pup inference benchmarks datasets create --file dataset.json
+pup inference benchmarks datasets upload <dataset-id> --part 1 --file part-1.jsonl.gz
+pup inference benchmarks datasets complete <dataset-id> --part-count 1
+```
+
+Then set `workload.dataset.dataset_id` on the benchmark. Uploading again replaces a part; a completed dataset can't change. The content is never returned: `datasets get` shows its metadata only.
 
 ## Errors
 

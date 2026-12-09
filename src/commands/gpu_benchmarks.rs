@@ -235,6 +235,25 @@ pub async fn runs_cancel(cfg: &Config, run_id: &str) -> Result<()> {
     formatter::output(cfg, &data)
 }
 
+/// Compares a run with `with`, or without it with its benchmark's baseline or
+/// previous comparable run.
+pub async fn runs_compare(cfg: &Config, run_id: &str, with: Option<String>) -> Result<()> {
+    let path = format!("{BASE}/runs/{}/compare", enc(run_id));
+    let query: Vec<(&str, &str)> = with.as_deref().map(|w| ("with", w)).into_iter().collect();
+    let data = request(cfg, "GET", &path, &query, None, &[]).await?;
+    formatter::output(cfg, &data)
+}
+
+/// Declares how a hosted endpoint was configured during a run. Sending it
+/// again replaces it.
+pub async fn runs_update_endpoint_config(cfg: &Config, run_id: &str, file: &str) -> Result<()> {
+    let attributes: Value = util::read_json_file(file)?;
+    let body = document("gpu_benchmark_endpoint_configs", None, attributes);
+    let path = format!("{BASE}/runs/{}/endpoint_config", enc(run_id));
+    let data = request(cfg, "PUT", &path, &[], Some(body), &[]).await?;
+    formatter::output(cfg, &data)
+}
+
 fn run_status(run: &Value) -> Option<&str> {
     run["data"]["attributes"]["status"].as_str()
 }
@@ -252,7 +271,7 @@ pub async fn runs_wait(cfg: &Config, run_id: &str, timeout: &str, interval: &str
             return formatter::output(cfg, &run);
         }
         if timer.elapsed().saturating_add(interval) > timeout {
-            bail!("run {run_id} still {status} after the --timeout; wait again or check it with `pup gpu benchmarks runs get {run_id}`");
+            bail!("run {run_id} still {status} after the --timeout; wait again or check it with `pup inference benchmarks runs get {run_id}`");
         }
         util_ext::sleep(interval).await;
     }
@@ -308,6 +327,117 @@ pub async fn sweeps_start(
 pub async fn sweeps_cancel(cfg: &Config, sweep_id: &str) -> Result<()> {
     let path = format!("{BASE}/sweeps/{}/cancel", enc(sweep_id));
     let data = request(cfg, "POST", &path, &[], None, &[]).await?;
+    formatter::output(cfg, &data)
+}
+
+/// Compares each step of a sweep with the step of `with` at the same
+/// concurrency, or without it with each step's baseline or previous run.
+pub async fn sweeps_compare(cfg: &Config, sweep_id: &str, with: Option<String>) -> Result<()> {
+    let path = format!("{BASE}/sweeps/{}/compare", enc(sweep_id));
+    let query: Vec<(&str, &str)> = with.as_deref().map(|w| ("with", w)).into_iter().collect();
+    let data = request(cfg, "GET", &path, &query, None, &[]).await?;
+    formatter::output(cfg, &data)
+}
+
+// ---- Datasets ----
+
+pub async fn datasets_list(cfg: &Config, page_size: u64, offset: u64) -> Result<()> {
+    let limit = page_size.to_string();
+    let off = offset.to_string();
+    let query = [
+        ("page[limit]", limit.as_str()),
+        ("page[offset]", off.as_str()),
+    ];
+    let path = format!("{BASE}/datasets");
+    let data = request(cfg, "GET", &path, &query, None, &[]).await?;
+    formatter::output_with_meta(cfg, &data, &list_meta(&data, page_size, offset))
+}
+
+pub async fn datasets_get(cfg: &Config, dataset_id: &str) -> Result<()> {
+    let path = format!("{BASE}/datasets/{}", enc(dataset_id));
+    let data = request(cfg, "GET", &path, &[], None, &[]).await?;
+    formatter::output(cfg, &data)
+}
+
+pub async fn datasets_create(cfg: &Config, file: &str) -> Result<()> {
+    let attributes: Value = util::read_json_file(file)?;
+    let body = document("gpu_benchmark_datasets", None, attributes);
+    let path = format!("{BASE}/datasets");
+    let data = request(cfg, "POST", &path, &[], Some(body), &[]).await?;
+    formatter::output(cfg, &data)
+}
+
+pub async fn datasets_delete(cfg: &Config, dataset_id: &str) -> Result<()> {
+    if !util_ext::confirm_destructive(
+        cfg,
+        &format!("Delete GPU benchmark dataset {dataset_id} and its content?"),
+    )? {
+        return Ok(());
+    }
+    let path = format!("{BASE}/datasets/{}", enc(dataset_id));
+    request(cfg, "DELETE", &path, &[], None, &[]).await?;
+    eprintln!("Deleted GPU benchmark dataset {dataset_id}");
+    Ok(())
+}
+
+/// A `multipart/form-data` body with the file as its `file` field, and its
+/// content type.
+fn multipart_file(file: &str) -> Result<(Vec<u8>, String)> {
+    let content = util_ext::read_file_bytes(file)
+        .map_err(|e| anyhow::anyhow!("failed to read '{file}': {e}"))?;
+    let filename = std::path::Path::new(file)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow::anyhow!("file path '{file}' contains non-UTF-8 characters"))?;
+    // A random boundary can't collide with the file's content.
+    let boundary = uuid::Uuid::new_v4().simple().to_string();
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; \
+         filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(&content);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    Ok((body, format!("multipart/form-data; boundary={boundary}")))
+}
+
+/// Uploads one part of a dataset: JSONL records, optionally gzipped. Sending a
+/// part again replaces it.
+pub async fn datasets_upload(cfg: &Config, dataset_id: &str, part: u32, file: &str) -> Result<()> {
+    if !(1..=16).contains(&part) {
+        bail!("--part must be from 1 to 16, got {part}");
+    }
+    let (body, content_type) = multipart_file(file)?;
+    let path = format!("{BASE}/datasets/{}/parts/{part}", enc(dataset_id));
+    let resp = raw_client::raw_request(
+        cfg,
+        "PUT",
+        &path,
+        &[],
+        Some(body),
+        Some(&content_type),
+        JSONAPI,
+        &[],
+    )
+    .await?;
+    let data: Value = serde_json::from_slice(&resp.bytes)
+        .map_err(|e| anyhow::anyhow!("failed to parse PUT {path} response: {e}"))?;
+    formatter::output(cfg, &data)
+}
+
+/// Ends a dataset's upload once parts 1 to `part_count` are uploaded. The
+/// dataset is then ready and can no longer change.
+pub async fn datasets_complete(cfg: &Config, dataset_id: &str, part_count: u32) -> Result<()> {
+    if !(1..=16).contains(&part_count) {
+        bail!("--part-count must be from 1 to 16, got {part_count}");
+    }
+    let body = document(
+        "gpu_benchmark_datasets",
+        Some(dataset_id),
+        json!({ "part_count": part_count }),
+    );
+    let path = format!("{BASE}/datasets/{}/complete", enc(dataset_id));
+    let data = request(cfg, "POST", &path, &[], Some(body), &[]).await?;
     formatter::output(cfg, &data)
 }
 
@@ -713,6 +843,255 @@ mod tests {
             .create_async()
             .await;
         assert!(sweeps_list(&cfg, ID).await.is_err());
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_runs_compare_with_another_run() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let mock = server
+            .mock("GET", format!("{BASE}/runs/{ID}/compare").as_str())
+            .match_query(Matcher::UrlEncoded("with".into(), "r2".into()))
+            .with_status(200)
+            .with_body(r#"{"data":{"type":"gpu_benchmark_run_comparisons","attributes":{"verdict":"neutral"}}}"#)
+            .create_async()
+            .await;
+        let result = runs_compare(&cfg, ID, Some("r2".into())).await;
+        assert!(result.is_ok(), "runs compare failed: {:?}", result.err());
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_runs_compare_without_with_sends_no_query() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let mock = server
+            .mock("GET", format!("{BASE}/runs/{ID}/compare").as_str())
+            .match_query(Matcher::Missing)
+            .with_status(404)
+            .with_body(r#"{"errors":[{"title":"no run to compare with"}]}"#)
+            .create_async()
+            .await;
+        assert!(runs_compare(&cfg, ID, None).await.is_err());
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_runs_update_endpoint_config_puts_a_document() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let file = write_json(
+            "endpoint-config",
+            json!({ "source": "declared", "engine": "vllm" }),
+        );
+        let mock = server
+            .mock("PUT", format!("{BASE}/runs/{ID}/endpoint_config").as_str())
+            .match_header("content-type", JSONAPI)
+            .match_body(Matcher::PartialJson(json!({ "data": {
+                "type": "gpu_benchmark_endpoint_configs",
+                "attributes": { "source": "declared", "engine": "vllm" },
+            } })))
+            .with_status(200)
+            .with_body(run_body("completed"))
+            .create_async()
+            .await;
+        let result = runs_update_endpoint_config(&cfg, ID, &file).await;
+        assert!(
+            result.is_ok(),
+            "update-endpoint-config failed: {:?}",
+            result.err()
+        );
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_runs_update_endpoint_config_missing_file() {
+        let _lock = lock_env().await;
+        let server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        assert!(
+            runs_update_endpoint_config(&cfg, ID, "/nonexistent/endpoint-config.json")
+                .await
+                .is_err()
+        );
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_sweeps_compare() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let mock = server
+            .mock("GET", "/api/v2/gpu/benchmarks/sweeps/s1/compare")
+            .match_query(Matcher::UrlEncoded("with".into(), "s2".into()))
+            .with_status(200)
+            .with_body(r#"{"data":{"type":"gpu_benchmark_sweep_comparisons","attributes":{}}}"#)
+            .create_async()
+            .await;
+        let result = sweeps_compare(&cfg, "s1", Some("s2".into())).await;
+        assert!(result.is_ok(), "sweeps compare failed: {:?}", result.err());
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_datasets_list_sends_paging() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let mock = server
+            .mock("GET", format!("{BASE}/datasets").as_str())
+            .match_query(Matcher::AllOf(vec![
+                Matcher::UrlEncoded("page[limit]".into(), "50".into()),
+                Matcher::UrlEncoded("page[offset]".into(), "0".into()),
+            ]))
+            .with_status(200)
+            .with_body(r#"{"data":[],"meta":{"count":0}}"#)
+            .create_async()
+            .await;
+        let result = datasets_list(&cfg, 50, 0).await;
+        assert!(result.is_ok(), "datasets list failed: {:?}", result.err());
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_datasets_create_and_get() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let file = write_json(
+            "dataset",
+            json!({ "name": "chat", "format": "mooncake_trace" }),
+        );
+        let body = r#"{"data":{"id":"d1","type":"gpu_benchmark_datasets","attributes":{"status":"uploading"}}}"#;
+        let create = server
+            .mock("POST", format!("{BASE}/datasets").as_str())
+            .match_body(Matcher::PartialJson(json!({ "data": {
+                "type": "gpu_benchmark_datasets",
+                "attributes": { "format": "mooncake_trace" },
+            } })))
+            .with_status(201)
+            .with_body(body)
+            .create_async()
+            .await;
+        let get = server
+            .mock("GET", format!("{BASE}/datasets/d1").as_str())
+            .with_status(200)
+            .with_body(body)
+            .create_async()
+            .await;
+        assert!(datasets_create(&cfg, &file).await.is_ok());
+        assert!(datasets_get(&cfg, "d1").await.is_ok());
+        create.assert_async().await;
+        get.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_datasets_delete_in_use_conflict() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let mut cfg = test_config(&server.url());
+        cfg.auto_approve = true;
+        let mock = server
+            .mock("DELETE", format!("{BASE}/datasets/d1").as_str())
+            .with_status(409)
+            .with_body(r#"{"errors":[{"title":"a benchmark uses the dataset"}]}"#)
+            .create_async()
+            .await;
+        assert!(datasets_delete(&cfg, "d1").await.is_err());
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_datasets_upload_sends_the_file_as_multipart() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let path = std::env::temp_dir().join(format!(
+            "pup-gpu-benchmarks-part-{}.jsonl",
+            std::process::id()
+        ));
+        std::fs::write(&path, "{\"timestamp\": 0, \"input_length\": 512}\n").unwrap();
+        let mock = server
+            .mock("PUT", format!("{BASE}/datasets/d1/parts/2").as_str())
+            .match_header(
+                "content-type",
+                Matcher::Regex("^multipart/form-data; boundary=[0-9a-f]{32}$".into()),
+            )
+            .match_body(Matcher::AllOf(vec![
+                Matcher::Regex(r#"name="file"; filename="pup-gpu-benchmarks-part-"#.into()),
+                Matcher::Regex(r#"\{"timestamp": 0, "input_length": 512\}"#.into()),
+            ]))
+            .with_status(200)
+            .with_body(r#"{"data":{"id":"d1:2","type":"gpu_benchmark_dataset_parts","attributes":{"part":2}}}"#)
+            .create_async()
+            .await;
+        let result = datasets_upload(&cfg, "d1", 2, path.to_str().unwrap()).await;
+        assert!(result.is_ok(), "datasets upload failed: {:?}", result.err());
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_datasets_upload_rejects_a_bad_part_before_sending() {
+        let _lock = lock_env().await;
+        let server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        for part in [0, 17] {
+            let err = datasets_upload(&cfg, "d1", part, "part.jsonl")
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("from 1 to 16"), "{err}");
+        }
+        assert!(datasets_upload(&cfg, "d1", 1, "/nonexistent/part.jsonl")
+            .await
+            .is_err());
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_datasets_complete_sends_the_part_count() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let mock = server
+            .mock("POST", format!("{BASE}/datasets/d1/complete").as_str())
+            .match_body(Matcher::Json(json!({ "data": {
+                "id": "d1",
+                "type": "gpu_benchmark_datasets",
+                "attributes": { "part_count": 3 },
+            } })))
+            .with_status(200)
+            .with_body(r#"{"data":{"id":"d1","type":"gpu_benchmark_datasets","attributes":{"status":"ready"}}}"#)
+            .create_async()
+            .await;
+        let result = datasets_complete(&cfg, "d1", 3).await;
+        assert!(
+            result.is_ok(),
+            "datasets complete failed: {:?}",
+            result.err()
+        );
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_datasets_complete_rejects_a_bad_part_count() {
+        let _lock = lock_env().await;
+        let server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        assert!(datasets_complete(&cfg, "d1", 0).await.is_err());
         cleanup_env();
     }
 }

@@ -406,16 +406,6 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["rum_apps_read"],
     },
     RequiredPermission {
-        command: "rum timeseries aggregate",
-        operator: Some(Operator::Or),
-        permissions: &["rum_apps_read"],
-    },
-    RequiredPermission {
-        command: "rum timeseries query",
-        operator: Some(Operator::Or),
-        permissions: &["rum_apps_read"],
-    },
-    RequiredPermission {
         command: "security dynamic-severity affecting",
         operator: Some(Operator::Or),
         permissions: &["security_monitoring_critical_assets_read"],

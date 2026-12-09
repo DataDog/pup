@@ -161,6 +161,8 @@ Use kind discovery before writing flexible cross-entity queries:
 # Curated kind index; add --all for the filtered live server inventory.
 pup idp kinds list
 pup idp kinds list --all --include-custom
+# Experimental kinds, honored only for Datadog dogfooding organizations.
+pup idp kinds list --all --experimental
 
 # Live fields, relations, operators, examples, and caveats for one kind.
 pup idp kinds describe service
@@ -188,6 +190,9 @@ commands build that kind scope from `--filter-kind`; `search` wraps `--query`
 in parentheses so `OR` alternatives cannot escape the kind. `--field` selects
 attributes and `--include` expands relations. Output is normalized and bounded
 for agents by default; pass `--raw` for the original JSON:API response.
+UEG hides kinds, fields, and relations it marks experimental; the `kinds` and
+`entities` commands send UEG's opt-in with `--experimental`, which UEG honors
+only for Datadog dogfooding organizations.
 
 ### Pagination
 

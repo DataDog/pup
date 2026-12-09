@@ -4,6 +4,7 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::entity_kinds::{kind_request_error, EXPERIMENTAL_QUERY};
 use super::entity_query::{
     normalize_order_by, raw_response_metadata, validate_limit, validate_query_scope, MAX_PAGE_LIMIT,
 };
@@ -25,6 +26,7 @@ pub struct EntityAggregateOptions {
     pub order_by: Vec<String>,
     pub limit: usize,
     pub cursor: Option<String>,
+    pub experimental: bool,
     pub raw: bool,
 }
 
@@ -34,9 +36,10 @@ pub async fn facets(
     fields: Vec<String>,
     limit: usize,
     cursor: Option<String>,
+    experimental: bool,
     raw: bool,
 ) -> Result<()> {
-    validate_query_scope(query)?;
+    let kind = validate_query_scope(query)?;
     validate_limit("limit", limit, MAX_PAGE_LIMIT)?;
     let fields = required_names(fields, "facet")?;
     let mut params = vec![
@@ -47,13 +50,24 @@ pub async fn facets(
     if let Some(cursor) = cursor.as_ref().filter(|cursor| !cursor.trim().is_empty()) {
         params.push(("page[cursor]".into(), cursor.clone()));
     }
+    if experimental {
+        let (key, value) = EXPERIMENTAL_QUERY;
+        params.push((key.into(), value.into()));
+    }
     let refs: Vec<_> = params
         .iter()
         .map(|(key, value)| (key.as_str(), value.as_str()))
         .collect();
     let response = raw_client::raw_get(cfg, FACETS_PATH, &refs)
         .await
-        .context("failed to facet Datadog entities")?;
+        .map_err(|error| {
+            kind_request_error(
+                error,
+                "failed to facet Datadog entities",
+                &kind,
+                experimental,
+            )
+        })?;
     print_summary(
         cfg,
         response,
@@ -65,15 +79,26 @@ pub async fn facets(
 }
 
 pub async fn aggregate(cfg: &Config, options: EntityAggregateOptions) -> Result<()> {
+    let kind = validate_query_scope(&options.query)?;
     let attributes = aggregate_attributes(&options)?;
+    // UEG reads the experimental opt-in from the query string, even on POST.
+    let path = if options.experimental {
+        let (key, value) = EXPERIMENTAL_QUERY;
+        format!("{AGGREGATE_PATH}?{key}={value}")
+    } else {
+        AGGREGATE_PATH.to_string()
+    };
     // UEG's HTTP aggregate handler uses the JSON:API decoder.
-    let response = raw_client::raw_post(
-        cfg,
-        AGGREGATE_PATH,
-        json!({"data": {"attributes": attributes}}),
-    )
-    .await
-    .context("failed to aggregate Datadog entities")?;
+    let response = raw_client::raw_post(cfg, &path, json!({"data": {"attributes": attributes}}))
+        .await
+        .map_err(|error| {
+            kind_request_error(
+                error,
+                "failed to aggregate Datadog entities",
+                &kind,
+                options.experimental,
+            )
+        })?;
     print_summary(
         cfg,
         response,
@@ -222,6 +247,7 @@ mod tests {
             order_by: vec![],
             limit: 25,
             cursor: None,
+            experimental: false,
             raw: false,
         }
     }
@@ -253,5 +279,121 @@ mod tests {
         input.limit = 0;
         assert!(aggregate_attributes(&input).is_err());
         assert!(required_names(vec!["".into()], "facet").is_err());
+    }
+
+    #[tokio::test]
+    async fn facets_send_experimental_opt_in_only_when_requested() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let body = r#"{"data":[{"attributes":{"name":"status","values":[]}}]}"#;
+        let opted_in = server
+            .mock("GET", FACETS_PATH)
+            .match_query(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::UrlEncoded("query".into(), "kind:code_violation".into()),
+                mockito::Matcher::UrlEncoded("experimental".into(), "true".into()),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+
+        facets(
+            &cfg,
+            "kind:code_violation",
+            vec!["status".into()],
+            25,
+            None,
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+        opted_in.assert_async().await;
+
+        let hidden = server
+            .mock("GET", FACETS_PATH)
+            .match_query(mockito::Matcher::Regex(
+                "^query=kind%3Acode_violation&facets=status&page%5Blimit%5D=25$".into(),
+            ))
+            .with_status(404)
+            .with_body(r#"{"errors":[{"title":"Generic Error","detail":"unsupported kind: code_violation"}]}"#)
+            .create_async()
+            .await;
+        let error = facets(
+            &cfg,
+            "kind:code_violation",
+            vec!["status".into()],
+            25,
+            None,
+            false,
+            false,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.starts_with("failed to facet Datadog entities"),
+            "{error}"
+        );
+        assert!(error.contains("passes --experimental"), "{error}");
+        hidden.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn aggregate_sends_experimental_opt_in_in_the_query_string() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", AGGREGATE_PATH)
+            .match_query(mockito::Matcher::UrlEncoded(
+                "experimental".into(),
+                "true".into(),
+            ))
+            .match_body(mockito::Matcher::PartialJson(
+                json!({"data": {"attributes": {"query": "kind:code_violation"}}}),
+            ))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[]}"#)
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let mut input = options();
+        input.query = "kind:code_violation".into();
+        input.experimental = true;
+
+        aggregate(&cfg, input).await.unwrap();
+
+        mock.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn aggregate_explains_kinds_hidden_from_the_org() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", AGGREGATE_PATH)
+            .match_query(mockito::Matcher::Missing)
+            .with_status(404)
+            .with_body(r#"{"errors":[{"title":"Generic Error","detail":"unsupported kind: code_violation"}]}"#)
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let mut input = options();
+        input.query = "kind:code_violation".into();
+
+        let error = aggregate(&cfg, input).await.unwrap_err().to_string();
+
+        assert!(
+            error.starts_with("failed to aggregate Datadog entities"),
+            "{error}"
+        );
+        assert!(error.contains("passes --experimental"), "{error}");
+        mock.assert_async().await;
+        crate::test_support::cleanup_env();
     }
 }

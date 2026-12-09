@@ -1197,7 +1197,8 @@ fn test_idp_entity_graph_commands_parse() {
         "--all",
         "--include-custom",
         "--include-low-level",
-        "--exclude-experimental",
+        "--exclude-integrations",
+        "--experimental",
     ])
     .expect("IDP kinds list should parse");
     match kinds.command {
@@ -1209,14 +1210,16 @@ fn test_idp_entity_graph_commands_parse() {
                             all,
                             include_custom,
                             include_low_level,
-                            exclude_experimental,
+                            exclude_integrations,
+                            experimental,
                         },
                 },
         } => {
             assert!(all);
             assert!(include_custom);
             assert!(include_low_level);
-            assert!(exclude_experimental);
+            assert!(exclude_integrations);
+            assert!(experimental);
         }
         _ => panic!("expected IdpKindsActions::List"),
     }
@@ -1246,6 +1249,115 @@ fn test_idp_entity_graph_commands_parse() {
             assert_eq!(cursor.as_deref(), Some("next-page"));
         }
         _ => panic!("expected IdpActions::Find"),
+    }
+}
+
+#[test]
+fn test_idp_experimental_and_integration_flags_parse() {
+    use clap::Parser;
+
+    // The pre-rename flag stays accepted for existing scripts.
+    let legacy =
+        crate::Cli::try_parse_from(["pup", "idp", "kinds", "list", "--exclude-experimental"])
+            .expect("the legacy --exclude-experimental alias should parse");
+    match legacy.command {
+        crate::Commands::Idp {
+            action:
+                crate::IdpActions::Kinds {
+                    action:
+                        crate::IdpKindsActions::List {
+                            exclude_integrations,
+                            experimental,
+                            ..
+                        },
+                },
+        } => {
+            assert!(exclude_integrations);
+            assert!(!experimental);
+        }
+        _ => panic!("expected IdpKindsActions::List"),
+    }
+
+    // The curated index is local, so the experimental opt-in needs the live list.
+    let error = crate::Cli::try_parse_from(["pup", "idp", "kinds", "list", "--experimental"])
+        .err()
+        .expect("--experimental without --all should be rejected");
+    assert!(error.to_string().contains("--all"), "{error}");
+
+    let describe = crate::Cli::try_parse_from([
+        "pup",
+        "idp",
+        "kinds",
+        "describe",
+        "code_violation",
+        "--experimental",
+    ])
+    .expect("IDP kinds describe should accept --experimental");
+    assert!(matches!(
+        describe.command,
+        crate::Commands::Idp {
+            action: crate::IdpActions::Kinds {
+                action: crate::IdpKindsActions::Describe {
+                    experimental: true,
+                    ..
+                },
+            },
+        }
+    ));
+
+    for args in [
+        &[
+            "pup",
+            "idp",
+            "entities",
+            "query",
+            "kind:code_violation",
+            "--experimental",
+        ][..],
+        &[
+            "pup",
+            "idp",
+            "entities",
+            "list",
+            "--filter-kind",
+            "code_violation",
+            "--experimental",
+        ],
+        &[
+            "pup",
+            "idp",
+            "entities",
+            "facets",
+            "kind:code_violation",
+            "--facet",
+            "status",
+            "--experimental",
+        ],
+        &[
+            "pup",
+            "idp",
+            "entities",
+            "aggregate",
+            "kind:code_violation",
+            "--group-by",
+            "status",
+            "--experimental",
+        ],
+    ] {
+        let cli = crate::Cli::try_parse_from(args).expect("entity command should parse");
+        let experimental = match cli.command {
+            crate::Commands::Idp {
+                action: crate::IdpActions::Entities { action },
+            } => match *action {
+                crate::IdpEntitiesActions::Query { options, .. }
+                | crate::IdpEntitiesActions::List { options, .. }
+                | crate::IdpEntitiesActions::Search { options, .. } => options.experimental,
+                crate::IdpEntitiesActions::Facets { experimental, .. }
+                | crate::IdpEntitiesActions::Aggregate { experimental, .. } => experimental,
+            },
+            _ => panic!("expected an IDP entities command"),
+        };
+        assert!(experimental, "{args:?}");
     }
 }
 

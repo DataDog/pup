@@ -365,5 +365,7 @@ Errors go to stderr as `Error: <message>`, with nothing on stdout and a non-zero
 | `src/commands/agent.rs` | Schema generation, `pup agent schema`, `pup agent guide` |
 | `src/formatter.rs` | Generator-owned formatting contract |
 | `src/output.rs` | JSON envelope and metadata, output rendering and printing |
+| `src/sdk_client.rs` | SDK client construction, middlewares, and unstable ops (`make_dd_config` and `make_dd_client` re-exported to generated code via `src/client.rs`) |
 | `src/settings.rs` | Configuration loading, precedence, and storage paths (re-exported to generated code via `src/config.rs`) |
+| `src/util_ext.rs` | Hand-maintained utilities (`read_json_file` re-exported to generated code via `src/util.rs`) |
 | `src/main.rs` | CLI entry point, command routing, output formatting |

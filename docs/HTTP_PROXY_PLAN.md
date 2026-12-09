@@ -24,7 +24,7 @@ sandbox, and the upstream reference pages have not been fetched here.
   enabled. Reqwest provides environment/system proxy discovery and an explicit
   `Proxy` API. `docs/TROUBLESHOOTING.md` already documents `HTTP_PROXY` and
   `HTTPS_PROXY`; the proposal is to verify and define the supported behavior.
-- SDK calls build a reqwest middleware client in `src/client.rs`. Raw HTTP
+- SDK calls build a reqwest middleware client in `src/sdk_client.rs`. Raw HTTP
   calls in `src/raw_client.rs` and OAuth registration/token requests in
   `src/auth/dcr.rs` construct their own reqwest clients. Several commands also
   construct clients directly. None of those constructors explicitly calls

@@ -203,7 +203,9 @@ jobs:
           "$bin" auth --help >"$config_dir/help"
           grep -q '^  token' "$config_dir/help"
           "$bin" completions zsh >"$config_dir/completions"
-          grep -q 'token:Print the current OAuth access token for credential-command integrations' "$config_dir/completions"
+          grep -q 'COMPLETE="zsh"' "$config_dir/completions"
+          COMPLETE=zsh _CLAP_COMPLETE_INDEX=2 "$bin" -- pup auth to >"$config_dir/candidates"
+          grep -q 'token:Print the current OAuth access token for credential-command integrations' "$config_dir/candidates"
           PUP_CONFIG_DIR="$config_dir" DD_TOKEN_STORAGE=file \
             "$bin" agent schema >"$config_dir/full-schema"
           ! grep -q '"full_path": "auth token"' "$config_dir/full-schema"

@@ -34,7 +34,7 @@ Build targets:
 **Benefits:**
 1. **Industry standard** - Most popular Rust CLI framework
 2. **Rich features** - Subcommands, flags, derive macros, help generation
-3. **Shell completion** - Built-in bash/zsh/fish completion via clap_complete
+3. **Shell completion** - Built-in bash/zsh/fish completion via clap_complete's dynamic engine (a small shell stub calls `COMPLETE=<shell> pup` on each TAB; a static script for the full command tree is several MB and took zsh over a minute to load)
 4. **Type safety** - Derive-based argument parsing
 5. **Documentation** - Excellent docs and examples
 

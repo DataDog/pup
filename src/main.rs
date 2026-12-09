@@ -16197,6 +16197,9 @@ fn exit_with_error(err: anyhow::Error) -> ! {
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::main]
 async fn main() {
+    // Answer shell completion requests (`COMPLETE=<shell> pup -- <words>`) before
+    // anything else can write to stdout/stderr or touch the network.
+    commands::completions::complete_from_env();
     // Keep Rust's ignored SIGPIPE while writing the optional stderr notice.
     version_check::check().await;
     reset_sigpipe();
@@ -17120,7 +17123,7 @@ async fn execute_cli(
         if install {
             commands::completions::install(shell)?;
         } else {
-            commands::completions::generate(shell);
+            commands::completions::generate(shell)?;
         }
         return Ok(());
     }
@@ -23406,7 +23409,7 @@ async fn execute_cli(
             if install {
                 commands::completions::install(shell)?;
             } else {
-                commands::completions::generate(shell);
+                commands::completions::generate(shell)?;
             }
         }
         Commands::Version => println!("{}", version::build_info()),

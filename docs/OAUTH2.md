@@ -293,6 +293,7 @@ which can break those commands.
 ### RUM
 - `rum_apps_read` - Read RUM applications
 - `rum_apps_write` - Manage RUM applications
+- `rum_delete_data` - Delete and restore RUM source maps; delete RUM data
 - `rum_playlist_write` - Manage session replay playlists and viewership
 - `rum_rehydration_filter_read` - Read RUM managed archive configs; get and search recovery requests
 - `rum_rehydration_filter_write` - Update/delete RUM managed archive configs

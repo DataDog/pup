@@ -306,6 +306,7 @@ pub fn default_scopes() -> Vec<&'static str> {
         // RUM
         "rum_apps_read",
         "rum_apps_write",
+        "rum_delete_data",
         "rum_generate_metrics",
         "rum_playlist_write",
         "rum_rehydration_filter_read",
@@ -683,6 +684,14 @@ mod tests {
         // rum_rehydration_index starts recovery jobs.
         assert!(!ro.contains(&"rum_rehydration_index"));
         assert!(!ro.contains(&"rum_playlist_write"));
+    }
+
+    #[test]
+    fn test_default_scopes_rum_sourcemaps() {
+        // rum sourcemaps delete/restore require rum_delete_data.
+        assert!(default_scopes().contains(&"rum_delete_data"));
+        // Deletes data, so it must stay out of the read-only profile.
+        assert!(!read_only_scopes().contains(&"rum_delete_data"));
     }
 
     #[test]

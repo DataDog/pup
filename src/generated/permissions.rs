@@ -376,6 +376,31 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["rum_retention_filters_write"],
     },
     RequiredPermission {
+        command: "rum sourcemaps delete",
+        operator: Some(Operator::Or),
+        permissions: &["rum_delete_data"],
+    },
+    RequiredPermission {
+        command: "rum sourcemaps get",
+        operator: Some(Operator::Or),
+        permissions: &["rum_apps_read"],
+    },
+    RequiredPermission {
+        command: "rum sourcemaps list",
+        operator: Some(Operator::Or),
+        permissions: &["rum_apps_read"],
+    },
+    RequiredPermission {
+        command: "rum sourcemaps repository-info",
+        operator: Some(Operator::Or),
+        permissions: &["rum_apps_read"],
+    },
+    RequiredPermission {
+        command: "rum sourcemaps restore",
+        operator: Some(Operator::Or),
+        permissions: &["rum_delete_data"],
+    },
+    RequiredPermission {
         command: "rum teams-ownership batch",
         operator: Some(Operator::Or),
         permissions: &["rum_apps_write"],
@@ -402,16 +427,6 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
     },
     RequiredPermission {
         command: "rum teams-ownership list-rules",
-        operator: Some(Operator::Or),
-        permissions: &["rum_apps_read"],
-    },
-    RequiredPermission {
-        command: "rum timeseries aggregate",
-        operator: Some(Operator::Or),
-        permissions: &["rum_apps_read"],
-    },
-    RequiredPermission {
-        command: "rum timeseries query",
         operator: Some(Operator::Or),
         permissions: &["rum_apps_read"],
     },

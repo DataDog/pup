@@ -1,7 +1,7 @@
-//! Hand-written pup command utilities: time/duration parsing, the JSON diff
-//! helpers, compute-string parsing, and percent-encoding. None of this is used by
-//! generated command modules (only `util::read_json_file` is) -- kept here as pup-
-//! owned code the generator never touches.
+//! Hand-written pup command utilities: JSON file loading, time/duration parsing,
+//! the JSON diff helpers, compute-string parsing, and percent-encoding.
+//! `crate::util` re-exports `read_json_file` as the narrow generator-owned
+//! contract; everything here is hand-maintained code the generator never touches.
 
 #[cfg(not(feature = "browser"))]
 use std::io::IsTerminal;
@@ -268,6 +268,15 @@ pub fn read_file_to_string(path: &str) -> std::io::Result<String> {
     {
         std::fs::read_to_string(path)
     }
+}
+
+/// Read a JSON file and deserialize into the specified type.
+/// Used by create/update commands that accept `--file` input.
+pub fn read_json_file<T: serde::de::DeserializeOwned>(path: &str) -> Result<T> {
+    let contents = read_file_to_string(path)
+        .map_err(|e| anyhow::anyhow!("failed to read file {path:?}: {e}"))?;
+    serde_json::from_str(&contents)
+        .map_err(|e| anyhow::anyhow!("failed to parse JSON from {path:?}: {e}"))
 }
 
 /// Read all bytes from stdin (or the virtual stdin buffer in `browser` WASM builds).
@@ -1511,5 +1520,32 @@ mod tests {
         let timer = ElapsedTimer::start();
         sleep(std::time::Duration::from_millis(10)).await;
         assert!(timer.elapsed() >= std::time::Duration::from_millis(5));
+    }
+
+    #[test]
+    fn test_read_json_file_missing() {
+        let result: Result<serde_json::Value> = read_json_file("/tmp/__pup_nonexistent__.json");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("failed to read"));
+    }
+
+    #[test]
+    fn test_read_json_file_invalid_json() {
+        let path = std::env::temp_dir().join("__pup_test_invalid__.json");
+        std::fs::write(&path, "not json").unwrap();
+        let result: Result<serde_json::Value> = read_json_file(path.to_str().unwrap());
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("failed to parse"));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn test_read_json_file_valid() {
+        let path = std::env::temp_dir().join("__pup_test_valid__.json");
+        std::fs::write(&path, r#"{"name": "test"}"#).unwrap();
+        let result: Result<serde_json::Value> = read_json_file(path.to_str().unwrap());
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap()["name"], "test");
+        std::fs::remove_file(&path).ok();
     }
 }

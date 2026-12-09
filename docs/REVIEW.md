@@ -13,9 +13,9 @@ Every PR is evaluated against the following criteria. A failure in any **MUST** 
 ### 1. Code Reuse (MUST)
 
 - **Reuse existing utilities.** Before writing a new helper, search `src/` for an existing function that does the same thing. Common locations:
-  - `src/util.rs` — time parsing, validation helpers
+  - `src/util_ext.rs` — hand-maintained utilities (JSON file loading, time parsing, JSON diff helpers); keep `src/util.rs` limited to the generator-owned contract
   - `src/output.rs` — hand-maintained output rendering and printing (JSON envelope, YAML, table, CSV, TSV); keep `src/formatter.rs` limited to the generator-owned contract
-  - `src/client.rs` — API client construction and request helpers
+  - `src/sdk_client.rs` — hand-maintained SDK client construction, middlewares, and unstable ops; keep `src/client.rs` limited to the generator-owned contract
   - `src/settings.rs` — hand-maintained configuration loading and precedence; keep `src/config.rs` limited to the generator-owned contract
 - **No duplicate code.** If two or more call sites need the same logic, extract it into a shared function in the appropriate module. Three identical lines is the threshold — extract on the third occurrence.
 - **No reimplementation of standard library or dependency features.** Use `anyhow`, `serde`, `clap`, and other existing dependencies rather than hand-rolling equivalents.

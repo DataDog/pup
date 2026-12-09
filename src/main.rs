@@ -2405,6 +2405,7 @@ enum Commands {
     ///   • Append Markdown, edit exact prose, and update notebook metadata
     ///   • Read and change sections, tasks, and widgets by stable resource ID
     ///   • Manage annotations attached to notebook pages
+    ///   • List, create, and organize notebook folders (preview; enabled orgs only)
     ///   • Discover dashboard-compatible notebook widget definitions
     ///   • Upload and download images embedded in notebook content
     ///
@@ -2429,6 +2430,7 @@ enum Commands {
     ///   pup notebooks search --query "deployment rollback"
     ///   pup notebooks get 123 --output markdown > notebook.md
     ///   pup notebooks tasks 123 --unchecked
+    ///   pup notebooks folders list --notebook-id 123
     ///   pup notebooks --yes replace 123 --file notebook.md
     ///   pup notebooks --yes append 123 --file follow-up.md
     ///   pup notebooks --yes edit 123 -- "teh service" "the service"
@@ -15405,6 +15407,20 @@ mod test_agent_schema {
     }
 
     #[test]
+    fn notebook_folder_membership_commands_are_classified_as_writes() {
+        let schema = get_schema();
+        let commands = schema["commands"].as_array().unwrap();
+        for action in ["create", "add-notebook", "move-notebook"] {
+            let command = find_command(commands, &["notebooks", "folders", action]).unwrap();
+            assert_eq!(command["read_only"], false, "{action}");
+        }
+        for action in ["list", "get"] {
+            let command = find_command(commands, &["notebooks", "folders", action]).unwrap();
+            assert_eq!(command["read_only"], true, "{action}");
+        }
+    }
+
+    #[test]
     fn experiments_lifecycle_verbs_are_classified_as_write() {
         // conclude/refresh-results/set-default mutate experiment state, so read-only
         // mode must block them; diagnostics/results stay read-only.
@@ -16460,6 +16476,8 @@ fn classify_write(full_path: &str, leaf: &str, write_commands: &[&str]) -> bool 
         || matches!(
             full_path,
             "notebooks tasks check"
+                | "notebooks folders add-notebook"
+                | "notebooks folders move-notebook"
                 | "notebooks replace"
                 | "notebooks append"
                 | "inference benchmarks datasets complete"

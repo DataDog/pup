@@ -104,6 +104,11 @@ pub(crate) enum NotebookActions {
         #[command(subcommand)]
         action: crate::AnnotationsActions,
     },
+    /// Manage notebook folders (preview collections API; enabled organizations only)
+    Folders {
+        #[command(subcommand)]
+        action: crate::commands::notebook_folders::FolderActions,
+    },
     /// Upload and download images embedded in notebook content
     Images {
         #[command(subcommand)]
@@ -625,6 +630,10 @@ pub(crate) async fn run(
         NotebookActions::Delete(args) => app.delete(args).await,
         NotebookActions::Annotations { action } => {
             crate::run_annotations(cfg, action).await?;
+            Ok(Outcome::Success)
+        }
+        NotebookActions::Folders { action } => {
+            crate::commands::notebook_folders::run(cfg, action).await?;
             Ok(Outcome::Success)
         }
         NotebookActions::Images { action } => {

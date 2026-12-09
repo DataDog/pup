@@ -89,7 +89,7 @@ a similar name does not establish service impact.
 - Scope every query with one unquoted `kind:<kind>` or a concrete `ref:"ref:<kind>:<id>"`.
 - Keep the kind/ref outside alternatives: `kind:service AND (owner:payments OR team:payments)`. A top-level `OR` is invalid.
 - Never write `kind:"service"`; the quoted kind silently returns no results upstream and Pup rejects it.
-- `--field` selects attributes. `--include` expands relations. Discover both with `kinds describe` rather than guessing.
+- `--field` selects attributes. `--include` expands relations; a dotted path such as `owner_teams.users` follows further hops. Discover both with `kinds describe` rather than guessing.
 - Use bare terms such as `kind:service AND catalog` with `--free-text-match partial`. The mode does not change field filters such as `name:*catalog*`.
 - Use lookbacks such as `1h`, `24h`, or `7d` for `--timeseries-interval`. See the DSL reference for absolute windows and property scopes.
 - Treat expanded relations as bounded samples. Increase `--relation-limit` or query the related kind directly when the full set matters.

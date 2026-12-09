@@ -239,6 +239,9 @@ pub(super) struct RelatedEntity {
     pub entity: EntityIdentity,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub edge_fields: BTreeMap<String, Value>,
+    /// The next hops of a dotted include path, expanded from this entity.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub relationships: BTreeMap<String, RelationshipSummary>,
 }
 
 #[derive(Debug, Serialize)]

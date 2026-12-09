@@ -477,6 +477,33 @@ jobs:
           echo "Browser WASM:"
           ls -lh pkg/pup_wasm_bg.wasm
 
+  # Dependabot misses most RustSec advisories for Cargo; audit the lockfile directly.
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    env:
+      CARGO_AUDIT_VERSION: 0.23.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Split restore/save so the binary is cached even when the audit fails.
+      - name: Restore cargo-audit cache
+        id: cache-cargo-audit
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ env.CARGO_AUDIT_VERSION }}-${{ runner.os }}
+      - name: Install cargo-audit
+        if: steps.cache-cargo-audit.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
+      - name: Save cargo-audit cache
+        if: steps.cache-cargo-audit.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: ${{ steps.cache-cargo-audit.outputs.cache-primary-key }}
+      - name: Audit Cargo.lock
+        run: cargo audit
+
   report:
     name: Report status to datadog-api-spec
     runs-on: ubuntu-latest

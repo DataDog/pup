@@ -2431,6 +2431,7 @@ enum Commands {
     ///   pup notebooks get 123 --output markdown > notebook.md
     ///   pup notebooks tasks 123 --unchecked
     ///   pup notebooks folders list --notebook-id 123
+    ///   pup notebooks folders move 123 123e4567-e89b-12d3-a456-426614174000
     ///   pup notebooks --yes replace 123 --file notebook.md
     ///   pup notebooks --yes append 123 --file follow-up.md
     ///   pup notebooks --yes edit 123 -- "teh service" "the service"
@@ -15410,7 +15411,7 @@ mod test_agent_schema {
     fn notebook_folder_membership_commands_are_classified_as_writes() {
         let schema = get_schema();
         let commands = schema["commands"].as_array().unwrap();
-        for action in ["create", "add-notebook", "move-notebook"] {
+        for action in ["create", "move"] {
             let command = find_command(commands, &["notebooks", "folders", action]).unwrap();
             assert_eq!(command["read_only"], false, "{action}");
         }
@@ -16476,8 +16477,6 @@ fn classify_write(full_path: &str, leaf: &str, write_commands: &[&str]) -> bool 
         || matches!(
             full_path,
             "notebooks tasks check"
-                | "notebooks folders add-notebook"
-                | "notebooks folders move-notebook"
                 | "notebooks replace"
                 | "notebooks append"
                 | "inference benchmarks datasets complete"

@@ -51,7 +51,7 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | mcp-gateway | tools (list, call) | src/commands/mcp_gateway.rs | ✅ |
 | processes | list | src/commands/processes.rs | ✅ |
 | users | list, get, roles, service-accounts (create, app-keys CRUD) | src/commands/users.rs | ✅ |
-| notebooks | search, create, get, update, replace, edit, append, remove, diff, delete; sections, tasks, widgets, images, annotations; folders (list, get, create, add-notebook, move-notebook — preview, enabled orgs only) | src/commands/notebooks.rs, src/commands/notebook_folders.rs, src/commands/notebook_images.rs, src/commands/annotations.rs | ✅ |
+| notebooks | search, create, get, update, replace, edit, append, remove, diff, delete; sections, tasks, widgets, images, annotations; folders (list, get, create, move — preview, enabled orgs only) | src/commands/notebooks.rs, src/commands/notebook_folders.rs, src/commands/notebook_images.rs, src/commands/annotations.rs | ✅ |
 | security | rules, signals, findings, content-packs, risk-scores | src/commands/security.rs | ✅ |
 | organizations | get, list | src/commands/organizations.rs | ✅ |
 | service-catalog | list, get | src/commands/service_catalog.rs | ✅ |

@@ -38,18 +38,11 @@ pub(crate) enum FolderActions {
         #[arg(long)]
         description: Option<String>,
     },
-    /// Add an unfiled notebook to a folder
-    AddNotebook {
-        folder_id: Uuid,
+    /// Move a notebook to a folder, adding it if it is unfiled
+    Move {
         #[arg(value_parser = clap::value_parser!(i64).range(1..))]
         notebook_id: i64,
-    },
-    /// Move a notebook from one folder to another
-    MoveNotebook {
-        source_folder_id: Uuid,
         destination_folder_id: Uuid,
-        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
-        notebook_id: i64,
     },
 }
 
@@ -76,15 +69,10 @@ pub(crate) async fn run(cfg: &Config, action: FolderActions) -> Result<()> {
         FolderActions::Create { name, description } => {
             create(cfg, &name, description.as_deref()).await
         }
-        FolderActions::AddNotebook {
-            folder_id,
-            notebook_id,
-        } => add_notebook(cfg, folder_id, notebook_id).await,
-        FolderActions::MoveNotebook {
-            source_folder_id,
+        FolderActions::Move {
             destination_folder_id,
             notebook_id,
-        } => move_notebook(cfg, source_folder_id, destination_folder_id, notebook_id).await,
+        } => move_notebook(cfg, notebook_id, destination_folder_id).await,
     }
 }
 
@@ -205,62 +193,48 @@ async fn notebook_folder(cfg: &Config, notebook_id: i64) -> Result<Option<Uuid>>
     ))
 }
 
-async fn add_notebook(cfg: &Config, folder_id: Uuid, notebook_id: i64) -> Result<()> {
-    if let Some(existing) = notebook_folder(cfg, notebook_id).await? {
-        bail!("notebook {notebook_id} is already in folder {existing}; use move-notebook");
-    }
-    if !util_ext::confirm_mutation(
-        cfg,
-        &format!("Add unfiled notebook {notebook_id} to folder {folder_id}"),
-        false,
-    )? {
-        return Ok(());
-    }
-    let path = format!("{BASE_PATH}/{folder_id}/items");
-    let response = raw_client::raw_post(cfg, &path, json!({"notebook_ids": [notebook_id]}))
-        .await
-        .context("failed to add notebook to folder")?;
-    formatter::output(cfg, &response)
-}
-
-async fn move_notebook(
-    cfg: &Config,
-    source_folder_id: Uuid,
-    destination_folder_id: Uuid,
-    notebook_id: i64,
-) -> Result<()> {
-    validate_notebook_id(notebook_id)?;
-    if source_folder_id == destination_folder_id {
-        bail!("source and destination folders must differ");
-    }
+async fn move_notebook(cfg: &Config, notebook_id: i64, destination_folder_id: Uuid) -> Result<()> {
     match notebook_folder(cfg, notebook_id).await? {
-        Some(existing) if existing == source_folder_id => {}
-        Some(existing) => {
-            bail!("notebook {notebook_id} is in folder {existing}, not {source_folder_id}")
-        }
-        None => bail!("notebook {notebook_id} is not in a folder; use add-notebook"),
-    }
-    if !util_ext::confirm_mutation(
-        cfg,
-        &format!(
-            "Move notebook {notebook_id} from folder {source_folder_id} to {destination_folder_id}"
+        Some(source_folder_id) if source_folder_id == destination_folder_id => formatter::output(
+            cfg,
+            &json!({"notebook_id": notebook_id, "folder_id": destination_folder_id.to_string(), "already_in_folder": true}),
         ),
-        false,
-    )? {
-        return Ok(());
+        Some(source_folder_id) => {
+            if !util_ext::confirm_mutation(
+                cfg,
+                &format!("Move notebook {notebook_id} from folder {source_folder_id} to {destination_folder_id}"),
+                false,
+            )? {
+                return Ok(());
+            }
+            let path = format!("{BASE_PATH}/{source_folder_id}/items/move");
+            let response = raw_client::raw_post(
+                cfg,
+                &path,
+                json!({
+                    "destination_collection_id": destination_folder_id.to_string(),
+                    "resources": [{"resource_type": "notebook", "resource_id": notebook_id}],
+                }),
+            )
+            .await
+            .context("failed to move notebook between folders")?;
+            formatter::output(cfg, &response)
+        }
+        None => {
+            if !util_ext::confirm_mutation(
+                cfg,
+                &format!("Add unfiled notebook {notebook_id} to folder {destination_folder_id}"),
+                false,
+            )? {
+                return Ok(());
+            }
+            let path = format!("{BASE_PATH}/{destination_folder_id}/items");
+            let response = raw_client::raw_post(cfg, &path, json!({"notebook_ids": [notebook_id]}))
+                .await
+                .context("failed to add notebook to folder")?;
+            formatter::output(cfg, &response)
+        }
     }
-    let path = format!("{BASE_PATH}/{source_folder_id}/items/move");
-    let response = raw_client::raw_post(
-        cfg,
-        &path,
-        json!({
-            "destination_collection_id": destination_folder_id.to_string(),
-            "resources": [{"resource_type": "notebook", "resource_id": notebook_id}],
-        }),
-    )
-    .await
-    .context("failed to move notebook between folders")?;
-    formatter::output(cfg, &response)
 }
 
 #[cfg(test)]
@@ -324,7 +298,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn add_notebook_checks_membership_and_posts_ids() {
+    async fn move_adds_unfiled_notebook() {
         let _lock = lock_env().await;
         let mut server = mockito::Server::new_async().await;
         let mut cfg = test_config(&server.url());
@@ -347,14 +321,14 @@ mod tests {
             .create_async()
             .await;
 
-        add_notebook(&cfg, id(ID), 12345).await.unwrap();
+        move_notebook(&cfg, 12345, id(ID)).await.unwrap();
         lookup.assert_async().await;
         post.assert_async().await;
         cleanup_env();
     }
 
     #[tokio::test]
-    async fn move_notebook_uses_atomic_collection_move() {
+    async fn move_uses_atomic_collection_move_for_filed_notebook() {
         let _lock = lock_env().await;
         let mut server = mockito::Server::new_async().await;
         let mut cfg = test_config(&server.url());
@@ -382,16 +356,14 @@ mod tests {
             .create_async()
             .await;
 
-        move_notebook(&cfg, id(ID), id(OTHER_ID), 12345)
-            .await
-            .unwrap();
+        move_notebook(&cfg, 12345, id(OTHER_ID)).await.unwrap();
         lookup.assert_async().await;
         post.assert_async().await;
         cleanup_env();
     }
 
     #[tokio::test]
-    async fn membership_conflicts_fail_before_writes() {
+    async fn move_to_current_folder_succeeds_without_writing() {
         let _lock = lock_env().await;
         let mut server = mockito::Server::new_async().await;
         let mut cfg = test_config(&server.url());
@@ -403,16 +375,9 @@ mod tests {
             .with_body(format!(
                 r#"{{"data":[{{"id":"{OTHER_ID}"}}],"meta":{{"page":{{"total_count":1}}}}}}"#
             ))
-            .expect(2)
             .create_async()
             .await;
-
-        let add_error = add_notebook(&cfg, id(ID), 12345).await.unwrap_err();
-        assert!(add_error.to_string().contains("use move-notebook"));
-        let move_error = move_notebook(&cfg, id(ID), id(OTHER_ID), 12345)
-            .await
-            .unwrap_err();
-        assert!(move_error.to_string().contains("not 123e4567"));
+        move_notebook(&cfg, 12345, id(OTHER_ID)).await.unwrap();
         lookup.assert_async().await;
         cleanup_env();
     }
@@ -438,16 +403,11 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("255"));
-        assert!(add_notebook(&cfg, id(ID), 0)
+        assert!(move_notebook(&cfg, 0, id(ID))
             .await
             .unwrap_err()
             .to_string()
             .contains("positive"));
-        assert!(move_notebook(&cfg, id(ID), id(ID), 12345)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("must differ"));
         let lookup = server
             .mock("GET", BASE_PATH)
             .match_query(Matcher::Any)
@@ -457,32 +417,18 @@ mod tests {
             ))
             .create_async()
             .await;
-        let error = add_notebook(&cfg, id(ID), 12345).await.unwrap_err();
+        let error = move_notebook(&cfg, 12345, id(ID)).await.unwrap_err();
         assert!(error.to_string().contains("inconsistent pagination"));
         lookup.assert_async().await;
         cleanup_env();
     }
 
     #[tokio::test]
-    async fn move_rejects_unfiled_notebook_and_add_rejects_multiple_folders() {
+    async fn move_rejects_multiple_folder_memberships() {
         let _lock = lock_env().await;
         let mut server = mockito::Server::new_async().await;
         let mut cfg = test_config(&server.url());
         cfg.auto_approve = true;
-        let empty_lookup = server
-            .mock("GET", BASE_PATH)
-            .match_query(Matcher::Any)
-            .with_status(200)
-            .with_body(r#"{"data":[],"meta":{"page":{"total_count":0}}}"#)
-            .create_async()
-            .await;
-        let error = move_notebook(&cfg, id(ID), id(OTHER_ID), 12345)
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("use add-notebook"));
-        empty_lookup.assert_async().await;
-        empty_lookup.remove_async().await;
-
         let multiple_lookup = server
             .mock("GET", BASE_PATH)
             .match_query(Matcher::Any)
@@ -490,7 +436,7 @@ mod tests {
             .with_body(r#"{"data":[],"meta":{"page":{"total_count":2}}}"#)
             .create_async()
             .await;
-        let error = add_notebook(&cfg, id(ID), 12345).await.unwrap_err();
+        let error = move_notebook(&cfg, 12345, id(ID)).await.unwrap_err();
         assert!(error.to_string().contains("multiple folders"));
         multiple_lookup.assert_async().await;
         cleanup_env();
@@ -504,6 +450,26 @@ mod tests {
         cfg.read_only = true;
         let error = create(&cfg, "Team", None).await.unwrap_err();
         assert!(error.to_string().contains("read-only"));
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn move_rejects_read_only_mode_before_posting() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let mut cfg = test_config(&server.url());
+        cfg.read_only = true;
+        let lookup = server
+            .mock("GET", BASE_PATH)
+            .match_query(Matcher::Any)
+            .with_status(200)
+            .with_body(r#"{"data":[],"meta":{"page":{"total_count":0}}}"#)
+            .create_async()
+            .await;
+
+        let error = move_notebook(&cfg, 12345, id(ID)).await.unwrap_err();
+        assert!(error.to_string().contains("read-only"));
+        lookup.assert_async().await;
         cleanup_env();
     }
 

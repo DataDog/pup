@@ -6057,6 +6057,9 @@ struct IdpEntityRequestOptions {
     /// Fields for a kind: <kind>=<field>,<field> (repeatable; shared by all entities of that kind)
     #[arg(long)]
     fields: Vec<String>,
+    /// Kinds whose --fields pup generated for an earlier page; set by next_request
+    #[arg(long, value_delimiter = ',', hide = true)]
+    generated_fields: Vec<String>,
     /// Edge measurements: <include-path>=<field>,<field> (repeatable)
     #[arg(long)]
     edge_fields: Vec<String>,
@@ -6110,6 +6113,7 @@ impl IdpEntityRequestOptions {
             query,
             fields: self.field,
             fields_by_kind: self.fields,
+            generated_fields: self.generated_fields,
             edge_fields: self.edge_fields,
             include: self.include,
             order_by: self.order_by,

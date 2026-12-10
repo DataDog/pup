@@ -28,6 +28,7 @@ pub struct EntityQueryOptions {
     pub query: String,
     pub fields: Vec<String>,
     pub fields_by_kind: Vec<String>,
+    pub generated_fields: Vec<String>,
     pub edge_fields: Vec<String>,
     pub include: Vec<String>,
     pub order_by: Vec<String>,
@@ -52,6 +53,8 @@ struct NormalizedQueryOptions {
     fields: Vec<String>,
     explicit_fields: bool,
     fields_by_kind: BTreeMap<String, Vec<String>>,
+    /// Kinds whose fields an earlier page generated; see `caller_chose_fields`.
+    generated_fields: HashSet<String>,
     edge_fields: BTreeMap<String, Vec<String>>,
     include: Vec<String>,
     order_by: Vec<String>,
@@ -65,6 +68,19 @@ struct NormalizedQueryOptions {
     relation_limit: usize,
     experimental: bool,
     raw: bool,
+}
+
+impl NormalizedQueryOptions {
+    /// Whether the caller chose the fields of `kind`. Pup does not validate the
+    /// default fields it generates, on the first page or on a continuation.
+    fn caller_chose_fields(&self, kind: &str) -> bool {
+        let chosen = if kind == self.kind {
+            self.explicit_fields
+        } else {
+            self.fields_by_kind.contains_key(kind)
+        };
+        chosen && !self.generated_fields.contains(kind)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -312,6 +328,9 @@ fn normalize_options(options: EntityQueryOptions) -> Result<NormalizedQueryOptio
         fields,
         explicit_fields,
         fields_by_kind,
+        generated_fields: clean_strings(options.generated_fields)
+            .into_iter()
+            .collect(),
         edge_fields,
         include,
         order_by: normalize_order_by(options.order_by)?,
@@ -581,11 +600,9 @@ async fn prepare_query(
     {
         warnings.push("Property scopes do not establish environment isolation of runtime dependency edges; current runtime edge aggregates are org-wide.".into());
     }
-    if options.explicit_fields {
-        if !is_generated_projection(&options.kind, &options.fields) {
-            validate_fields(&options.kind, &options.fields, &schema)?;
-        }
-    } else if !schema.attributes.attribute_types.is_empty() {
+    if options.caller_chose_fields(&options.kind) {
+        validate_fields(&options.kind, &options.fields, &schema)?;
+    } else if !options.explicit_fields && !schema.attributes.attribute_types.is_empty() {
         options.fields = default_fields_from_schema(&schema);
     }
     let target_kinds: Vec<&str> = hops
@@ -598,7 +615,7 @@ async fn prepare_query(
             .any(|hop| hop.path == *path && hop.target_kind.is_some())
     });
     for (kind, fields) in &options.fields_by_kind {
-        if is_generated_projection(kind, fields) {
+        if !options.caller_chose_fields(kind) {
             continue;
         }
         if all_targets_known && !target_kinds.contains(&kind.as_str()) {
@@ -612,16 +629,6 @@ async fn prepare_query(
         }
     }
     Ok(hops)
-}
-
-/// Pup sends the default fields of a kind without validating them. A
-/// continuation replays them as `--fields`, so they are not validated there
-/// either.
-fn is_generated_projection(kind: &str, fields: &[String]) -> bool {
-    fields
-        .iter()
-        .map(String::as_str)
-        .eq(default_fields_for_kind(kind).iter().copied())
 }
 
 /// The first hop of each include path, which starts from the result kind. The
@@ -845,6 +852,7 @@ fn next_request(
     if !options.include.is_empty() {
         add("--include", options.include.join(","));
     }
+    let mut generated = Vec::new();
     for (key, value) in params {
         if edge_keys.contains(key) {
             continue;
@@ -854,7 +862,13 @@ fn next_request(
             .and_then(|key| key.strip_suffix(']'))
         {
             add("--fields", format!("{kind}={value}"));
+            if !options.caller_chose_fields(kind) {
+                generated.push(kind);
+            }
         }
+    }
+    if !generated.is_empty() {
+        add("--generated-fields", generated.join(","));
     }
     for (path, fields) in &options.edge_fields {
         add("--edge-fields", format!("{path}={}", fields.join(",")));
@@ -1655,6 +1669,7 @@ mod tests {
             query: query.into(),
             fields: Vec::new(),
             fields_by_kind: Vec::new(),
+            generated_fields: Vec::new(),
             edge_fields: Vec::new(),
             include: Vec::new(),
             order_by: Vec::new(),
@@ -2761,11 +2776,16 @@ mod tests {
             args.iter().any(|arg| arg.starts_with("service=")),
             "{args:?}"
         );
+        // The caller chose the team fields; pup generated the others.
+        assert!(
+            has_pair("--generated-fields", "service,user".into()),
+            "{args:?}"
+        );
         crate::test_support::cleanup_env();
     }
 
     #[tokio::test]
-    async fn only_replayed_default_fields_skip_validation() {
+    async fn only_generated_fields_skip_validation() {
         let _guard = crate::test_support::lock_env().await;
         let mut server = mockito::Server::new_async().await;
         let name_only = serde_json::json!({"name": {"dataType": "string"}});
@@ -2780,20 +2800,32 @@ mod tests {
         let cfg = crate::test_support::test_config(&server.url());
         let defaults = |kind: &str| format!("{kind}={}", default_fields_for_kind(kind).join(","));
         // The defaults name fields that these schemas do not declare.
-        for (fields_by_kind, error) in [
-            (vec![defaults("service"), defaults("team")], None),
+        for (fields_by_kind, generated, error) in [
+            (
+                vec![defaults("service"), defaults("team")],
+                vec!["service", "team"],
+                None,
+            ),
+            (
+                vec![defaults("service"), defaults("team")],
+                vec![],
+                Some(r#"unknown field "display_name" for kind "service""#),
+            ),
             (
                 vec![defaults("service"), "team=name,handle".into()],
+                vec!["service"],
                 Some(r#"unknown field "handle" for kind "team""#),
             ),
             (
-                vec!["service=name,owner".into()],
-                Some(r#"unknown field "owner" for kind "service""#),
+                vec![defaults("user")],
+                vec![],
+                Some("--fields user=... does not target any expanded relation"),
             ),
         ] {
             let mut input = options("kind:service");
             input.include = vec!["owner_teams".into()];
             input.fields_by_kind = fields_by_kind;
+            input.generated_fields = generated.into_iter().map(String::from).collect();
             let mut options = normalize_options(input).unwrap();
 
             let result = prepare_query(&cfg, &mut options, &mut Vec::new()).await;

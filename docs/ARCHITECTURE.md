@@ -66,12 +66,14 @@ Build targets:
 pup/
 ├── src/                    # Rust source code
 │   ├── main.rs            # Entry point + clap command registration
-│   ├── client.rs          # Datadog API client wrapper
+│   ├── client.rs          # Generator-owned SDK client contract
 │   ├── config.rs          # Generator-owned configuration contract
 │   ├── formatter.rs       # Generator-owned formatting contract
 │   ├── output.rs          # Hand-maintained output rendering and printing
+│   ├── sdk_client.rs      # Hand-maintained Datadog SDK client, middlewares, and unstable ops
 │   ├── settings.rs        # Hand-maintained configuration loading, precedence, and storage paths
-│   ├── util.rs            # Time parsing, validation
+│   ├── util.rs            # Generator-owned utility contract
+│   ├── util_ext.rs        # Hand-maintained utilities (JSON file loading, time parsing, JSON diffs)
 │   ├── useragent.rs       # User agent + AI agent detection
 │   ├── version.rs         # Version information
 │   ├── auth/              # Authentication logic
@@ -95,9 +97,11 @@ pup/
 
 **Design principles:**
 - `src/commands/` contains clap command definitions (thin layer)
-- `src/client.rs`, `src/auth/`, etc. contain business logic (testable)
+- `src/sdk_client.rs`, `src/auth/`, etc. contain business logic (testable)
+- `src/client.rs` exposes `make_api!` and re-exports `make_dd_config` and `make_dd_client` for generated code; SDK client construction, middlewares, unstable ops, and their tests live in `src/sdk_client.rs`
 - `src/formatter.rs` exposes the narrow contract used by generated commands; output behavior and tests live in `src/output.rs`
 - `src/config.rs` re-exports only `Config` and `OutputFormat` for generated code; configuration loading, precedence, storage paths and their tests live in `src/settings.rs`
+- `src/util.rs` re-exports `read_json_file` for generated code; utility implementations and tests live in `src/util_ext.rs`
 - `#[cfg(test)]` modules co-located with source for unit tests
 
 ## Authentication Architecture
@@ -304,6 +308,7 @@ verbose: false
 
 # Safety
 read_only: false
+enable_pii_redaction: false
 
 # Defaults
 default_from: 1h

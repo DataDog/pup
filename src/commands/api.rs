@@ -264,7 +264,9 @@ pub async fn run(
             // honored, matching every other pup command.
             crate::formatter::format_and_print(&json, &cfg.output_format, cfg.jq.as_deref())?;
         } else {
-            print!("{}", String::from_utf8_lossy(&body_bytes));
+            let text = String::from_utf8_lossy(&body_bytes);
+            let redacted = crate::output::redact_text_if_enabled(&text)?;
+            print!("{redacted}");
         }
     }
 
@@ -966,6 +968,7 @@ mod tests {
             output_format: crate::config::OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
         assert!(targets_configured_host(
@@ -1034,6 +1037,7 @@ mod tests {
             output_format: crate::config::OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
         let _mock = server
@@ -1088,6 +1092,7 @@ mod tests {
             output_format: crate::config::OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
         let _mock = server

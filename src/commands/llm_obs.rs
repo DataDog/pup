@@ -1517,6 +1517,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
         let result = super::projects_list(&cfg, None, None, &Default::default()).await;
@@ -2225,6 +2226,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
         let result = super::datasets_create(&cfg, "proj-1", tmp.to_str().unwrap()).await;
@@ -2311,6 +2313,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
 
@@ -2459,6 +2462,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
 
@@ -2994,6 +2998,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
 
@@ -5058,6 +5063,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
         let result = super::patterns_configs_list(&cfg).await;
@@ -5407,6 +5413,7 @@ mod tests {
             output_format: OutputFormat::Json,
             auto_approve: false,
             read_only: false,
+            enable_pii_redaction: false,
             jq: None,
         };
         let result = super::agent_insights_list(&cfg, None, None, None, None, None).await;

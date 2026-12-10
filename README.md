@@ -519,6 +519,7 @@ pup skills install --name dd-idp
 
 - `-o, --output`: Output format (`json`, `table`, `yaml`, `csv`, `tsv`, or `markdown` where supported) — default: `json`
 - `-y, --yes`: Skip confirmation prompts for destructive operations
+- `--enable-pii-redaction`: Redact PII and secrets from command output before formatting (also `PUP_ENABLE_PII_REDACTION=1`, `DD_ENABLE_PII_REDACTION=1`, or `enable_pii_redaction: true` in config)
 
 ## Environment Variables
 
@@ -528,6 +529,7 @@ pup skills install --name dd-idp
 - `DD_SITE`: Datadog site (default: datadoghq.com)
 - `PUP_TRUST_SITE`: Trust a non-Datadog `--site`/`DD_SITE` host for this invocation without a prompt (true/1). For durable trust, add the host to `trusted_sites` in the config file. See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md#override-api-endpoint).
 - `DD_AUTO_APPROVE`: Auto-approve destructive operations (true/false)
+- `PUP_ENABLE_PII_REDACTION` / `DD_ENABLE_PII_REDACTION`: Redact PII and secrets from command output before formatting (true/1). Can also be set as `enable_pii_redaction: true` in the config file.
 - `DD_TOKEN_STORAGE`: Token storage backend (`keychain` (default) or `file`). Can also be set as `token_storage` in the config file.
 
 ## AI Agents

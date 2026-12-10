@@ -27,6 +27,7 @@ pub(crate) struct PreParsedGlobals {
     pub yes: bool,
     pub no_envelope: bool,
     pub read_only: bool,
+    pub enable_pii_redaction: bool,
     pub org: Option<String>,
     pub jq: Option<String>,
     pub trust_site: bool,
@@ -40,6 +41,7 @@ pub(crate) fn parse_extension_args(args: &[String]) -> ParsedArgs {
         yes: false,
         no_envelope: false,
         read_only: false,
+        enable_pii_redaction: false,
         org: None,
         jq: None,
         trust_site: false,
@@ -76,6 +78,7 @@ pub(crate) fn parse_extension_args(args: &[String]) -> ParsedArgs {
             "--yes" | "-y" => globals.yes = true,
             "--no-envelope" | "--no-agent" => globals.no_envelope = true,
             "--read-only" => globals.read_only = true,
+            "--enable-pii-redaction" => globals.enable_pii_redaction = true,
             "--trust-site" => globals.trust_site = true,
             // Equals-syntax value flags: --output=table, --org=prod
             s if s.starts_with("--output=") => {
@@ -134,6 +137,10 @@ impl PreParsedGlobals {
         if self.read_only {
             cfg.read_only = true;
         }
+        if self.enable_pii_redaction {
+            cfg.enable_pii_redaction = true;
+        }
+        crate::output::set_pii_redaction(cfg.enable_pii_redaction);
         if let Some(ref org) = self.org {
             #[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
             crate::settings::apply_org_override(cfg, org.clone())?;
@@ -257,6 +264,31 @@ mod tests {
         let parsed = parse_extension_args(&args("pup terraform plan"));
         assert_eq!(parsed.candidate.as_deref(), Some("terraform"));
         assert!(!parsed.globals.trust_site);
+    }
+
+    #[test]
+    fn test_parse_enable_pii_redaction_flag() {
+        let parsed = parse_extension_args(&args("pup --enable-pii-redaction terraform plan"));
+        assert_eq!(parsed.candidate.as_deref(), Some("terraform"));
+        assert_eq!(parsed.ext_args, vec!["plan"]);
+        assert!(parsed.globals.enable_pii_redaction);
+
+        let default = parse_extension_args(&args("pup terraform plan"));
+        assert!(!default.globals.enable_pii_redaction);
+    }
+
+    #[test]
+    fn test_apply_to_sets_enable_pii_redaction() {
+        let _guard = crate::test_utils::ENV_LOCK.blocking_lock();
+        let mut cfg = crate::test_support::test_config("http://unused.local");
+        parse_extension_args(&args("pup --enable-pii-redaction terraform plan"))
+            .globals
+            .apply_to(&mut cfg)
+            .unwrap();
+        assert!(cfg.enable_pii_redaction);
+        assert!(crate::output::pii_redaction_enabled());
+        crate::output::set_pii_redaction(false);
+        crate::test_support::cleanup_env();
     }
 
     #[test]

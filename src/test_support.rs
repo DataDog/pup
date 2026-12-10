@@ -16,11 +16,8 @@ pub(crate) async fn lock_env() -> tokio::sync::MutexGuard<'static, ()> {
     crate::test_utils::ENV_LOCK.lock().await
 }
 
-pub(crate) fn test_config(mock_url: &str) -> Config {
-    std::env::set_var("PUP_MOCK_SERVER", mock_url);
-    std::env::set_var("DD_API_KEY", "test-api-key");
-    std::env::set_var("DD_APP_KEY", "test-app-key");
-
+/// Construct a default test `Config` without mutating process environment variables.
+pub(crate) fn default_test_config() -> Config {
     Config {
         api_key: Some("test-api-key".into()),
         app_key: Some("test-app-key".into()),
@@ -31,8 +28,17 @@ pub(crate) fn test_config(mock_url: &str) -> Config {
         output_format: OutputFormat::Json,
         auto_approve: false,
         read_only: false,
+        enable_pii_redaction: false,
         jq: None,
     }
+}
+
+pub(crate) fn test_config(mock_url: &str) -> Config {
+    std::env::set_var("PUP_MOCK_SERVER", mock_url);
+    std::env::set_var("DD_API_KEY", "test-api-key");
+    std::env::set_var("DD_APP_KEY", "test-app-key");
+
+    default_test_config()
 }
 
 pub(crate) fn cleanup_env() {

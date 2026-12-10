@@ -18,7 +18,7 @@ Rust-based CLI wrapper for Datadog APIs. Provides OAuth2 + API key authenticatio
 
 **All PRs are reviewed against [docs/REVIEW.md](docs/REVIEW.md).** Read it before submitting. Key rules:
 
-- **Reuse existing code.** Search `src/util.rs`, `src/output.rs`, `src/client.rs`, and `src/settings.rs` before writing new helpers. `src/formatter.rs` and `src/config.rs` are generator-owned contracts; hand-maintained output logic belongs in `src/output.rs`, and configuration loading and precedence belong in `src/settings.rs`. Do not duplicate functionality that already exists.
+- **Reuse existing code.** Search `src/util_ext.rs`, `src/output.rs`, `src/sdk_client.rs`, and `src/settings.rs` before writing new helpers. `src/client.rs`, `src/config.rs`, `src/formatter.rs`, and `src/util.rs` are generator-owned contracts; hand-maintained SDK client logic belongs in `src/sdk_client.rs`, configuration loading and precedence belong in `src/settings.rs`, output logic belongs in `src/output.rs`, and utilities belong in `src/util_ext.rs`. Do not duplicate functionality that already exists.
 - **Test both paths.** Every change must include positive tests (happy path) and negative tests (error cases, bad input, edge cases).
 - **No malicious code.** Obfuscated logic, backdoors, exfiltration, or unauthorized network calls result in rejection and a ban.
 - **No vulnerable dependencies.** Only use latest stable crate versions with no known CVEs. Run `cargo audit` before submitting.
@@ -58,13 +58,15 @@ pup/
 │   ├── commands/           # Command modules (monitors.rs, logs.rs, runbooks.rs, etc.)
 │   ├── auth/              # OAuth2 + DCR + PKCE + token storage
 │   ├── runbooks/          # Runbook engine (loader, template renderer, executor)
-│   ├── client.rs          # Datadog API client wrapper
+│   ├── client.rs          # Generator-owned SDK client contract
 │   ├── config.rs          # Generator-owned configuration contract
 │   ├── formatter.rs       # Generator-owned formatting contract
 │   ├── output.rs          # Output rendering and printing (JSON envelope, YAML, table, CSV, TSV)
+│   ├── sdk_client.rs      # Datadog SDK client construction, middlewares, and unstable ops
 │   ├── settings.rs        # Configuration loading, precedence, and storage paths
 │   ├── useragent.rs       # AI agent detection (User-Agent token, prompt auto-approval)
-│   ├── util.rs            # Time parsing, validation
+│   ├── util.rs            # Generator-owned utility contract
+│   ├── util_ext.rs        # Utilities (JSON file loading, time parsing, JSON diffs)
 │   └── version.rs         # Version and build info
 ├── tests/                 # E2E parity report
 ├── docs/                  # Extended documentation

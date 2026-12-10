@@ -35,6 +35,7 @@ fn run(server: &Server, args: &[&str], body: Option<&str>) -> Output {
         .env_remove("PUP_FILTER")
         .env_remove("DD_OUTPUT")
         .env_remove("PUP_OUTPUT")
+        .env_remove("PUP_READ_ONLY")
         .env_remove("DD_READ_ONLY")
         .env_remove("DD_CLI_READ_ONLY")
         .output()

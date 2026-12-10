@@ -573,7 +573,16 @@ fn continuations_replay_generated_projections() {
             .iter()
             .map(|arg| arg.as_str().unwrap()),
     );
-    payload(pup(&server, &replay));
+    let next = payload(pup(&server, &replay));
+    // The echo reports the fields sent, including the ones pup chose.
+    assert_eq!(next["query"]["fields"], json!(["name", "owner"]));
+    assert_eq!(
+        next["query"]["fields_by_kind"],
+        json!({
+            "team": ["name", "handle", "description", "user_count", "html_url", "ref"],
+            "user": ["name", "email", "handle", "title", "status", "ref"]
+        })
+    );
     // Without the team schema, the replay cannot resolve the users hop.
     schemas[1].remove();
     let _team = server

@@ -72,6 +72,24 @@ struct NormalizedQueryOptions {
 }
 
 impl NormalizedQueryOptions {
+    /// The fields requested for the result kind: the ones pup chose on an
+    /// earlier page, then the caller's.
+    fn result_fields(&self) -> Vec<String> {
+        merge_fields(self.generated_fields.get(&self.kind), &self.fields)
+    }
+
+    /// The fields requested for each related kind, merged the same way.
+    fn related_fields(&self) -> BTreeMap<String, Vec<String>> {
+        let mut related: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (kind, fields) in self.generated_fields.iter().chain(&self.fields_by_kind) {
+            if *kind != self.kind {
+                let merged = merge_fields(related.get(kind), fields);
+                related.insert(kind.clone(), merged);
+            }
+        }
+        related
+    }
+
     /// The fields of `kind` that the caller chose.
     fn chosen_fields(&self, kind: &str) -> &[String] {
         if kind != self.kind {
@@ -790,22 +808,11 @@ fn entity_query_params(
     if !options.include.is_empty() {
         params.push(("include".into(), options.include.join(",")));
     }
-    let fields = merge_fields(options.generated_fields.get(&options.kind), &options.fields);
+    let fields = options.result_fields();
     if !fields.is_empty() {
         params.push((format!("fields[{}]", options.kind), fields.join(",")));
     }
-    let mut related: BTreeMap<&String, Vec<String>> = BTreeMap::new();
-    for (kind, fields) in options
-        .generated_fields
-        .iter()
-        .chain(&options.fields_by_kind)
-    {
-        if *kind != options.kind {
-            let merged = merge_fields(related.get(kind), fields);
-            related.insert(kind, merged);
-        }
-    }
-    for (kind, fields) in related {
+    for (kind, fields) in options.related_fields() {
         params.push((format!("fields[{kind}]"), fields.join(",")));
     }
     for (key, fields) in edge_field_selections(options, hops) {
@@ -1032,8 +1039,8 @@ fn normalize_page(
             query: options.query.clone(),
             inferred_kind: options.kind.clone(),
             include: options.include.clone(),
-            fields: options.fields.clone(),
-            fields_by_kind: options.fields_by_kind.clone(),
+            fields: options.result_fields(),
+            fields_by_kind: options.related_fields(),
             edge_fields: options.edge_fields.clone(),
             timeseries_interval: options.time.past.clone(),
             from: options.time.start,

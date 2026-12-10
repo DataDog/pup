@@ -71,8 +71,6 @@ fn query_preserves_evidence_in_raw_enveloped_jq_and_raw_modes() {
         "kind:service",
         "--field",
         "name,display_name,active_incidents_count",
-        "--include",
-        "runtime_downstream_services",
     ];
     let human = payload(pup(&server, &[&["--no-envelope"][..], &args].concat()));
     assert_eq!(human["results"][0]["fields"]["name"], "checkout");

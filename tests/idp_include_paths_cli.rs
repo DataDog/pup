@@ -513,3 +513,73 @@ fn nested_coverage_warnings_count_every_page_once() {
         ]
     );
 }
+
+/// A continuation sends the first page's projection, including the defaults
+/// pup generated for related kinds. These schemas lack most of those defaults.
+#[test]
+fn continuations_replay_generated_projections() {
+    let mut server = Server::new();
+    let schemas = schemas(&mut server);
+    let projection = vec![
+        Matcher::UrlEncoded("include".into(), INCLUDE.into()),
+        Matcher::UrlEncoded("fields[service]".into(), "name,owner".into()),
+        Matcher::UrlEncoded(
+            "fields[team]".into(),
+            "name,handle,description,user_count,html_url,ref".into(),
+        ),
+        Matcher::UrlEncoded(
+            "fields[user]".into(),
+            "name,email,handle,title,status,ref".into(),
+        ),
+    ];
+    let first = server
+        .mock("GET", ENTITIES_PATH)
+        .match_query(Matcher::AllOf(projection.clone()))
+        .with_header("content-type", "application/json")
+        .with_body(three_hop_page("next page"))
+        .create();
+
+    let result = payload(pup(
+        &server,
+        &[
+            "--no-envelope",
+            "idp",
+            "entities",
+            "query",
+            "kind:service AND name:checkout",
+            "--include",
+            INCLUDE,
+        ],
+    ));
+
+    first.assert();
+    let mut continued = projection;
+    continued.push(Matcher::UrlEncoded(
+        "page[cursor]".into(),
+        "next page".into(),
+    ));
+    let second = server
+        .mock("GET", ENTITIES_PATH)
+        .match_query(Matcher::AllOf(continued))
+        .with_header("content-type", "application/json")
+        .with_body(three_hop_page(""))
+        .expect(2)
+        .create();
+    let mut replay = vec!["--no-envelope"];
+    replay.extend(
+        result["next_request"]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap()),
+    );
+    payload(pup(&server, &replay));
+    // Without the team schema, the replay cannot resolve the users hop.
+    schemas[1].remove();
+    let _team = server
+        .mock("GET", "/api/v2/idp/entity_graph/kinds/team")
+        .with_status(503)
+        .create();
+    payload(pup(&server, &replay));
+    second.assert();
+}

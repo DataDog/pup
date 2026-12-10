@@ -582,7 +582,9 @@ async fn prepare_query(
         warnings.push("Property scopes do not establish environment isolation of runtime dependency edges; current runtime edge aggregates are org-wide.".into());
     }
     if options.explicit_fields {
-        validate_fields(&options.kind, &options.fields, &schema)?;
+        if !is_generated_projection(&options.kind, &options.fields) {
+            validate_fields(&options.kind, &options.fields, &schema)?;
+        }
     } else if !schema.attributes.attribute_types.is_empty() {
         options.fields = default_fields_from_schema(&schema);
     }
@@ -596,6 +598,9 @@ async fn prepare_query(
             .any(|hop| hop.path == *path && hop.target_kind.is_some())
     });
     for (kind, fields) in &options.fields_by_kind {
+        if is_generated_projection(kind, fields) {
+            continue;
+        }
         if all_targets_known && !target_kinds.contains(&kind.as_str()) {
             bail!("--fields {kind}=... does not target any expanded relation; inspect `pup idp kinds describe {}`", options.kind);
         }
@@ -607,6 +612,16 @@ async fn prepare_query(
         }
     }
     Ok(hops)
+}
+
+/// Pup sends the default fields of a kind without validating them. A
+/// continuation replays them as `--fields`, so they are not validated there
+/// either.
+fn is_generated_projection(kind: &str, fields: &[String]) -> bool {
+    fields
+        .iter()
+        .map(String::as_str)
+        .eq(default_fields_for_kind(kind).iter().copied())
 }
 
 /// The first hop of each include path, which starts from the result kind. The
@@ -834,14 +849,10 @@ fn next_request(
         if edge_keys.contains(key) {
             continue;
         }
-        let Some(kind) = key
+        if let Some(kind) = key
             .strip_prefix("fields[")
             .and_then(|key| key.strip_suffix(']'))
-        else {
-            continue;
-        };
-        // The replayed request adds the default fields of included kinds again.
-        if kind == options.kind || options.fields_by_kind.contains_key(kind) {
+        {
             add("--fields", format!("{kind}={value}"));
         }
     }
@@ -1067,6 +1078,15 @@ struct RelationshipNormalizer<'a> {
 impl RelationshipNormalizer<'_> {
     fn entity(&mut self, entity: EntityResource, tree: &IncludeTree) -> NormalizedEntity {
         let identity = entity_identity(&entity, false);
+        // Without --include, keep the relationships that UEG returned.
+        let returned = tree.relations.is_empty().then(|| IncludeTree {
+            relations: entity
+                .relationships
+                .keys()
+                .map(|name| (name.clone(), IncludeTree::default()))
+                .collect(),
+        });
+        let tree = returned.as_ref().unwrap_or(tree);
         let relationships =
             self.relationships(&identity.entity_ref, &entity.relationships, "", tree);
         NormalizedEntity {
@@ -1928,12 +1948,6 @@ mod tests {
     #[test]
     fn normalizes_single_null_malformed_and_truncated_relations() {
         let mut input = options("kind:service");
-        input.include = vec![
-            "single".into(),
-            "many".into(),
-            "empty".into(),
-            "malformed".into(),
-        ];
         input.relation_limit = 1;
         let normalized_options = normalize_options(input).unwrap();
         let response: EntitiesResponse = serde_json::from_value(serde_json::json!({
@@ -2718,7 +2732,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn continuations_leave_default_fields_to_the_replay() {
+    async fn continuations_replay_the_first_page_projection() {
         let _guard = crate::test_support::lock_env().await;
         let cfg = crate::test_support::test_config("http://127.0.0.1:1");
         let mut input = options("kind:service");
@@ -2730,20 +2744,71 @@ mod tests {
             hop("owner_teams.users", "team", Some("user")),
         ];
         let params = entity_query_params(&normalized, &hops);
-        assert!(params.iter().any(|(key, _)| key == "fields[user]"));
 
         let args = next_request(&cfg, &normalized, &params, &hops, "next").args;
 
-        let has_pair = |flag: &str, value: &str| {
+        let has_pair = |flag: &str, value: String| {
             args.windows(2)
                 .any(|pair| pair[0] == flag && pair[1] == value)
         };
-        assert!(has_pair("--fields", "team=handle"), "{args:?}");
+        let user_defaults = default_fields_for_kind("user").join(",");
+        assert!(has_pair("--fields", "team=handle".into()), "{args:?}");
+        assert!(
+            has_pair("--fields", format!("user={user_defaults}")),
+            "{args:?}"
+        );
         assert!(
             args.iter().any(|arg| arg.starts_with("service=")),
             "{args:?}"
         );
-        assert!(!args.iter().any(|arg| arg.starts_with("user=")), "{args:?}");
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn only_replayed_default_fields_skip_validation() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let name_only = serde_json::json!({"name": {"dataType": "string"}});
+        let _service = mock_kind(
+            &mut server,
+            "service",
+            name_only.clone(),
+            serde_json::json!({"owner_teams": {"target_kind": "team"}}),
+        )
+        .await;
+        let _team = mock_kind(&mut server, "team", name_only, serde_json::json!({})).await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let defaults = |kind: &str| format!("{kind}={}", default_fields_for_kind(kind).join(","));
+        // The defaults name fields that these schemas do not declare.
+        for (fields_by_kind, error) in [
+            (vec![defaults("service"), defaults("team")], None),
+            (
+                vec![defaults("service"), "team=name,handle".into()],
+                Some(r#"unknown field "handle" for kind "team""#),
+            ),
+            (
+                vec!["service=name,owner".into()],
+                Some(r#"unknown field "owner" for kind "service""#),
+            ),
+        ] {
+            let mut input = options("kind:service");
+            input.include = vec!["owner_teams".into()];
+            input.fields_by_kind = fields_by_kind;
+            let mut options = normalize_options(input).unwrap();
+
+            let result = prepare_query(&cfg, &mut options, &mut Vec::new()).await;
+
+            match error {
+                None => {
+                    result.unwrap();
+                    assert_eq!(options.fields, default_fields_for_kind("service"));
+                }
+                Some(error) => {
+                    let message = result.unwrap_err().to_string();
+                    assert!(message.contains(error), "{message}");
+                }
+            }
+        }
         crate::test_support::cleanup_env();
     }
 

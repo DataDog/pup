@@ -104,7 +104,7 @@ pub(crate) enum NotebookActions {
         #[command(subcommand)]
         action: crate::AnnotationsActions,
     },
-    /// Manage notebook folders (preview collections API; enabled organizations only)
+    /// Manage notebook folders
     Folders {
         #[command(subcommand)]
         action: crate::commands::notebook_folders::FolderActions,

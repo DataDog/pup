@@ -1,4 +1,4 @@
-//! Notebook folders are backed by the preview collections API.
+//! Notebook folders are backed by the collections API.
 
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;

@@ -2405,7 +2405,7 @@ enum Commands {
     ///   • Append Markdown, edit exact prose, and update notebook metadata
     ///   • Read and change sections, tasks, and widgets by stable resource ID
     ///   • Manage annotations attached to notebook pages
-    ///   • List, create, and organize notebook folders (preview; enabled orgs only)
+    ///   • List, create, and organize notebook folders
     ///   • Discover dashboard-compatible notebook widget definitions
     ///   • Upload and download images embedded in notebook content
     ///

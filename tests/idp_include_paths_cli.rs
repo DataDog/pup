@@ -443,3 +443,73 @@ fn include_paths_through_hidden_relations_fail_without_the_opt_in() {
     service.assert();
     entities.assert();
 }
+
+/// One page whose result calls a service that comes back without owner teams.
+fn page_without_owner_teams(
+    server: &mut Server,
+    cursor: &str,
+    caller: &str,
+    callee: &str,
+    next: &str,
+) -> Mock {
+    server
+        .mock("GET", ENTITIES_PATH)
+        .match_query(Matcher::UrlEncoded("page[cursor]".into(), cursor.into()))
+        .with_header("content-type", "application/json")
+        .with_body(
+            json!({
+                "data": [{"type": "service", "id": format!("ref:service:{caller}"),
+                    "relationships": {"runtime_downstream_services": {"data": [
+                        {"type": "service", "id": format!("ref:service:{callee}")}
+                    ]}}}],
+                "included": [{"type": "service", "id": format!("ref:service:{callee}")}],
+                "meta": {"page": {"next_cursor": next}}
+            })
+            .to_string(),
+        )
+        .create()
+}
+
+#[test]
+fn nested_coverage_warnings_count_every_page_once() {
+    let mut server = Server::new();
+    let _schemas = schemas(&mut server);
+    let first = page_without_owner_teams(&mut server, "start", "checkout", "payments", "second");
+    let second = page_without_owner_teams(&mut server, "second", "cart", "inventory", "");
+
+    let result = payload(pup(
+        &server,
+        &[
+            "--no-envelope",
+            "idp",
+            "entities",
+            "query",
+            "kind:service",
+            "--include",
+            "runtime_downstream_services.owner_teams",
+            "--cursor",
+            "start",
+            "--limit",
+            "1",
+            "--max-results",
+            "2",
+        ],
+    ));
+
+    first.assert();
+    second.assert();
+    assert_eq!(result["page"]["pages_fetched"], 2);
+    let nested: Vec<&str> = result["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|warning| warning.contains("runtime_downstream_services.owner_teams"))
+        .collect();
+    assert_eq!(
+        nested,
+        [
+            r#"Relationship "runtime_downstream_services.owner_teams" was not returned for 2 of 2 sampled related entities; absence does not establish that no related entities exist."#
+        ]
+    );
+}

@@ -187,6 +187,7 @@ async fn fetch_normalized_pages(
     if let Some(cursor) = &cursor {
         seen_cursors.insert(cursor.clone());
     }
+    let mut nested: BTreeMap<String, NestedCoverage> = BTreeMap::new();
     loop {
         let collected = combined.as_ref().map_or(0, |result| result.count);
         let page_limit = options.limit.min(budget - collected);
@@ -214,7 +215,13 @@ async fn fetch_normalized_pages(
                 }
             }
         }
-        let page = normalize_entities_response(options, response);
+        let (page, page_nested) = normalize_page(options, response);
+        for (path, coverage) in page_nested {
+            let total = nested.entry(path).or_default();
+            total.sources += coverage.sources;
+            total.missing += coverage.missing;
+            total.truncated += coverage.truncated;
+        }
         if let Some(result) = &mut combined {
             result.results.extend(page.results);
             result.count = result.results.len();
@@ -244,7 +251,11 @@ async fn fetch_normalized_pages(
         } else {
             continue;
         };
-        return Ok(combined.expect("first page initialized"));
+        let mut combined = combined.expect("first page initialized");
+        combined
+            .warnings
+            .extend(nested_coverage_warnings(&nested, options.relation_limit));
+        return Ok(combined);
     }
 }
 
@@ -579,8 +590,13 @@ async fn prepare_query(
         .iter()
         .filter_map(|hop| hop.target_kind.as_deref())
         .collect();
+    // A projection can target an unresolved hop, which UEG validates instead.
+    let all_targets_known = options.include.iter().all(|path| {
+        hops.iter()
+            .any(|hop| hop.path == *path && hop.target_kind.is_some())
+    });
     for (kind, fields) in &options.fields_by_kind {
-        if !target_kinds.contains(&kind.as_str()) {
+        if all_targets_known && !target_kinds.contains(&kind.as_str()) {
             bail!("--fields {kind}=... does not target any expanded relation; inspect `pup idp kinds describe {}`", options.kind);
         }
         match cached_kind(cfg, &mut schemas, kind, options.experimental).await {
@@ -818,10 +834,14 @@ fn next_request(
         if edge_keys.contains(key) {
             continue;
         }
-        if let Some(kind) = key
+        let Some(kind) = key
             .strip_prefix("fields[")
             .and_then(|key| key.strip_suffix(']'))
-        {
+        else {
+            continue;
+        };
+        // The replayed request adds the default fields of included kinds again.
+        if kind == options.kind || options.fields_by_kind.contains_key(kind) {
             add("--fields", format!("{kind}={value}"));
         }
     }
@@ -906,15 +926,36 @@ fn required_included_field_kind(kind: &str, relation: &str) -> Option<&'static s
     }
 }
 
+/// One page with all of its warnings, as the tests read a single page.
+#[cfg(test)]
 fn normalize_entities_response(
     options: &NormalizedQueryOptions,
     response: EntitiesResponse,
 ) -> NormalizedEntitiesResponse {
-    let included: HashMap<String, EntityResource> = response
+    let (mut page, nested) = normalize_page(options, response);
+    page.warnings
+        .extend(nested_coverage_warnings(&nested, options.relation_limit));
+    page
+}
+
+/// Normalize one page. Nested coverage is returned separately, so that a query
+/// over several pages reports it once.
+fn normalize_page(
+    options: &NormalizedQueryOptions,
+    response: EntitiesResponse,
+) -> (NormalizedEntitiesResponse, BTreeMap<String, NestedCoverage>) {
+    let mut included: HashMap<String, EntityResource> = response
         .included
         .into_iter()
         .map(|entity| (entity_key(&entity.kind, &entity.id), entity))
         .collect();
+    // A compound document holds each resource once, so a related entity that is
+    // also a result can appear only in `data`.
+    for entity in &response.data {
+        included
+            .entry(entity_key(&entity.kind, &entity.id))
+            .or_insert_with(|| entity.clone());
+    }
     let tree = IncludeTree::new(&options.include);
     let mut normalizer = RelationshipNormalizer {
         included: &included,
@@ -927,11 +968,11 @@ fn normalize_entities_response(
         .into_iter()
         .map(|entity| normalizer.entity(entity, &tree))
         .collect::<Vec<_>>();
-    let warnings = normalizer.finish();
+    let (warnings, nested) = normalizer.finish();
     let next_cursor =
         (!response.meta.page.next_cursor.is_empty()).then_some(response.meta.page.next_cursor);
 
-    NormalizedEntitiesResponse {
+    let normalized = NormalizedEntitiesResponse {
         query: QueryEcho {
             query: options.query.clone(),
             inferred_kind: options.kind.clone(),
@@ -969,7 +1010,8 @@ fn normalize_entities_response(
         server_warnings: response.meta.warnings,
         additional_page_warnings: Vec::new(),
         next_request: None,
-    }
+    };
+    (normalized, nested)
 }
 
 /// Include paths merged into a tree of relation names, in request order.
@@ -1121,24 +1163,33 @@ impl RelationshipNormalizer<'_> {
         }
     }
 
-    fn finish(self) -> Vec<String> {
-        let mut warnings = self.warnings;
-        for (path, coverage) in self.nested {
-            if coverage.missing > 0 {
-                warnings.push(format!(
-                    "Relationship {path:?} was not returned for {} of {} sampled related entities; absence does not establish that no related entities exist.",
-                    coverage.missing, coverage.sources
-                ));
-            }
-            if coverage.truncated > 0 {
-                warnings.push(format!(
-                    "Relationship {path:?} has more than {} entities on {} of {} sampled related entities; each sample is limited to {}. Re-query that relation more narrowly if needed.",
-                    self.relation_limit, coverage.truncated, coverage.sources, self.relation_limit
-                ));
-            }
-        }
-        warnings
+    /// The warnings about single entities, and the coverage of each nested path.
+    fn finish(self) -> (Vec<String>, BTreeMap<String, NestedCoverage>) {
+        (self.warnings, self.nested)
     }
+}
+
+/// One warning for each nested path that was missing or truncated.
+fn nested_coverage_warnings(
+    nested: &BTreeMap<String, NestedCoverage>,
+    relation_limit: usize,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (path, coverage) in nested {
+        if coverage.missing > 0 {
+            warnings.push(format!(
+                "Relationship {path:?} was not returned for {} of {} sampled related entities; absence does not establish that no related entities exist.",
+                coverage.missing, coverage.sources
+            ));
+        }
+        if coverage.truncated > 0 {
+            warnings.push(format!(
+                "Relationship {path:?} has more than {relation_limit} entities on {} of {} sampled related entities; each sample is limited to {relation_limit}. Re-query that relation more narrowly if needed.",
+                coverage.truncated, coverage.sources
+            ));
+        }
+    }
+    warnings
 }
 
 fn entity_identity(entity: &EntityResource, include_fields: bool) -> EntityIdentity {
@@ -2552,6 +2603,148 @@ mod tests {
             "{message}"
         );
         assert!(!message.contains("earlier hop"), "{message}");
+    }
+
+    #[test]
+    fn nested_hops_find_related_entities_that_are_also_results() {
+        let mut input = options("kind:service");
+        input.include = vec!["runtime_downstream_services.owner_teams".into()];
+        let normalized = normalize_options(input).unwrap();
+        // The callee is also a result, so the response holds it only in `data`.
+        let response: EntitiesResponse = serde_json::from_value(serde_json::json!({
+            "data": [
+                {"type": "service", "id": "ref:service:checkout",
+                 "relationships": {"runtime_downstream_services": {"data": [
+                    {"type": "service", "id": "ref:service:payments"}
+                 ]}}},
+                {"type": "service", "id": "ref:service:payments",
+                 "relationships": {
+                    "runtime_downstream_services": {"data": []},
+                    "owner_teams": {"data": [{"type": "team", "id": "ref:team:payments"}]}
+                 }}
+            ],
+            "included": [{"type": "team", "id": "ref:team:payments"}],
+            "meta": {"page": {"next_cursor": ""}}
+        }))
+        .unwrap();
+
+        let normalized = normalize_entities_response(&normalized, response);
+
+        let callee = &normalized.results[0].relationships["runtime_downstream_services"].sample[0];
+        let teams = &callee.relationships["owner_teams"];
+        assert_eq!(teams.count, 1);
+        assert_eq!(teams.sample[0].entity.entity_ref, "ref:team:payments");
+        assert!(normalized.warnings.is_empty(), "{:?}", normalized.warnings);
+    }
+
+    #[tokio::test]
+    async fn related_projections_wait_for_hops_without_a_schema() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let service = mock_kind(
+            &mut server,
+            "service",
+            serde_json::json!({"name": {"dataType": "string"}}),
+            serde_json::json!({"owner_teams": {"target_kind": "team"}}),
+        )
+        .await;
+        let team = server
+            .mock("GET", "/api/v2/idp/entity_graph/kinds/team")
+            .with_status(500)
+            .with_body("schema unavailable")
+            .create_async()
+            .await;
+        let user = mock_kind(
+            &mut server,
+            "user",
+            serde_json::json!({"email": {"dataType": "string"}}),
+            serde_json::json!({}),
+        )
+        .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let mut input = options("kind:service");
+        input.include = vec!["owner_teams.users".into()];
+        input.fields_by_kind = vec!["user=email".into()];
+        let mut options = normalize_options(input).unwrap();
+        let mut warnings = Vec::new();
+
+        let hops = prepare_query(&cfg, &mut options, &mut warnings)
+            .await
+            .unwrap();
+
+        assert_eq!(hops, [hop("owner_teams", "service", Some("team"))]);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains(r#"Live schema for "team" was unavailable"#)),
+            "{warnings:?}"
+        );
+        let params: BTreeMap<_, _> = entity_query_params(&options, &hops).into_iter().collect();
+        assert_eq!(params["fields[user]"], "email");
+        service.assert_async().await;
+        team.assert_async().await;
+        user.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn related_projections_must_match_a_resolved_include() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let service = mock_kind(
+            &mut server,
+            "service",
+            serde_json::json!({"name": {"dataType": "string"}}),
+            serde_json::json!({"owner_teams": {"target_kind": "team"}}),
+        )
+        .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let mut input = options("kind:service");
+        input.include = vec!["owner_teams".into()];
+        input.fields_by_kind = vec!["user=email".into()];
+        let mut options = normalize_options(input).unwrap();
+
+        let error = prepare_query(&cfg, &mut options, &mut Vec::new())
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            error.contains("--fields user=... does not target any expanded relation"),
+            "{error}"
+        );
+        service.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn continuations_leave_default_fields_to_the_replay() {
+        let _guard = crate::test_support::lock_env().await;
+        let cfg = crate::test_support::test_config("http://127.0.0.1:1");
+        let mut input = options("kind:service");
+        input.include = vec!["owner_teams.users".into()];
+        input.fields_by_kind = vec!["team=handle".into()];
+        let normalized = normalize_options(input).unwrap();
+        let hops = [
+            hop("owner_teams", "service", Some("team")),
+            hop("owner_teams.users", "team", Some("user")),
+        ];
+        let params = entity_query_params(&normalized, &hops);
+        assert!(params.iter().any(|(key, _)| key == "fields[user]"));
+
+        let args = next_request(&cfg, &normalized, &params, &hops, "next").args;
+
+        let has_pair = |flag: &str, value: &str| {
+            args.windows(2)
+                .any(|pair| pair[0] == flag && pair[1] == value)
+        };
+        assert!(has_pair("--fields", "team=handle"), "{args:?}");
+        assert!(
+            args.iter().any(|arg| arg.starts_with("service=")),
+            "{args:?}"
+        );
+        assert!(!args.iter().any(|arg| arg.starts_with("user=")), "{args:?}");
+        crate::test_support::cleanup_env();
     }
 
     fn kind_schema(

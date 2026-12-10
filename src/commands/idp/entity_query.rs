@@ -53,8 +53,9 @@ struct NormalizedQueryOptions {
     fields: Vec<String>,
     explicit_fields: bool,
     fields_by_kind: BTreeMap<String, Vec<String>>,
-    /// Kinds whose fields an earlier page generated; see `caller_chose_fields`.
-    generated_fields: HashSet<String>,
+    /// The fields that pup chose for each kind on an earlier page. Pup sends
+    /// them without validation, and validates only the fields the caller chose.
+    generated_fields: BTreeMap<String, Vec<String>>,
     edge_fields: BTreeMap<String, Vec<String>>,
     include: Vec<String>,
     order_by: Vec<String>,
@@ -71,15 +72,15 @@ struct NormalizedQueryOptions {
 }
 
 impl NormalizedQueryOptions {
-    /// Whether the caller chose the fields of `kind`. Pup does not validate the
-    /// default fields it generates, on the first page or on a continuation.
-    fn caller_chose_fields(&self, kind: &str) -> bool {
-        let chosen = if kind == self.kind {
-            self.explicit_fields
+    /// The fields of `kind` that the caller chose.
+    fn chosen_fields(&self, kind: &str) -> &[String] {
+        if kind != self.kind {
+            self.fields_by_kind.get(kind).map_or(&[], Vec::as_slice)
+        } else if self.explicit_fields {
+            &self.fields
         } else {
-            self.fields_by_kind.contains_key(kind)
-        };
-        chosen && !self.generated_fields.contains(kind)
+            &[]
+        }
     }
 }
 
@@ -303,14 +304,17 @@ fn normalize_options(options: EntityQueryOptions) -> Result<NormalizedQueryOptio
         }
         fields = kind_fields;
     }
+    let generated_fields = parse_field_selections(options.generated_fields, "generated-fields")?;
     let explicit_fields = !fields.is_empty();
-    let fields = if fields.is_empty() {
+    let fields = if !fields.is_empty() {
+        fields
+    } else if let Some(generated) = generated_fields.get(&kind) {
+        generated.clone()
+    } else {
         default_fields_for_kind(&kind)
             .iter()
             .map(|field| (*field).to_string())
             .collect()
-    } else {
-        fields
     };
 
     let include = normalize_include_paths(options.include)?;
@@ -328,9 +332,7 @@ fn normalize_options(options: EntityQueryOptions) -> Result<NormalizedQueryOptio
         fields,
         explicit_fields,
         fields_by_kind,
-        generated_fields: clean_strings(options.generated_fields)
-            .into_iter()
-            .collect(),
+        generated_fields,
         edge_fields,
         include,
         order_by: normalize_order_by(options.order_by)?,
@@ -600,9 +602,11 @@ async fn prepare_query(
     {
         warnings.push("Property scopes do not establish environment isolation of runtime dependency edges; current runtime edge aggregates are org-wide.".into());
     }
-    if options.caller_chose_fields(&options.kind) {
+    if options.explicit_fields {
         validate_fields(&options.kind, &options.fields, &schema)?;
-    } else if !options.explicit_fields && !schema.attributes.attribute_types.is_empty() {
+    } else if !options.generated_fields.contains_key(&options.kind)
+        && !schema.attributes.attribute_types.is_empty()
+    {
         options.fields = default_fields_from_schema(&schema);
     }
     let target_kinds: Vec<&str> = hops
@@ -615,9 +619,6 @@ async fn prepare_query(
             .any(|hop| hop.path == *path && hop.target_kind.is_some())
     });
     for (kind, fields) in &options.fields_by_kind {
-        if !options.caller_chose_fields(kind) {
-            continue;
-        }
         if all_targets_known && !target_kinds.contains(&kind.as_str()) {
             bail!("--fields {kind}=... does not target any expanded relation; inspect `pup idp kinds describe {}`", options.kind);
         }
@@ -789,13 +790,22 @@ fn entity_query_params(
     if !options.include.is_empty() {
         params.push(("include".into(), options.include.join(",")));
     }
-    if !options.fields.is_empty() {
-        params.push((
-            format!("fields[{}]", options.kind),
-            options.fields.join(","),
-        ));
+    let fields = merge_fields(options.generated_fields.get(&options.kind), &options.fields);
+    if !fields.is_empty() {
+        params.push((format!("fields[{}]", options.kind), fields.join(",")));
     }
-    for (kind, fields) in &options.fields_by_kind {
+    let mut related: BTreeMap<&String, Vec<String>> = BTreeMap::new();
+    for (kind, fields) in options
+        .generated_fields
+        .iter()
+        .chain(&options.fields_by_kind)
+    {
+        if *kind != options.kind {
+            let merged = merge_fields(related.get(kind), fields);
+            related.insert(kind, merged);
+        }
+    }
+    for (kind, fields) in related {
         params.push((format!("fields[{kind}]"), fields.join(",")));
     }
     for (key, fields) in edge_field_selections(options, hops) {
@@ -816,6 +826,18 @@ fn entity_query_params(
         params.push((key.into(), value.into()));
     }
     params
+}
+
+/// The fields that an earlier page generated for a kind, then the caller's
+/// additions.
+fn merge_fields(generated: Option<&Vec<String>>, chosen: &[String]) -> Vec<String> {
+    let mut fields = generated.cloned().unwrap_or_default();
+    for field in chosen {
+        if !fields.contains(field) {
+            fields.push(field.clone());
+        }
+    }
+    fields
 }
 
 fn next_request(
@@ -857,18 +879,26 @@ fn next_request(
         if edge_keys.contains(key) {
             continue;
         }
-        if let Some(kind) = key
+        let Some(kind) = key
             .strip_prefix("fields[")
             .and_then(|key| key.strip_suffix(']'))
-        {
-            add("--fields", format!("{kind}={value}"));
-            if !options.caller_chose_fields(kind) {
-                generated.push(kind);
-            }
+        else {
+            continue;
+        };
+        // The replay validates the caller's fields, but not the ones pup chose.
+        let chosen = options.chosen_fields(kind);
+        let (caller, pup): (Vec<&str>, Vec<&str>) = value
+            .split(',')
+            .partition(|field| chosen.iter().any(|chosen| chosen == field));
+        if !caller.is_empty() {
+            add("--fields", format!("{kind}={}", caller.join(",")));
+        }
+        if !pup.is_empty() {
+            generated.push(format!("{kind}={}", pup.join(",")));
         }
     }
-    if !generated.is_empty() {
-        add("--generated-fields", generated.join(","));
+    for value in generated {
+        add("--generated-fields", value);
     }
     for (path, fields) in &options.edge_fields {
         add("--edge-fields", format!("{path}={}", fields.join(",")));
@@ -2766,21 +2796,15 @@ mod tests {
             args.windows(2)
                 .any(|pair| pair[0] == flag && pair[1] == value)
         };
-        let user_defaults = default_fields_for_kind("user").join(",");
+        // The caller chose the team fields; pup chose the others.
+        let defaults = |kind: &str| format!("{kind}={}", default_fields_for_kind(kind).join(","));
         assert!(has_pair("--fields", "team=handle".into()), "{args:?}");
         assert!(
-            has_pair("--fields", format!("user={user_defaults}")),
+            has_pair("--generated-fields", defaults("service")),
             "{args:?}"
         );
-        assert!(
-            args.iter().any(|arg| arg.starts_with("service=")),
-            "{args:?}"
-        );
-        // The caller chose the team fields; pup generated the others.
-        assert!(
-            has_pair("--generated-fields", "service,user".into()),
-            "{args:?}"
-        );
+        assert!(has_pair("--generated-fields", defaults("user")), "{args:?}");
+        assert_eq!(args.iter().filter(|arg| *arg == "--fields").count(), 1);
         crate::test_support::cleanup_env();
     }
 
@@ -2796,51 +2820,74 @@ mod tests {
             serde_json::json!({"owner_teams": {"target_kind": "team"}}),
         )
         .await;
-        let _team = mock_kind(&mut server, "team", name_only, serde_json::json!({})).await;
+        let _team = mock_kind(
+            &mut server,
+            "team",
+            serde_json::json!({"name": {"dataType": "string"}, "slack": {"dataType": "string"}}),
+            serde_json::json!({}),
+        )
+        .await;
         let cfg = crate::test_support::test_config(&server.url());
-        let defaults = |kind: &str| format!("{kind}={}", default_fields_for_kind(kind).join(","));
+        let joined = |kind: &str| default_fields_for_kind(kind).join(",");
+        let defaults = |kind: &str| format!("{kind}={}", joined(kind));
+        let request = |fields_by_kind: Vec<String>, generated_fields: Vec<String>| {
+            let mut input = options("kind:service");
+            input.include = vec!["owner_teams".into()];
+            input.fields_by_kind = fields_by_kind;
+            input.generated_fields = generated_fields;
+            normalize_options(input).unwrap()
+        };
         // The defaults name fields that these schemas do not declare.
-        for (fields_by_kind, generated, error) in [
-            (
-                vec![defaults("service"), defaults("team")],
-                vec!["service", "team"],
-                None,
-            ),
+        for (fields_by_kind, generated_fields, error) in [
             (
                 vec![defaults("service"), defaults("team")],
                 vec![],
-                Some(r#"unknown field "display_name" for kind "service""#),
+                r#"unknown field "display_name" for kind "service""#,
             ),
             (
-                vec![defaults("service"), "team=name,handle".into()],
-                vec!["service"],
-                Some(r#"unknown field "handle" for kind "team""#),
+                vec!["team=handel".into()],
+                vec![defaults("team")],
+                r#"unknown field "handel" for kind "team""#,
             ),
             (
                 vec![defaults("user")],
                 vec![],
-                Some("--fields user=... does not target any expanded relation"),
+                "--fields user=... does not target any expanded relation",
             ),
         ] {
-            let mut input = options("kind:service");
-            input.include = vec!["owner_teams".into()];
-            input.fields_by_kind = fields_by_kind;
-            input.generated_fields = generated.into_iter().map(String::from).collect();
-            let mut options = normalize_options(input).unwrap();
-
-            let result = prepare_query(&cfg, &mut options, &mut Vec::new()).await;
-
-            match error {
-                None => {
-                    result.unwrap();
-                    assert_eq!(options.fields, default_fields_for_kind("service"));
-                }
-                Some(error) => {
-                    let message = result.unwrap_err().to_string();
-                    assert!(message.contains(error), "{message}");
-                }
-            }
+            let mut options = request(fields_by_kind, generated_fields);
+            let message = prepare_query(&cfg, &mut options, &mut Vec::new())
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains(error), "{message}");
         }
+
+        let mut options = request(
+            vec!["team=slack".into()],
+            vec![defaults("service"), defaults("team")],
+        );
+        let hops = prepare_query(&cfg, &mut options, &mut Vec::new())
+            .await
+            .unwrap();
+
+        // The schema does not replace the fields that pup chose for page 1.
+        assert_eq!(options.fields, default_fields_for_kind("service"));
+        let params = entity_query_params(&options, &hops);
+        let sent: BTreeMap<_, _> = params.iter().cloned().collect();
+        assert_eq!(sent["fields[service]"], joined("service"));
+        assert_eq!(sent["fields[team]"], format!("{},slack", joined("team")));
+        let args = next_request(&cfg, &options, &params, &hops, "next").args;
+        let has_pair = |flag: &str, value: String| {
+            args.windows(2)
+                .any(|pair| pair[0] == flag && pair[1] == value)
+        };
+        assert!(has_pair("--fields", "team=slack".into()), "{args:?}");
+        assert!(has_pair("--generated-fields", defaults("team")), "{args:?}");
+        assert!(
+            has_pair("--generated-fields", defaults("service")),
+            "{args:?}"
+        );
         crate::test_support::cleanup_env();
     }
 

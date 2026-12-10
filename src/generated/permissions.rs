@@ -418,32 +418,32 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
     RequiredPermission {
         command: "security dynamic-severity affecting",
         operator: Some(Operator::Or),
-        permissions: &["security_monitoring_critical_assets_read"],
+        permissions: &["security_monitoring_rules_read"],
     },
     RequiredPermission {
         command: "security dynamic-severity create",
         operator: Some(Operator::Or),
-        permissions: &["security_monitoring_critical_assets_write"],
+        permissions: &["security_monitoring_rules_write"],
     },
     RequiredPermission {
         command: "security dynamic-severity delete",
         operator: Some(Operator::Or),
-        permissions: &["security_monitoring_critical_assets_write"],
+        permissions: &["security_monitoring_rules_write"],
     },
     RequiredPermission {
         command: "security dynamic-severity get",
         operator: Some(Operator::Or),
-        permissions: &["security_monitoring_critical_assets_read"],
+        permissions: &["security_monitoring_rules_read"],
     },
     RequiredPermission {
         command: "security dynamic-severity list",
         operator: Some(Operator::Or),
-        permissions: &["security_monitoring_critical_assets_read"],
+        permissions: &["security_monitoring_rules_read"],
     },
     RequiredPermission {
         command: "security dynamic-severity update",
         operator: Some(Operator::Or),
-        permissions: &["security_monitoring_critical_assets_write"],
+        permissions: &["security_monitoring_rules_write"],
     },
     RequiredPermission {
         command: "security findings assign",

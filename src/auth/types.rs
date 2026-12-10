@@ -724,14 +724,6 @@ mod tests {
             "authn-mappings create",
             "authn-mappings delete",
             "authn-mappings update",
-            // The spec's x-permission names security_monitoring_critical_assets_*, which no
-            // Datadog permission defines, so no credential can satisfy it.
-            "security dynamic-severity affecting",
-            "security dynamic-severity create",
-            "security dynamic-severity delete",
-            "security dynamic-severity get",
-            "security dynamic-severity list",
-            "security dynamic-severity update",
         ];
         let scopes = default_scopes();
         let granted = |permission: &&str| scopes.contains(permission);

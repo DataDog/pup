@@ -292,6 +292,7 @@ pub fn default_scopes() -> Vec<&'static str> {
         "on_call_read",
         "on_call_write",
         // Organizations
+        "org_app_keys_read",
         "org_management",
         // Product Analytics Experiments
         "product_analytics_experiments_read",
@@ -713,10 +714,8 @@ mod tests {
         use crate::generated::permissions::{Operator, REQUIRED_PERMISSIONS};
         // Pre-existing gaps owned by other teams.
         const KNOWN_GAPS: &[&str] = &[
-            // Pre-existing commands (#1201); requesting org_app_keys_read / app-key scopes is
-            // left to the owning team.
-            "action app-key-registrations get",
-            "action app-key-registrations list",
+            // Pre-existing commands (#1201); requesting user_access_manage is left to the
+            // owning team.
             "action app-key-registrations register",
             "action app-key-registrations unregister",
             // user_access_manage is on the datadog-pup-cli client; requesting it is left to

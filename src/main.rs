@@ -15209,6 +15209,28 @@ mod test_agent_schema {
             serde_json::json!({"name": "list", "read_only": true})
         };
 
+        let create = if cfg!(generated_op = "downtime.create") {
+            serde_json::json!({
+                "name": "create",
+                "read_only": false,
+                "flags": [
+                    {"name": "display-timezone", "type": "string", "required": false},
+                    {"name": "file", "type": "string", "required": true},
+                    {"name": "message", "type": "string", "required": false},
+                    {"name": "mute-first-recovery-notification", "type": "string", "required": false},
+                    {"name": "notify-end-states", "type": "string", "required": false},
+                    {"name": "notify-end-types", "type": "string", "required": false},
+                    {"name": "scope", "type": "string", "required": false}
+                ]
+            })
+        } else {
+            serde_json::json!({
+                "name": "create",
+                "read_only": false,
+                "flags": [{"name": "file", "type": "string", "required": true}]
+            })
+        };
+
         assert_eq!(
             downtime,
             &serde_json::json!({
@@ -15219,11 +15241,7 @@ mod test_agent_schema {
                         "read_only": false,
                         "args": [{"name": "id", "type": "string", "required": true}]
                     },
-                    {
-                        "name": "create",
-                        "read_only": false,
-                        "flags": [{"name": "file", "type": "string", "required": true}]
-                    },
+                    create,
                     get,
                     list
                 ]

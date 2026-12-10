@@ -1304,6 +1304,7 @@ enum Commands {
     ///   # Create a log probe
     ///   pup debugger probes create --service my-svc --env staging --probe-location com.example.MyClass:myMethod
     ///   pup debugger probes create --service my-svc --env staging --probe-location "com.example.MyClass:myMethod(int,String)"
+    ///   pup debugger probes create --service my-svc --env staging --probe-location server.js:10
     ///
     ///   # Create a log probe with custom budget and TTL
     ///   pup debugger probes create --service my-svc --env staging --probe-location com.example.MyClass:myMethod --budget 500 --ttl 2h
@@ -4062,7 +4063,10 @@ enum DebuggerProbeActions {
         service: String,
         #[arg(long, help = "Environment")]
         env: String,
-        #[arg(long, help = "Probe location as TYPE:METHOD or TYPE:METHOD(arg_types)")]
+        #[arg(
+            long,
+            help = "Probe location as TYPE:METHOD, TYPE:METHOD(arg_types), or FILE:LINE"
+        )]
         probe_location: String,
         #[arg(long, help = "Tracer language (auto-detected from symdb if omitted)")]
         language: Option<String>,

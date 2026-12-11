@@ -30,12 +30,8 @@ pub enum Command {
     ///
     /// Get the list of archive configurations for your organization.
     List {
-        /// Page number.
-        #[arg(long = "page-number")]
-        page_number: Option<i32>,
-        /// Configurations per page.
-        #[arg(long = "page-size")]
-        page_size: Option<i32>,
+        #[command(flatten)]
+        paging: crate::pagination::PageArgs,
     },
     /// Create or update an archive configuration
     ///
@@ -52,10 +48,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
         Command::Delete { app_id } => delete(cfg, app_id).await,
         Command::Get { app_id } => get(cfg, app_id).await,
-        Command::List {
-            page_number,
-            page_size,
-        } => list(cfg, page_number, page_size).await,
+        Command::List { paging } => list(cfg, paging).await,
         Command::Update { app_id, file } => update(cfg, app_id, &file).await,
     }
 }
@@ -84,39 +77,41 @@ pub async fn get(cfg: &Config, app_id: uuid::Uuid) -> Result<()> {
     formatter::output(cfg, &resp)
 }
 
+pub const LIST_PAGING: crate::pagination::PageSpec = crate::pagination::PageSpec {
+    size: crate::pagination::PageSizeSpec {
+        default: Some(20),
+        max: Some(100),
+    },
+    base: crate::pagination::IndexBase::Zero,
+};
+
 /// List archive configurations
 ///
 /// Get the list of archive configurations for your organization.
-pub async fn list(cfg: &Config, page_number: Option<i32>, page_size: Option<i32>) -> Result<()> {
+pub async fn list(cfg: &Config, paging: crate::pagination::PageArgs) -> Result<()> {
     let api = crate::make_api!(RUMManagedArchivesAPI, cfg);
     let mut params = ListRUMArchiveConfigsOptionalParams::default();
-    if let Some(v) = page_number {
-        params = params.page_number(v);
-    }
-    if let Some(v) = page_size {
-        params = params.page_size(v);
+    let page = paging.resolve(&LIST_PAGING)?;
+    let page_size: Option<i32> = Some(page.page_size()?);
+    if let Some(n) = page_size {
+        params = params.page_size(n);
+        params = params.page_number(page.api_page()?);
     }
     let resp = api
         .list_rum_archive_configs(params)
         .await
         .map_err(|e| anyhow::anyhow!("failed to list_rum_archive_configs: {:?}", e))?;
     let count = resp.data.len();
-    let truncated = page_size.is_some_and(|l| count >= l as usize);
-    let next_action = if truncated {
-        page_size.map(|l| {
-            format!(
-                "Results may be truncated at {l}. Use --page-size={} or narrow the filters",
-                l + 1
-            )
-        })
-    } else {
-        None
+    // A full page may mean more results; next_page is the 0-based --page value.
+    let next_page = match page_size {
+        Some(n) if count >= n as usize => Some(page.api_page::<u64>()? + 1),
+        _ => None,
     };
     let meta = formatter::Metadata {
         count: Some(count),
-        truncated,
+        truncated: next_page.is_some(),
         command: Some("rum managed-archives list".to_string()),
-        next_action,
+        next_page,
         ..Default::default()
     };
     formatter::output_with_meta(cfg, &resp, &meta)
@@ -156,7 +151,7 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
         let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"enabled": true, "org_id": 123, "retention_days": 90, "updated_at": "2026-09-21T12:00:00Z", "updated_by": "user@example.com"}, "id": "abcd1234-0000-0000-abcd-1234abcd5678", "type": "rum_archive_config"}], "meta": {"page": {"total_filtered_count": 1}}}"##).await;
-        let result = super::list(&cfg, None, None).await;
+        let result = super::list(&cfg, Default::default()).await;
         assert!(result.is_ok(), "list failed: {:?}", result.err());
         cleanup_env();
     }

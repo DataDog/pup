@@ -6,7 +6,7 @@ use datadog_api_client::datadogV2::api_rum_teams_ownership::{
     RumTeamsOwnershipAPI,
 };
 use datadog_api_client::datadogV2::model::{
-    TeamsOwnershipMappingBatchRequest, TeamsOwnershipMappingCreateRequest,
+    TeamsOwnershipMappingBatchRequest, TeamsOwnershipMappingCreateRequest, TeamsOwnershipMatchType,
 };
 
 use crate::config::Config;
@@ -21,7 +21,24 @@ pub enum Command {
     /// Returns the teams ownership mapping object from the request body when the request is successful.
     Create {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// The ID of the RUM application this mapping applies to.
+        /// For browser applications, provide the real application UUID — the team is applied to the view regardless of service.
+        /// For mobile applications, omit this field (or set it to the nil UUID `00000000-0000-0000-0000-000000000000`) — the team is applied to the view and service combination across all applications.
+        #[arg(long = "application-id")]
+        application_id: Option<uuid::Uuid>,
+        /// How the `view_name` is matched against RUM view names.
+        #[arg(long = "match-type")]
+        match_type: Option<String>,
+        /// The RUM application's service name. For browser applications, this is optional. For mobile applications, this is required and scopes the ownership to a specific service.
+        #[arg(long = "service")]
+        service: Option<String>,
+        /// The handle of the team that owns the matched RUM views.
+        #[arg(long = "team-handle", required_unless_present = "file")]
+        team_handle: Option<String>,
+        /// The RUM view name to match, or its prefix when `match_type` is `prefix`.
+        #[arg(long = "view-name", required_unless_present = "file")]
+        view_name: Option<String>,
     },
     /// Bulk create and remove teams ownership mappings
     ///
@@ -88,7 +105,25 @@ pub enum Command {
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
-        Command::Create { file } => create(cfg, &file).await,
+        Command::Create {
+            file,
+            application_id,
+            match_type,
+            service,
+            team_handle,
+            view_name,
+        } => {
+            create(
+                cfg,
+                file,
+                application_id,
+                match_type,
+                service,
+                team_handle,
+                view_name,
+            )
+            .await
+        }
         Command::Batch { file } => batch(cfg, &file).await,
         Command::Delete { id } => delete(cfg, id).await,
         Command::Get { id } => get(cfg, id).await,
@@ -129,8 +164,61 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 ///
 /// Create a teams ownership mapping for your organization.
 /// Returns the teams ownership mapping object from the request body when the request is successful.
-pub async fn create(cfg: &Config, file: &str) -> Result<()> {
-    let body: TeamsOwnershipMappingCreateRequest = util::read_json_file(file)?;
+pub async fn create(
+    cfg: &Config,
+    file: Option<String>,
+    application_id: Option<uuid::Uuid>,
+    match_type: Option<String>,
+    service: Option<String>,
+    team_handle: Option<String>,
+    view_name: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("teams_ownership_mappings"),
+    )?;
+    if let Some(v) = application_id {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "application_id"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = match_type {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "match_type"],
+            serde_json::to_value(parse_teams_ownership_match_type(&v)?)?,
+        )?;
+    }
+    if let Some(v) = service {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "service"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = team_handle {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "team_handle"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = view_name {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "view_name"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: TeamsOwnershipMappingCreateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RumTeamsOwnershipAPI, cfg);
     let resp = api
         .create_teams_ownership_mapping(body)
@@ -302,6 +390,14 @@ pub async fn list_rules(
         ..Default::default()
     };
     formatter::output_with_meta(cfg, &resp, &meta)
+}
+
+fn parse_teams_ownership_match_type(s: &str) -> Result<TeamsOwnershipMatchType> {
+    Ok(match s {
+        "exact" => TeamsOwnershipMatchType::EXACT,
+        "prefix" => TeamsOwnershipMatchType::PREFIX,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: exact, prefix"),
+    })
 }
 
 #[cfg(test)]

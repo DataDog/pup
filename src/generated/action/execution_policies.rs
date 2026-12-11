@@ -20,7 +20,21 @@ pub enum Command {
     /// Create a new execution policy.
     Create {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// The fully qualified action names this policy matches. Use `*` to match all actions
+        /// of the integration, or a fully qualified name prefixed with the action
+        /// namespace of the integration (for example `com.datadoghq.script.*` for the Script integration).
+        #[arg(long = "action-fqns", required_unless_present = "file")]
+        action_fqns: Option<String>,
+        /// The integration the action pattern applies to.
+        #[arg(long = "integration", required_unless_present = "file")]
+        integration: Option<String>,
+        /// Whether the policy allows or denies matching actions.
+        #[arg(long = "effect", required_unless_present = "file")]
+        effect: Option<String>,
+        /// The name of the execution policy.
+        #[arg(long = "name", required_unless_present = "file")]
+        name: Option<String>,
     },
     /// Delete an execution policy
     ///
@@ -71,13 +85,33 @@ pub enum Command {
         /// The ID of the execution policy.
         policy_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// The fully qualified action names this policy matches. Use `*` to match all actions
+        /// of the integration, or a fully qualified name prefixed with the action
+        /// namespace of the integration (for example `com.datadoghq.script.*` for the Script integration).
+        #[arg(long = "action-fqns", required_unless_present = "file")]
+        action_fqns: Option<String>,
+        /// The integration the action pattern applies to.
+        #[arg(long = "integration", required_unless_present = "file")]
+        integration: Option<String>,
+        /// Whether the policy allows or denies matching actions.
+        #[arg(long = "effect", required_unless_present = "file")]
+        effect: Option<String>,
+        /// The name of the execution policy.
+        #[arg(long = "name", required_unless_present = "file")]
+        name: Option<String>,
     },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
-        Command::Create { file } => create(cfg, &file).await,
+        Command::Create {
+            file,
+            action_fqns,
+            integration,
+            effect,
+            name,
+        } => create(cfg, file, action_fqns, integration, effect, name).await,
         Command::Delete { policy_id } => delete(cfg, policy_id).await,
         Command::Get { policy_id } => get(cfg, policy_id).await,
         Command::List {
@@ -101,15 +135,73 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
             )
             .await
         }
-        Command::Update { policy_id, file } => update(cfg, policy_id, &file).await,
+        Command::Update {
+            policy_id,
+            file,
+            action_fqns,
+            integration,
+            effect,
+            name,
+        } => update(cfg, policy_id, file, action_fqns, integration, effect, name).await,
     }
 }
 
 /// Create an execution policy
 ///
 /// Create a new execution policy.
-pub async fn create(cfg: &Config, file: &str) -> Result<()> {
-    let body: ExecutionPolicyCreateRequest = util::read_json_file(file)?;
+pub async fn create(
+    cfg: &Config,
+    file: Option<String>,
+    action_fqns: Option<String>,
+    integration: Option<String>,
+    effect: Option<String>,
+    name: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("execution_policy"),
+    )?;
+    if let Some(v) = action_fqns {
+        let parsed: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "action_pattern", "action_fqns"],
+            serde_json::json!(parsed),
+        )?;
+    }
+    if let Some(v) = integration {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "action_pattern", "integration"],
+            serde_json::to_value(parse_execution_policy_integration(&v)?)?,
+        )?;
+    }
+    if let Some(v) = effect {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "effect"],
+            serde_json::to_value(parse_execution_policy_effect(&v)?)?,
+        )?;
+    }
+    if let Some(v) = name {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "name"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: ExecutionPolicyCreateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(ExecutionPolicyAPI, cfg);
     let resp = api
         .create_execution_policy(body)
@@ -247,8 +339,61 @@ pub async fn list(
 ///
 /// Update an existing execution policy.
 /// Returns the execution policy object when the request is successful.
-pub async fn update(cfg: &Config, policy_id: String, file: &str) -> Result<()> {
-    let body: ExecutionPolicyUpdateRequest = util::read_json_file(file)?;
+pub async fn update(
+    cfg: &Config,
+    policy_id: String,
+    file: Option<String>,
+    action_fqns: Option<String>,
+    integration: Option<String>,
+    effect: Option<String>,
+    name: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("execution_policy"),
+    )?;
+    util::set_json_path_default(&mut __raw, &["data", "id"], serde_json::json!(&policy_id))?;
+    if let Some(v) = action_fqns {
+        let parsed: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "action_pattern", "action_fqns"],
+            serde_json::json!(parsed),
+        )?;
+    }
+    if let Some(v) = integration {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "action_pattern", "integration"],
+            serde_json::to_value(parse_execution_policy_integration(&v)?)?,
+        )?;
+    }
+    if let Some(v) = effect {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "effect"],
+            serde_json::to_value(parse_execution_policy_effect(&v)?)?,
+        )?;
+    }
+    if let Some(v) = name {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "name"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: ExecutionPolicyUpdateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(ExecutionPolicyAPI, cfg);
     let resp = api
         .update_execution_policy(policy_id, body)

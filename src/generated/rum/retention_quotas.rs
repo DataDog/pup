@@ -3,7 +3,8 @@
 use anyhow::Result;
 use datadog_api_client::datadogV2::api_rum_retention_quotas::RUMRetentionQuotasAPI;
 use datadog_api_client::datadogV2::model::{
-    RumRetentionQuotaConfigUpdateRequest, RumRetentionQuotaScopeType,
+    RumRetentionQuotaConfigUpdateRequest, RumRetentionQuotaReachedAction,
+    RumRetentionQuotaScopeType,
 };
 
 use crate::config::Config;
@@ -46,7 +47,19 @@ pub enum Command {
         /// For the `application` scope, this is the RUM application ID.
         scope_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// The time of day when the daily quota resets, in `HH:MM` 24-hour format.
+        #[arg(long = "daily-reset-time")]
+        daily_reset_time: Option<String>,
+        /// The timezone offset used for the daily reset time, in `±HH:MM` format.
+        #[arg(long = "daily-reset-timezone")]
+        daily_reset_timezone: Option<String>,
+        /// The action to take when the session quota is reached.
+        #[arg(long = "quota-reached-action")]
+        quota_reached_action: Option<String>,
+        /// The maximum number of sessions allowed within the window. Must be at least `1000`.
+        #[arg(long = "session-limit")]
+        session_limit: Option<i64>,
     },
 }
 
@@ -64,7 +77,23 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
             scope_type,
             scope_id,
             file,
-        } => upsert(cfg, scope_type, scope_id, &file).await,
+            daily_reset_time,
+            daily_reset_timezone,
+            quota_reached_action,
+            session_limit,
+        } => {
+            upsert(
+                cfg,
+                scope_type,
+                scope_id,
+                file,
+                daily_reset_time,
+                daily_reset_timezone,
+                quota_reached_action,
+                session_limit,
+            )
+            .await
+        }
     }
 }
 
@@ -104,18 +133,99 @@ pub async fn get(cfg: &Config, scope_type: String, scope_id: String) -> Result<(
 ///
 /// Create or update the RUM retention quota configuration for a given scope.
 /// Returns the retention quota configuration object when the request is successful.
-pub async fn upsert(cfg: &Config, scope_type: String, scope_id: String, file: &str) -> Result<()> {
+pub async fn upsert(
+    cfg: &Config,
+    scope_type: String,
+    scope_id: String,
+    file: Option<String>,
+    daily_reset_time: Option<String>,
+    daily_reset_timezone: Option<String>,
+    quota_reached_action: Option<String>,
+    session_limit: Option<i64>,
+) -> Result<()> {
     let scope_type = {
         let v = scope_type;
         parse_rum_retention_quota_scope_type(&v)?
     };
-    let body: RumRetentionQuotaConfigUpdateRequest = util::read_json_file(file)?;
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "attributes", "mode"],
+        serde_json::json!("custom"),
+    )?;
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("rum_quota_config"),
+    )?;
+    util::set_json_path_default(&mut __raw, &["data", "id"], serde_json::json!(&scope_id))?;
+    if let Some(v) = daily_reset_time {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "attributes", "custom", "window_type"],
+            serde_json::json!("daily"),
+        )?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "custom", "daily_reset_time"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = daily_reset_timezone {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "attributes", "custom", "window_type"],
+            serde_json::json!("daily"),
+        )?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "custom", "daily_reset_timezone"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = quota_reached_action {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "attributes", "custom", "window_type"],
+            serde_json::json!("daily"),
+        )?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "custom", "quota_reached_action"],
+            serde_json::to_value(parse_rum_retention_quota_reached_action(&v)?)?,
+        )?;
+    }
+    if let Some(v) = session_limit {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "attributes", "custom", "window_type"],
+            serde_json::json!("daily"),
+        )?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "custom", "session_limit"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: RumRetentionQuotaConfigUpdateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMRetentionQuotasAPI, cfg);
     let resp = api
         .upsert_rum_quota_config(scope_type, scope_id, body)
         .await
         .map_err(|e| anyhow::anyhow!("failed to upsert_rum_quota_config: {:?}", e))?;
     formatter::output(cfg, &resp)
+}
+
+fn parse_rum_retention_quota_reached_action(s: &str) -> Result<RumRetentionQuotaReachedAction> {
+    Ok(match s {
+        "stop" => RumRetentionQuotaReachedAction::STOP,
+        "slowdown" => RumRetentionQuotaReachedAction::SLOWDOWN,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: stop, slowdown"),
+    })
 }
 
 fn parse_rum_retention_quota_scope_type(s: &str) -> Result<RumRetentionQuotaScopeType> {

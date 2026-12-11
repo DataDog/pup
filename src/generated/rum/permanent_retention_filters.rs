@@ -41,7 +41,13 @@ pub enum Command {
         /// The identifier of the permanent RUM retention filter.
         permanent_rf_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Whether the cross-product retention filter for APM traces is enabled.
+        #[arg(long = "trace-enabled")]
+        trace_enabled: Option<bool>,
+        /// The sample rate for the APM cross-product retention filter, between 0 and 100.
+        #[arg(long = "trace-sample-rate")]
+        trace_sample_rate: Option<f64>,
     },
 }
 
@@ -56,7 +62,19 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
             app_id,
             permanent_rf_id,
             file,
-        } => update(cfg, app_id, permanent_rf_id, &file).await,
+            trace_enabled,
+            trace_sample_rate,
+        } => {
+            update(
+                cfg,
+                app_id,
+                permanent_rf_id,
+                file,
+                trace_enabled,
+                trace_sample_rate,
+            )
+            .await
+        }
     }
 }
 
@@ -105,13 +123,55 @@ pub async fn update(
     cfg: &Config,
     app_id: uuid::Uuid,
     permanent_rf_id: String,
-    file: &str,
+    file: Option<String>,
+    trace_enabled: Option<bool>,
+    trace_sample_rate: Option<f64>,
 ) -> Result<()> {
     let permanent_rf_id = {
         let v = permanent_rf_id;
         parse_rum_permanent_retention_filter_i_d(&v)?
     };
-    let body: RumPermanentRetentionFilterUpdateRequest = util::read_json_file(file)?;
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("permanent_retention_filters"),
+    )?;
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "id"],
+        serde_json::json!(&permanent_rf_id),
+    )?;
+    util::ensure_json_object(&mut __raw, &["data", "attributes"])?;
+    if let Some(v) = trace_enabled {
+        util::set_json_path(
+            &mut __raw,
+            &[
+                "data",
+                "attributes",
+                "cross_product_sampling",
+                "trace_enabled",
+            ],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = trace_sample_rate {
+        util::set_json_path(
+            &mut __raw,
+            &[
+                "data",
+                "attributes",
+                "cross_product_sampling",
+                "trace_sample_rate",
+            ],
+            serde_json::to_value(v)?,
+        )?;
+    }
+    let body: RumPermanentRetentionFilterUpdateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     let resp = api
         .update_permanent_retention_filter(app_id, permanent_rf_id, body)

@@ -2499,7 +2499,7 @@ fn test_rum_gated_verbs_parse_when_absent_from_generated_surface() {
 fn test_rum_gated_verbs_reject_missing_args_and_unknown_verbs() {
     for args in [
         &["pup", "rum", "metrics", "get"][..],
-        &["pup", "rum", "metrics", "update", "m1"],
+        &["pup", "rum", "metrics", "update"],
         &["pup", "rum", "retention-filters", "list"],
         &[
             "pup",

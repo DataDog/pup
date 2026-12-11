@@ -2,7 +2,10 @@
 
 use anyhow::Result;
 use datadog_api_client::datadogV2::api_rum_metrics::RumMetricsAPI;
-use datadog_api_client::datadogV2::model::{RumMetricCreateRequest, RumMetricUpdateRequest};
+use datadog_api_client::datadogV2::model::{
+    RumMetricComputeAggregationType, RumMetricCreateRequest, RumMetricEventType,
+    RumMetricUniquenessWhen, RumMetricUpdateRequest,
+};
 
 use crate::config::Config;
 use crate::formatter;
@@ -21,7 +24,36 @@ pub enum Command {
     /// The request returns a `409 Conflict` error if a metric with the same name already exists.
     Create {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// The type of aggregation to use.
+        /// `count` counts the matching events. `distribution` aggregates the values found at `path`.
+        #[arg(long = "aggregation-type", required_unless_present = "file")]
+        aggregation_type: Option<String>,
+        /// Toggle to include or exclude percentile aggregations (p50, p75, p90, p95, p99) for distribution metrics.
+        /// Required when `aggregation_type` is `distribution`, and must be omitted otherwise.
+        #[arg(long = "include-percentiles")]
+        include_percentiles: Option<bool>,
+        /// The path of the numeric RUM event attribute the metric aggregates on.
+        /// Only valid when `aggregation_type` is `distribution`.
+        #[arg(long = "path")]
+        path: Option<String>,
+        /// The type of RUM events the metric is generated from. It is set at creation and cannot be changed.
+        #[arg(long = "event-type", required_unless_present = "file")]
+        event_type: Option<String>,
+        /// The search query, following the [RUM search syntax](https://docs.datadoghq.com/real_user_monitoring/explorer/search_syntax/).
+        /// Do not include a `@type` filter, it is derived from `event_type`.
+        /// It must not contain invisible or control characters such as non-breaking or zero-width spaces.
+        /// When updating a metric, an empty query leaves the filter unchanged.
+        #[arg(long = "query")]
+        query: Option<String>,
+        /// When to count updatable events. `match` when the event is first seen, or `end` when the event is complete. Sessions and views are updated over time, and each one is counted once.
+        #[arg(long = "when")]
+        when: Option<String>,
+        /// The name of the RUM-based metric.
+        /// On creation, it must be 1 to 200 characters long, contain only ASCII letters, digits, underscores, and periods, start with a letter, and not start with `rum.measure` or `rum.investigate`.
+        /// It cannot be changed after creation.
+        #[arg(long = "id", required_unless_present = "file")]
+        id: Option<String>,
     },
     /// Delete a RUM-based metric
     ///
@@ -58,17 +90,54 @@ pub enum Command {
         /// The name of the RUM-based metric, as returned in `data.id` by `ListRumMetrics`.
         metric_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Toggle to include or exclude percentile aggregations (p50, p75, p90, p95, p99) for distribution metrics.
+        /// Required when `aggregation_type` is `distribution`, and must be omitted otherwise.
+        #[arg(long = "include-percentiles")]
+        include_percentiles: Option<bool>,
+        /// The search query, following the [RUM search syntax](https://docs.datadoghq.com/real_user_monitoring/explorer/search_syntax/).
+        /// Do not include a `@type` filter, it is derived from `event_type`.
+        /// It must not contain invisible or control characters such as non-breaking or zero-width spaces.
+        /// When updating a metric, an empty query leaves the filter unchanged.
+        #[arg(long = "query")]
+        query: Option<String>,
     },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
-        Command::Create { file } => create(cfg, &file).await,
+        Command::Create {
+            file,
+            aggregation_type,
+            include_percentiles,
+            path,
+            event_type,
+            query,
+            when,
+            id,
+        } => {
+            create(
+                cfg,
+                file,
+                aggregation_type,
+                include_percentiles,
+                path,
+                event_type,
+                query,
+                when,
+                id,
+            )
+            .await
+        }
         Command::Delete { metric_id } => delete(cfg, metric_id).await,
         Command::Get { metric_id } => get(cfg, metric_id).await,
         Command::List {} => list(cfg).await,
-        Command::Update { metric_id, file } => update(cfg, metric_id, &file).await,
+        Command::Update {
+            metric_id,
+            file,
+            include_percentiles,
+            query,
+        } => update(cfg, metric_id, file, include_percentiles, query).await,
     }
 }
 
@@ -81,8 +150,73 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 /// When `aggregation_type` is `distribution`, `include_percentiles` is required. When it is `count`, `include_percentiles` and `path` must be omitted.
 /// Returns the created RUM-based metric when the request is successful.
 /// The request returns a `409 Conflict` error if a metric with the same name already exists.
-pub async fn create(cfg: &Config, file: &str) -> Result<()> {
-    let body: RumMetricCreateRequest = util::read_json_file(file)?;
+pub async fn create(
+    cfg: &Config,
+    file: Option<String>,
+    aggregation_type: Option<String>,
+    include_percentiles: Option<bool>,
+    path: Option<String>,
+    event_type: Option<String>,
+    query: Option<String>,
+    when: Option<String>,
+    id: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("rum_metrics"),
+    )?;
+    if let Some(v) = aggregation_type {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "compute", "aggregation_type"],
+            serde_json::to_value(parse_rum_metric_compute_aggregation_type(&v)?)?,
+        )?;
+    }
+    if let Some(v) = include_percentiles {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "compute", "include_percentiles"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = path {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "compute", "path"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = event_type {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "event_type"],
+            serde_json::to_value(parse_rum_metric_event_type(&v)?)?,
+        )?;
+    }
+    if let Some(v) = query {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "filter", "query"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = when {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "uniqueness", "when"],
+            serde_json::to_value(parse_rum_metric_uniqueness_when(&v)?)?,
+        )?;
+    }
+    if let Some(v) = id {
+        util::set_json_path(&mut __raw, &["data", "id"], serde_json::json!(v))?;
+    }
+    let body: RumMetricCreateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RumMetricsAPI, cfg);
     let resp = api
         .create_rum_metric(body)
@@ -146,14 +280,75 @@ pub async fn list(cfg: &Config) -> Result<()> {
 /// `data.id` is required and must match the `metric_id` path parameter, otherwise the request returns a `409 Conflict` error.
 /// The request also returns a `409 Conflict` error when `compute.include_percentiles` is set on a metric whose `aggregation_type` is not `distribution`.
 /// Returns the updated RUM-based metric when the request is successful.
-pub async fn update(cfg: &Config, metric_id: String, file: &str) -> Result<()> {
-    let body: RumMetricUpdateRequest = util::read_json_file(file)?;
+pub async fn update(
+    cfg: &Config,
+    metric_id: String,
+    file: Option<String>,
+    include_percentiles: Option<bool>,
+    query: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("rum_metrics"),
+    )?;
+    util::set_json_path_default(&mut __raw, &["data", "id"], serde_json::json!(&metric_id))?;
+    util::ensure_json_object(&mut __raw, &["data", "attributes"])?;
+    if let Some(v) = include_percentiles {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "compute", "include_percentiles"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = query {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "filter", "query"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: RumMetricUpdateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RumMetricsAPI, cfg);
     let resp = api
         .update_rum_metric(metric_id, body)
         .await
         .map_err(|e| anyhow::anyhow!("failed to update_rum_metric: {:?}", e))?;
     formatter::output(cfg, &resp)
+}
+
+fn parse_rum_metric_compute_aggregation_type(s: &str) -> Result<RumMetricComputeAggregationType> {
+    Ok(match s {
+        "count" => RumMetricComputeAggregationType::COUNT,
+        "distribution" => RumMetricComputeAggregationType::DISTRIBUTION,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: count, distribution"),
+    })
+}
+
+fn parse_rum_metric_event_type(s: &str) -> Result<RumMetricEventType> {
+    Ok(match s {
+        "session" => RumMetricEventType::SESSION,
+        "view" => RumMetricEventType::VIEW,
+        "action" => RumMetricEventType::ACTION,
+        "error" => RumMetricEventType::ERROR,
+        "resource" => RumMetricEventType::RESOURCE,
+        "long_task" => RumMetricEventType::LONG_TASK,
+        "vital" => RumMetricEventType::VITAL,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: session, view, action, error, resource, long_task, vital"),
+    })
+}
+
+fn parse_rum_metric_uniqueness_when(s: &str) -> Result<RumMetricUniquenessWhen> {
+    Ok(match s {
+        "match" => RumMetricUniquenessWhen::WHEN_MATCH,
+        "end" => RumMetricUniquenessWhen::WHEN_END,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: match, end"),
+    })
 }
 
 #[cfg(test)]

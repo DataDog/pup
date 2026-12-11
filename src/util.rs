@@ -3,4 +3,6 @@
 //! Generator-facing utility contract. Hand-maintained utilities live in
 //! `crate::util_ext`.
 
-pub use crate::util_ext::read_json_file;
+pub use crate::util_ext::{
+    ensure_json_object, read_json_file, set_json_path, set_json_path_default,
+};

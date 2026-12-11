@@ -103,7 +103,16 @@ pub enum Command {
     /// Provide either `debug_id`, or both `service` and `version`. When `debug_id` is set, it takes precedence.
     RepositoryInfo {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// The debug ID of a JavaScript source map, in UUID format. Alternative to `service` and `version`.
+        #[arg(long = "debug-id")]
+        debug_id: Option<uuid::Uuid>,
+        /// The name of the service. Required with `version` when `debug_id` is not set.
+        #[arg(long = "service")]
+        service: Option<String>,
+        /// The version of the service. Required with `service` when `debug_id` is not set.
+        #[arg(long = "version")]
+        version: Option<String>,
     },
     /// Get a JavaScript source map
     ///
@@ -469,7 +478,12 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
             )
             .await
         }
-        Command::RepositoryInfo { file } => repository_info(cfg, &file).await,
+        Command::RepositoryInfo {
+            file,
+            debug_id,
+            service,
+            version,
+        } => repository_info(cfg, file, debug_id, service, version).await,
         Command::Get {
             debug_id,
             filename,
@@ -770,8 +784,46 @@ pub async fn delete(
 ///
 /// Returns the repository URL and commit SHA associated with a debug ID or a given service and version.
 /// Provide either `debug_id`, or both `service` and `version`. When `debug_id` is set, it takes precedence.
-pub async fn repository_info(cfg: &Config, file: &str) -> Result<()> {
-    let body: ServiceRepositoryInfoRequest = util::read_json_file(file)?;
+pub async fn repository_info(
+    cfg: &Config,
+    file: Option<String>,
+    debug_id: Option<uuid::Uuid>,
+    service: Option<String>,
+    version: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("service_repository_info"),
+    )?;
+    util::ensure_json_object(&mut __raw, &["data", "attributes"])?;
+    if let Some(v) = debug_id {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "debug_id"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = service {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "service"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = version {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "version"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: ServiceRepositoryInfoRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMAPI, cfg);
     let resp = api
         .get_service_repository_info(body)

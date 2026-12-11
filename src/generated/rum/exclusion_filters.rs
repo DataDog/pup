@@ -3,7 +3,7 @@
 use anyhow::Result;
 use datadog_api_client::datadogV2::api_rum_retention_filters::RumRetentionFiltersAPI;
 use datadog_api_client::datadogV2::model::{
-    RumExclusionFilterCreateRequest, RumExclusionFilterUpdateRequest,
+    RumExclusionFilterCreateRequest, RumExclusionFilterEventType, RumExclusionFilterUpdateRequest,
 };
 
 use crate::config::Config;
@@ -20,7 +20,20 @@ pub enum Command {
         /// RUM application ID.
         app_id: uuid::Uuid,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Whether the exclusion filter is active. Defaults to `true`.
+        #[arg(long = "enabled")]
+        enabled: Option<bool>,
+        /// The type of RUM events to filter on.
+        #[arg(long = "event-type")]
+        event_type: Option<String>,
+        /// The name of the exclusion filter.
+        #[arg(long = "name", required_unless_present = "file")]
+        name: Option<String>,
+        /// Additional query used to further restrict which RUM events are excluded.
+        /// Combined with `event_type` when both are provided.
+        #[arg(long = "query")]
+        query: Option<String>,
     },
     /// Delete a RUM exclusion filter
     ///
@@ -62,13 +75,33 @@ pub enum Command {
         /// Exclusion filter ID.
         ef_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Whether the exclusion filter is active.
+        #[arg(long = "enabled")]
+        enabled: Option<bool>,
+        /// The type of RUM events to filter on.
+        #[arg(long = "event-type")]
+        event_type: Option<String>,
+        /// The name of the exclusion filter.
+        #[arg(long = "name")]
+        name: Option<String>,
+        /// Additional query used to further restrict which RUM events are excluded.
+        /// Combined with `event_type` when both are provided.
+        #[arg(long = "query")]
+        query: Option<String>,
     },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
-        Command::Create { app_id, file } => create(cfg, app_id, &file).await,
+        Command::Create {
+            app_id,
+            file,
+            enabled,
+            event_type,
+            name,
+            query,
+        } => create(cfg, app_id, file, enabled, event_type, name, query).await,
         Command::Delete { app_id, ef_id } => delete(cfg, app_id, ef_id).await,
         Command::Get { app_id, ef_id } => get(cfg, app_id, ef_id).await,
         Command::List { app_id } => list(cfg, app_id).await,
@@ -76,7 +109,11 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
             app_id,
             ef_id,
             file,
-        } => update(cfg, app_id, ef_id, &file).await,
+            enabled,
+            event_type,
+            name,
+            query,
+        } => update(cfg, app_id, ef_id, file, enabled, event_type, name, query).await,
     }
 }
 
@@ -84,8 +121,54 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 ///
 /// Create an exclusion filter for a RUM application.
 /// Returns the created exclusion filter when the request is successful.
-pub async fn create(cfg: &Config, app_id: uuid::Uuid, file: &str) -> Result<()> {
-    let body: RumExclusionFilterCreateRequest = util::read_json_file(file)?;
+pub async fn create(
+    cfg: &Config,
+    app_id: uuid::Uuid,
+    file: Option<String>,
+    enabled: Option<bool>,
+    event_type: Option<String>,
+    name: Option<String>,
+    query: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("exclusion_filters"),
+    )?;
+    if let Some(v) = enabled {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "enabled"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = event_type {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "event_type"],
+            serde_json::to_value(parse_rum_exclusion_filter_event_type(&v)?)?,
+        )?;
+    }
+    if let Some(v) = name {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "name"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = query {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "query"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: RumExclusionFilterCreateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     let resp = api
         .create_exclusion_filter(app_id, body)
@@ -145,14 +228,76 @@ pub async fn list(cfg: &Config, app_id: uuid::Uuid) -> Result<()> {
 /// For the built-in Error Tracking exclusion filter (`error_tracking_exclusion_filter`), only `enabled` can be
 /// updated; `name`, `event_type`, and `query` must be omitted.
 /// Returns the updated exclusion filter when the request is successful.
-pub async fn update(cfg: &Config, app_id: uuid::Uuid, ef_id: String, file: &str) -> Result<()> {
-    let body: RumExclusionFilterUpdateRequest = util::read_json_file(file)?;
+pub async fn update(
+    cfg: &Config,
+    app_id: uuid::Uuid,
+    ef_id: String,
+    file: Option<String>,
+    enabled: Option<bool>,
+    event_type: Option<String>,
+    name: Option<String>,
+    query: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("exclusion_filters"),
+    )?;
+    util::set_json_path_default(&mut __raw, &["data", "id"], serde_json::json!(&ef_id))?;
+    util::ensure_json_object(&mut __raw, &["data", "attributes"])?;
+    if let Some(v) = enabled {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "enabled"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = event_type {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "event_type"],
+            serde_json::to_value(parse_rum_exclusion_filter_event_type(&v)?)?,
+        )?;
+    }
+    if let Some(v) = name {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "name"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = query {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "query"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: RumExclusionFilterUpdateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     let resp = api
         .update_exclusion_filter(app_id, ef_id, body)
         .await
         .map_err(|e| anyhow::anyhow!("failed to update_exclusion_filter: {:?}", e))?;
     formatter::output(cfg, &resp)
+}
+
+fn parse_rum_exclusion_filter_event_type(s: &str) -> Result<RumExclusionFilterEventType> {
+    Ok(match s {
+        "session" => RumExclusionFilterEventType::SESSION,
+        "view" => RumExclusionFilterEventType::VIEW,
+        "action" => RumExclusionFilterEventType::ACTION,
+        "error" => RumExclusionFilterEventType::ERROR,
+        "resource" => RumExclusionFilterEventType::RESOURCE,
+        "long_task" => RumExclusionFilterEventType::LONG_TASK,
+        "vital" => RumExclusionFilterEventType::VITAL,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: session, view, action, error, resource, long_task, vital"),
+    })
 }
 
 #[cfg(test)]

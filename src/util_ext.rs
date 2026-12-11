@@ -459,6 +459,218 @@ pub fn ensure_json_object_or_null(root: &mut serde_json::Value, path: &[&str]) -
     Ok(())
 }
 
+/// One step along a mixed object-key / array-index JSON path.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug)]
+pub enum PathSegment<'a> {
+    Key(&'a str),
+    Index(usize),
+}
+
+#[allow(dead_code)]
+fn format_segments(path: &[PathSegment<'_>]) -> String {
+    path.iter()
+        .map(|seg| match seg {
+            PathSegment::Key(k) => (*k).to_string(),
+            PathSegment::Index(i) => i.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+#[allow(dead_code)]
+fn default_container_for(next: PathSegment<'_>) -> serde_json::Value {
+    match next {
+        PathSegment::Key(_) => serde_json::Value::Object(serde_json::Map::new()),
+        PathSegment::Index(_) => serde_json::Value::Array(Vec::new()),
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+enum NullParent {
+    /// Explicit CLI flag: replace a `null` intermediate parent with `{}` or `[]`.
+    Replace,
+    /// Non-nullable default: fail if an intermediate parent is `null`, leaving it untouched.
+    Error,
+    /// Nullable default (`*_unless_null`): return `Ok(None)` on any `null` ancestor.
+    Preserve,
+}
+
+#[allow(dead_code)]
+fn descend_segments_mut<'a>(
+    root: &'a mut serde_json::Value,
+    parents: &[PathSegment<'_>],
+    leaf: PathSegment<'_>,
+    full_path: &[PathSegment<'_>],
+    null_parent: NullParent,
+) -> Result<Option<&'a mut serde_json::Value>> {
+    let mut current = root;
+    for (idx, &seg) in parents.iter().enumerate() {
+        if current.is_null() {
+            match null_parent {
+                NullParent::Replace => *current = default_container_for(seg),
+                NullParent::Preserve => return Ok(None),
+                NullParent::Error => {}
+            }
+        }
+        let next = parents.get(idx + 1).copied().unwrap_or(leaf);
+        match seg {
+            PathSegment::Key(key) => {
+                let obj = current.as_object_mut().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "expected JSON object while setting path '{}'",
+                        format_segments(full_path)
+                    )
+                })?;
+                current = obj
+                    .entry(key.to_string())
+                    .or_insert_with(|| default_container_for(next));
+            }
+            PathSegment::Index(i) => {
+                let arr = current.as_array_mut().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "expected JSON array while setting path '{}'",
+                        format_segments(full_path)
+                    )
+                })?;
+                if arr.len() <= i {
+                    arr.resize(i + 1, serde_json::Value::Null);
+                    arr[i] = default_container_for(next);
+                } else if arr[i].is_null() {
+                    if matches!(null_parent, NullParent::Preserve) {
+                        return Ok(None);
+                    }
+                    arr[i] = default_container_for(next);
+                }
+                current = &mut arr[i];
+            }
+        }
+    }
+    if current.is_null() {
+        match null_parent {
+            NullParent::Replace => *current = default_container_for(leaf),
+            NullParent::Preserve => return Ok(None),
+            NullParent::Error => {}
+        }
+    }
+    Ok(Some(current))
+}
+
+/// Set a JSON value at a mixed object-key / array-index path, creating intermediate
+/// objects and growing arrays as needed (and replacing any `null` intermediate parent
+/// with `{}` or `[]`). Overwrites any existing value at the leaf so CLI flags overlay
+/// `--file` input.
+#[allow(dead_code)]
+pub fn set_json_path_segments(
+    root: &mut serde_json::Value,
+    path: &[PathSegment<'_>],
+    value: serde_json::Value,
+) -> Result<()> {
+    let Some((&leaf, parents)) = path.split_last() else {
+        *root = value;
+        return Ok(());
+    };
+    let Some(parent) = descend_segments_mut(root, parents, leaf, path, NullParent::Replace)? else {
+        return Ok(());
+    };
+    match leaf {
+        PathSegment::Key(key) => {
+            let obj = parent.as_object_mut().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "expected JSON object while setting path '{}'",
+                    format_segments(path)
+                )
+            })?;
+            obj.insert(key.to_string(), value);
+        }
+        PathSegment::Index(i) => {
+            let arr = parent.as_array_mut().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "expected JSON array while setting path '{}'",
+                    format_segments(path)
+                )
+            })?;
+            if arr.len() <= i {
+                arr.resize(i + 1, serde_json::Value::Null);
+            }
+            arr[i] = value;
+        }
+    }
+    Ok(())
+}
+
+/// Set a JSON value at a mixed object-key / array-index path only if no value is
+/// already present there (preserving explicit values from `--file`).
+#[allow(dead_code)]
+pub fn set_json_path_default_segments(
+    root: &mut serde_json::Value,
+    path: &[PathSegment<'_>],
+    value: serde_json::Value,
+) -> Result<()> {
+    set_json_path_default_segments_inner(root, path, value, false)
+}
+
+/// Like `set_json_path_default_segments`, but preserves an explicit `null` on
+/// any ancestor along `path`.
+#[allow(dead_code)]
+pub fn set_json_path_default_segments_unless_null(
+    root: &mut serde_json::Value,
+    path: &[PathSegment<'_>],
+    value: serde_json::Value,
+) -> Result<()> {
+    set_json_path_default_segments_inner(root, path, value, true)
+}
+
+#[allow(dead_code)]
+fn set_json_path_default_segments_inner(
+    root: &mut serde_json::Value,
+    path: &[PathSegment<'_>],
+    value: serde_json::Value,
+    preserve_null: bool,
+) -> Result<()> {
+    let Some((&leaf, parents)) = path.split_last() else {
+        if root.is_null() {
+            *root = value;
+        }
+        return Ok(());
+    };
+    let null_parent = if preserve_null {
+        NullParent::Preserve
+    } else {
+        NullParent::Error
+    };
+    let Some(parent) = descend_segments_mut(root, parents, leaf, path, null_parent)? else {
+        return Ok(());
+    };
+    match leaf {
+        PathSegment::Key(key) => {
+            let obj = parent.as_object_mut().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "expected JSON object while setting path '{}'",
+                    format_segments(path)
+                )
+            })?;
+            obj.entry(key.to_string()).or_insert(value);
+        }
+        PathSegment::Index(i) => {
+            let arr = parent.as_array_mut().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "expected JSON array while setting path '{}'",
+                    format_segments(path)
+                )
+            })?;
+            if arr.len() <= i {
+                arr.resize(i + 1, serde_json::Value::Null);
+                arr[i] = value;
+            } else if arr[i].is_null() && !preserve_null {
+                arr[i] = value;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Read all bytes from stdin (or the virtual stdin buffer in `browser` WASM builds).
 pub fn read_stdin_bytes() -> std::io::Result<Vec<u8>> {
     let mut buf = Vec::new();
@@ -1897,5 +2109,148 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("data.attributes.title"));
+    }
+
+    #[test]
+    fn test_set_json_path_segments_creates_and_overlays_arrays() {
+        let mut raw = serde_json::json!({"group_by": [{"facet": "@env", "limit": 5}]});
+        let path = [
+            PathSegment::Key("group_by"),
+            PathSegment::Index(0),
+            PathSegment::Key("limit"),
+        ];
+        set_json_path_segments(&mut raw, &path, serde_json::json!(20)).unwrap();
+        assert_eq!(raw["group_by"][0]["facet"], "@env");
+        assert_eq!(raw["group_by"][0]["limit"], 20);
+
+        let mut empty = serde_json::json!({});
+        let const_path = [
+            PathSegment::Key("data"),
+            PathSegment::Key("group_by"),
+            PathSegment::Index(0),
+            PathSegment::Key("type"),
+        ];
+        let limit_path = [
+            PathSegment::Key("data"),
+            PathSegment::Key("group_by"),
+            PathSegment::Index(0),
+            PathSegment::Key("limit"),
+        ];
+        set_json_path_default_segments(&mut empty, &const_path, serde_json::json!("facet"))
+            .unwrap();
+        set_json_path_segments(&mut empty, &limit_path, serde_json::json!(10)).unwrap();
+        assert_eq!(
+            empty,
+            serde_json::json!({"data": {"group_by": [{"type": "facet", "limit": 10}]}})
+        );
+    }
+
+    #[test]
+    fn test_set_json_path_default_segments_preserves_existing_and_null() {
+        let mut existing = serde_json::json!({"group_by": [{"type": "custom"}]});
+        let path = [
+            PathSegment::Key("group_by"),
+            PathSegment::Index(0),
+            PathSegment::Key("type"),
+        ];
+        set_json_path_default_segments(&mut existing, &path, serde_json::json!("facet")).unwrap();
+        assert_eq!(existing["group_by"][0]["type"], "custom");
+
+        let mut with_null = serde_json::json!({"data": null});
+        let nested_path = [
+            PathSegment::Key("data"),
+            PathSegment::Key("group_by"),
+            PathSegment::Index(0),
+            PathSegment::Key("type"),
+        ];
+        set_json_path_default_segments_unless_null(
+            &mut with_null,
+            &nested_path,
+            serde_json::json!("facet"),
+        )
+        .unwrap();
+        assert!(with_null["data"].is_null());
+
+        let mut bad = serde_json::json!({"group_by": "not-an-array"});
+        let err = set_json_path_segments(&mut bad, &path, serde_json::json!("facet")).unwrap_err();
+        assert!(err.to_string().contains("group_by.0.type"));
+    }
+
+    #[test]
+    fn test_set_json_path_segments_replaces_null_intermediate_parents() {
+        let mut null_obj = serde_json::json!({"data": null, "other": 1});
+        let indexed_path = [
+            PathSegment::Key("data"),
+            PathSegment::Key("group_by"),
+            PathSegment::Index(0),
+            PathSegment::Key("limit"),
+        ];
+        set_json_path_segments(&mut null_obj, &indexed_path, serde_json::json!(20)).unwrap();
+        assert_eq!(
+            null_obj,
+            serde_json::json!({"data": {"group_by": [{"limit": 20}]}, "other": 1})
+        );
+
+        let mut null_arr = serde_json::json!({"data": {"group_by": null, "other": 2}});
+        set_json_path_segments(&mut null_arr, &indexed_path, serde_json::json!(15)).unwrap();
+        assert_eq!(
+            null_arr,
+            serde_json::json!({"data": {"group_by": [{"limit": 15}], "other": 2}})
+        );
+
+        let mut null_leaf_parent = serde_json::json!({"tags": null});
+        let arr_leaf_path = [PathSegment::Key("tags"), PathSegment::Index(0)];
+        set_json_path_segments(
+            &mut null_leaf_parent,
+            &arr_leaf_path,
+            serde_json::json!("prod"),
+        )
+        .unwrap();
+        assert_eq!(null_leaf_parent, serde_json::json!({"tags": ["prod"]}));
+
+        let mut null_filter = serde_json::json!({"data": {"filter": null, "other": 3}});
+        let obj_path = [
+            PathSegment::Key("data"),
+            PathSegment::Key("filter"),
+            PathSegment::Key("query"),
+        ];
+        set_json_path_segments(&mut null_filter, &obj_path, serde_json::json!("env:prod")).unwrap();
+        assert_eq!(
+            null_filter,
+            serde_json::json!({"data": {"filter": {"query": "env:prod"}, "other": 3}})
+        );
+    }
+
+    #[test]
+    fn test_set_json_path_default_segments_variants_do_not_replace_null_parent() {
+        let indexed_path = [
+            PathSegment::Key("data"),
+            PathSegment::Key("group_by"),
+            PathSegment::Index(0),
+            PathSegment::Key("limit"),
+        ];
+
+        let mut raw_null_obj = serde_json::json!({"data": null});
+        let err =
+            set_json_path_default_segments(&mut raw_null_obj, &indexed_path, serde_json::json!(10))
+                .unwrap_err();
+        assert!(err.to_string().contains("data.group_by.0.limit"));
+        assert!(raw_null_obj["data"].is_null());
+
+        let mut raw_null_arr = serde_json::json!({"data": {"group_by": null}});
+        let err =
+            set_json_path_default_segments(&mut raw_null_arr, &indexed_path, serde_json::json!(10))
+                .unwrap_err();
+        assert!(err.to_string().contains("data.group_by.0.limit"));
+        assert!(raw_null_arr["data"]["group_by"].is_null());
+
+        let mut raw_unless_null = serde_json::json!({"data": {"group_by": null}});
+        set_json_path_default_segments_unless_null(
+            &mut raw_unless_null,
+            &indexed_path,
+            serde_json::json!(10),
+        )
+        .unwrap();
+        assert!(raw_unless_null["data"]["group_by"].is_null());
     }
 }

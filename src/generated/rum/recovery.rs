@@ -177,8 +177,18 @@ pub async fn list(
         .await
         .map_err(|e| anyhow::anyhow!("failed to list_rum_recovery_batch_requests: {:?}", e))?;
     let count = resp.data.len();
-    let truncated = limit.is_some_and(|l| count >= l as usize);
-    let next_action = if truncated {
+    let next_cursor = serde_json::to_value(&resp).ok().and_then(|v| {
+        v.pointer("/meta/next_cursor")?
+            .as_str()
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+    });
+    let truncated = next_cursor.is_some() || limit.is_some_and(|l| count >= l as usize);
+    let next_action = if let Some(cursor) = next_cursor.as_deref() {
+        Some(format!(
+            "More results available; rerun with --cursor=\"{cursor}\" while keeping the same search mode and filters"
+        ))
+    } else if truncated {
         limit.map(|l| {
             format!(
                 "Results may be truncated at {l}. Use --limit={} or narrow the filters",
@@ -192,6 +202,7 @@ pub async fn list(
         count: Some(count),
         truncated,
         command: Some("rum recovery list".to_string()),
+        next_cursor,
         next_action,
         ..Default::default()
     };

@@ -421,15 +421,15 @@ fn derive_next_page(raw: &serde_json::Value) -> Option<u64> {
 }
 
 fn derive_truncated(raw: &serde_json::Value) -> bool {
+    let flagged = TRUNCATION_POINTERS
+        .iter()
+        .any(|pointer| raw.pointer(pointer) == Some(&serde_json::Value::Bool(true)));
     if let Some(has_more) = HAS_MORE_POINTERS
         .iter()
         .find_map(|pointer| raw.pointer(pointer).and_then(serde_json::Value::as_bool))
     {
-        return has_more;
+        return flagged || has_more;
     }
-    let flagged = TRUNCATION_POINTERS
-        .iter()
-        .any(|pointer| raw.pointer(pointer) == Some(&serde_json::Value::Bool(true)));
     flagged
         || TOTAL_COUNT_POINTERS.iter().any(|(total, items)| {
             let total = raw.pointer(total).and_then(serde_json::Value::as_u64);
@@ -3187,6 +3187,25 @@ mod tests {
             "meta": {"page": {"total_filtered_count": 5}}
         });
         assert!(!derive_truncated(&top_false));
+    }
+
+    #[test]
+    fn test_truncation_flags_preserved_when_has_more_results_false() {
+        for raw in [
+            serde_json::json!({
+                "data": {"attributes": {"is_truncated": true}},
+                "meta": {"page": {"has_more_results": false}}
+            }),
+            serde_json::json!({
+                "truncated": true,
+                "data": [1, 2],
+                "meta": {"page": {"has_more_results": false, "total_filtered_count": 5}}
+            }),
+        ] {
+            assert!(derive_truncated(&raw), "{raw}");
+            let env = build_envelope(raw, None, None).unwrap();
+            assert_eq!(env["metadata"]["truncated"], true);
+        }
     }
 
     #[test]

@@ -603,6 +603,7 @@ pub struct RumAggregateArgs {
     pub compute: Vec<String>,
     pub group_by: Vec<String>,
     pub limit: i32,
+    pub sort: Option<String>,
 }
 
 #[cfg(not(generated_op = "rum.aggregate"))]
@@ -652,6 +653,30 @@ fn parse_rum_compute(input: &str) -> Result<(String, Option<String>)> {
 }
 
 #[cfg(not(generated_op = "rum.aggregate"))]
+fn parse_rum_group_sort(sort: &str, computes: &[serde_json::Value]) -> Result<serde_json::Value> {
+    let aggregation = sort.trim().to_lowercase();
+    let mut sort_obj = serde_json::json!({
+        "type": "measure",
+        "order": "desc",
+        "aggregation": aggregation
+    });
+    if aggregation == "count" {
+        return Ok(sort_obj);
+    }
+    // The API sorts on a computed value, so the metric must come from the matching --compute.
+    let compute = computes
+        .iter()
+        .find(|c| c["aggregation"] == aggregation.as_str())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "--sort {aggregation:?} must match an aggregation in --compute (e.g. --compute 'percentile(@view.loading_time, 90)' --sort pc90)"
+            )
+        })?;
+    sort_obj["metric"] = compute["metric"].clone();
+    Ok(sort_obj)
+}
+
+#[cfg(not(generated_op = "rum.aggregate"))]
 pub async fn aggregate(cfg: &Config, args: RumAggregateArgs) -> Result<()> {
     let RumAggregateArgs {
         query,
@@ -660,6 +685,7 @@ pub async fn aggregate(cfg: &Config, args: RumAggregateArgs) -> Result<()> {
         mut compute,
         group_by,
         limit,
+        sort,
     } = args;
     if compute.is_empty() {
         compute.push("count".into());
@@ -691,12 +717,19 @@ pub async fn aggregate(cfg: &Config, args: RumAggregateArgs) -> Result<()> {
     });
 
     if !group_by.is_empty() {
+        let sort_obj = sort
+            .as_deref()
+            .map(|s| parse_rum_group_sort(s, &compute_arr))
+            .transpose()?;
         let group_by_arr: Vec<serde_json::Value> = group_by
             .iter()
             .map(|facet| {
                 let mut obj = serde_json::json!({ "facet": facet });
                 if limit > 0 {
                     obj["limit"] = serde_json::json!(limit);
+                }
+                if let Some(sort_obj) = &sort_obj {
+                    obj["sort"] = sort_obj.clone();
                 }
                 obj
             })
@@ -1080,6 +1113,87 @@ mod tests {
         let _lock = lock_env().await;
         let cfg = test_config("https://example.com");
         let result = super::output_response_content(&cfg, "not-json");
+        assert!(result.is_err());
+        cleanup_env();
+    }
+
+    #[cfg(not(generated_op = "rum.aggregate"))]
+    #[test]
+    fn test_parse_rum_group_sort() {
+        let computes = vec![
+            serde_json::json!({"type": "total", "aggregation": "count"}),
+            serde_json::json!({"type": "total", "aggregation": "pc90", "metric": "@view.loading_time"}),
+        ];
+        assert_eq!(
+            super::parse_rum_group_sort("count", &computes).unwrap(),
+            serde_json::json!({"type": "measure", "order": "desc", "aggregation": "count"})
+        );
+        assert_eq!(
+            super::parse_rum_group_sort(" PC90 ", &computes).unwrap(),
+            serde_json::json!({"type": "measure", "order": "desc", "aggregation": "pc90", "metric": "@view.loading_time"})
+        );
+        let err = super::parse_rum_group_sort("avg", &computes).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("must match an aggregation in --compute"));
+    }
+
+    #[cfg(not(generated_op = "rum.aggregate"))]
+    #[tokio::test]
+    async fn test_rum_aggregate_sends_group_sort() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let mock = s
+            .mock("POST", "/api/v2/rum/analytics/aggregate")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "group_by": [{
+                    "facet": "@view.name",
+                    "limit": 5,
+                    "sort": {"type": "measure", "order": "desc", "aggregation": "pc90", "metric": "@view.loading_time"}
+                }]
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data": {"buckets": []}}"#)
+            .create_async()
+            .await;
+        let result = super::aggregate(
+            &cfg,
+            super::RumAggregateArgs {
+                query: "@type:view".into(),
+                from: "1h".into(),
+                to: "now".into(),
+                compute: vec!["percentile(@view.loading_time, 90)".into()],
+                group_by: vec!["@view.name".into()],
+                limit: 5,
+                sort: Some("pc90".into()),
+            },
+        )
+        .await;
+        assert!(result.is_ok(), "{:?}", result.err());
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[cfg(not(generated_op = "rum.aggregate"))]
+    #[tokio::test]
+    async fn test_rum_aggregate_rejects_unmatched_sort() {
+        let _lock = lock_env().await;
+        let cfg = test_config("https://example.com");
+        let result = super::aggregate(
+            &cfg,
+            super::RumAggregateArgs {
+                query: "@type:view".into(),
+                from: "1h".into(),
+                to: "now".into(),
+                compute: vec!["count".into()],
+                group_by: vec!["@view.name".into()],
+                limit: 5,
+                sort: Some("pc90".into()),
+            },
+        )
+        .await;
         assert!(result.is_err());
         cleanup_env();
     }

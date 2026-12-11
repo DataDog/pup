@@ -8260,6 +8260,11 @@ enum RumActions {
         group_by: Option<String>,
         #[arg(long, default_value_t = 10, help = "Maximum groups per facet")]
         limit: i32,
+        #[arg(
+            long,
+            help = "Sort groups descending by an aggregation from --compute (count,cardinality,pc75,pc90,pc95,pc98,pc99,sum,min,max,avg,median)"
+        )]
+        sort: Option<String>,
     },
     /// List RUM events
     #[cfg(not(generated_op = "rum.events"))]
@@ -19753,6 +19758,7 @@ async fn execute_cli(
                     compute,
                     group_by,
                     limit,
+                    sort,
                 } => {
                     let base_query = query.unwrap_or_default();
                     let effective_query = match user_email {
@@ -19782,6 +19788,7 @@ async fn execute_cli(
                                 })
                                 .unwrap_or_default(),
                             limit,
+                            sort,
                         },
                     )
                     .await?;

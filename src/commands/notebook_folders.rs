@@ -107,12 +107,12 @@ async fn list(
     if let Some(notebook_id) = notebook_id {
         validate_notebook_id(notebook_id)?;
     }
-    let page = page.to_string();
-    let page_size = page_size.to_string();
+    let page_param = page.to_string();
+    let page_size_param = page_size.to_string();
     let notebook_id = notebook_id.map(|id| id.to_string());
     let mut params = vec![
-        ("page[number]", page.as_str()),
-        ("page[size]", page_size.as_str()),
+        ("page[number]", page_param.as_str()),
+        ("page[size]", page_size_param.as_str()),
     ];
     if let Some(query) = query {
         params.push(("filter[q]", query));
@@ -126,7 +126,21 @@ async fn list(
     let response = raw_client::raw_get(cfg, BASE_PATH, &params)
         .await
         .context("failed to list notebook folders")?;
-    formatter::output(cfg, &response)
+    let page_end = u64::from(page) * u64::from(page_size);
+    let truncated = response
+        .pointer("/meta/page/total_count")
+        .and_then(Value::as_u64)
+        .is_some_and(|total| total > page_end);
+    let next_page = page.checked_add(1).filter(|_| truncated).map(u64::from);
+    formatter::output_with_meta(
+        cfg,
+        &response,
+        &formatter::Metadata {
+            truncated,
+            next_page,
+            ..Default::default()
+        },
+    )
 }
 
 async fn get(cfg: &Config, folder_id: Uuid, depth: u32) -> Result<()> {
@@ -251,7 +265,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_get_and_create_use_preview_collection_routes() {
+    async fn list_get_and_create_use_collection_routes() {
         let _lock = lock_env().await;
         let mut server = mockito::Server::new_async().await;
         let mut cfg = test_config(&server.url());

@@ -3,7 +3,13 @@ action.app-key-registrations.get
 action.app-key-registrations.list
 action.app-key-registrations.register
 action.app-key-registrations.unregister
+action.execution-policies.create
+action.execution-policies.delete
+action.execution-policies.get
+action.execution-policies.list
+action.execution-policies.update
 action/app-key-registrations
+action/execution-policies
 authn-mappings
 authn-mappings.create
 authn-mappings.delete
@@ -71,6 +77,11 @@ rum.retention-filters.update
 rum.retention-quotas.delete
 rum.retention-quotas.get
 rum.retention-quotas.upsert
+rum.sourcemaps.delete
+rum.sourcemaps.get
+rum.sourcemaps.list
+rum.sourcemaps.repository-info
+rum.sourcemaps.restore
 rum.teams-ownership.batch
 rum.teams-ownership.create
 rum.teams-ownership.delete
@@ -88,6 +99,7 @@ rum/permanent-retention-filters
 rum/recovery
 rum/retention-filters
 rum/retention-quotas
+rum/sourcemaps
 rum/teams-ownership
 rum/timeseries
 security

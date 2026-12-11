@@ -1087,7 +1087,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 [[package]]
 name = "datadog-api-client"
 version = "0.39.0"
-source = "git+https://github.com/DataDog/datadog-api-client-rust?rev=af1b7b1b4f7fa707dee9a55d3153ae92911501f3#af1b7b1b4f7fa707dee9a55d3153ae92911501f3"
+source = "git+https://github.com/DataDog/datadog-api-client-rust?rev=257509fb0a772b7cf28b79ccde84ac7bfb9f9d78#257509fb0a772b7cf28b79ccde84ac7bfb9f9d78"
 dependencies = [
  "async-stream",
  "chrono",
@@ -1259,9 +1259,9 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest 0.11.3",
@@ -3025,9 +3025,9 @@ dependencies = [
 
 [[package]]
 name = "p521"
-version = "0.14.0"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ad64cc32c2dc466317c12ee5853e61f159f9eab1fe7efade0395dc2e7b43449"
+checksum = "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08"
 dependencies = [
  "base16ct",
  "ecdsa",
@@ -3345,7 +3345,7 @@ dependencies = [
 
 [[package]]
 name = "pup"
-version = "3.2.0"
+version = "3.2.1"
 dependencies = [
  "aes-gcm",
  "anyhow",

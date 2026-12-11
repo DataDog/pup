@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use datadog_api_client::datadogV2::api_feature_flags::{
     FeatureFlagsAPI, ListFeatureFlagsEnvironmentsOptionalParams, ListFeatureFlagsOptionalParams,
+    UpdateAllocationsForFeatureFlagInEnvironmentOptionalParams,
 };
 
 use crate::config::Config;
@@ -304,7 +305,12 @@ pub async fn allocations_update(
         .parse::<uuid::Uuid>()
         .map_err(|e| anyhow::anyhow!("invalid environment ID: {e:?}"))?;
     let resp = api
-        .update_allocations_for_feature_flag_in_environment(flag_id, env_id, body)
+        .update_allocations_for_feature_flag_in_environment(
+            flag_id,
+            env_id,
+            body,
+            UpdateAllocationsForFeatureFlagInEnvironmentOptionalParams::default(),
+        )
         .await
         .map_err(|e| anyhow::anyhow!("failed to update allocations: {e:?}"))?;
     formatter::output(cfg, &resp)

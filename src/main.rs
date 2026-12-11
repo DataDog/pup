@@ -8355,6 +8355,7 @@ enum RumAppActions {
 enum RumSessionActions {
     /// Search RUM sessions
     Search {
+        /// Search query (e.g. '@geo.country:France'); @type:session is always added
         #[arg(long)]
         query: Option<String>,
         #[arg(long, default_value = "1h")]

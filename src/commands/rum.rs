@@ -146,10 +146,10 @@ pub async fn sessions_search(
         .ok_or_else(|| anyhow::anyhow!("--to value {to_ms}ms is out of representable range"))?
         .to_rfc3339();
 
-    let mut filter = RUMQueryFilter::new().from(from_str).to(to_str);
-    if let Some(q) = query {
-        filter = filter.query(q);
-    }
+    let filter = RUMQueryFilter::new()
+        .from(from_str)
+        .to(to_str)
+        .query(session_query(query));
 
     let body = RUMSearchEventsRequest::new()
         .filter(filter)
@@ -161,6 +161,14 @@ pub async fn sessions_search(
         .await
         .map_err(|e| anyhow::anyhow!("failed to search RUM sessions: {e:?}"))?;
     formatter::output(cfg, &resp)
+}
+
+fn session_query(query: Option<String>) -> String {
+    match query.as_deref().map(str::trim) {
+        None | Some("") => "@type:session".to_string(),
+        Some(q) if q.contains("@type:session") => q.to_string(),
+        Some(q) => format!("@type:session {q}"),
+    }
 }
 
 pub async fn apps_update(cfg: &Config, app_id: &str, file: &str) -> Result<()> {
@@ -1097,5 +1105,47 @@ mod tests {
             result.err()
         );
         cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_rum_sessions_search_sends_session_type() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let mock = s
+            .mock("POST", "/api/v2/rum/events/search")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "filter": {"query": "@type:session @session.has_replay:true"},
+            })))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data": []}"#)
+            .create_async()
+            .await;
+        let result = super::sessions_search(
+            &cfg,
+            Some("@session.has_replay:true".into()),
+            "1h".into(),
+            "now".into(),
+            25,
+        )
+        .await;
+        assert!(result.is_ok(), "{:?}", result.err());
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[test]
+    fn test_session_query() {
+        assert_eq!(super::session_query(None), "@type:session");
+        assert_eq!(super::session_query(Some("  ".into())), "@type:session");
+        assert_eq!(
+            super::session_query(Some("@geo.country:France".into())),
+            "@type:session @geo.country:France"
+        );
+        assert_eq!(
+            super::session_query(Some("@type:session @geo.country:France".into())),
+            "@type:session @geo.country:France"
+        );
     }
 }

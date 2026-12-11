@@ -55,7 +55,7 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | security | rules, signals, findings, content-packs, risk-scores | src/commands/security.rs | ✅ |
 | organizations | get, list | src/commands/organizations.rs | ✅ |
 | service-catalog | list, get | src/commands/service_catalog.rs | ✅ |
-| idp | kinds (list, describe), entities (query), assist, find, owner, deps, register, migrate-schema | src/commands/idp/ | ✅ |
+| idp | kinds (list, describe), entities (query, list, search, facets, aggregate, count), assist, find, owner, deps, register, migrate-schema | src/commands/idp/ | ✅ |
 | error-tracking | issues (search, get) | src/commands/error_tracking.rs | ✅ |
 | scorecards | rules (list, create, update, delete), outcomes (list, batch-create) | src/commands/scorecards.rs | ✅ |
 | usage | summary, hourly, monthly-resources | src/commands/usage.rs | ✅ |
@@ -184,6 +184,12 @@ pup idp entities search --filter-kind=service \
 
 # Continue an explicitly paginated query.
 pup idp entities query 'kind:service' --cursor '<next_cursor>'
+
+# Summarize without paging an inventory.
+pup idp entities aggregate 'kind:service' --group-by lifecycle \
+  --count 'unowned=_missing_:owner' \
+  --formula 'unowned_pct=unowned * 100 / count' --order-by unowned_pct:desc
+pup idp entities count --kind service,datastore,queue
 ```
 
 Every query must contain one unquoted `kind:<kind>` filter or a concrete
@@ -200,6 +206,13 @@ JSON:API response.
 UEG hides kinds, fields, and relations it marks experimental; the `kinds` and
 `entities` commands send UEG's opt-in with `--experimental`, which UEG honors
 only for Datadog dogfooding organizations.
+
+`entities aggregate` counts one kind by group; `--formula` derives metrics from
+its counts with `+ - * /`, and a division by zero returns 0. `entities count`
+counts several kinds with one filter that has no `kind:`; `--distinct` counts
+distinct value combinations instead of entities. UEG counts 0 when a filter
+names a field a kind lacks, so `count` warns about zero counts from filtered
+requests.
 
 ### Pagination
 

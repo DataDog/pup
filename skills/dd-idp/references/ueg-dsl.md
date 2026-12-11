@@ -96,7 +96,7 @@ Simple identifiers can remain bare: `owner:payments`.
 | `--scope env=prod` | Scope supported properties of the result kind; repeatable; discover names in field scopes |
 | `--include-total-count` | Request a total when the backend can provide one |
 | `--free-text-match partial` | Mode for bare terms such as `kind:service AND catalog`; does not change field filters |
-| `--experimental` | Include kinds, fields, and relations UEG marks experimental; honored only in Datadog dogfooding organizations; also on `kinds describe`, `facets`, and `aggregate` |
+| `--experimental` | Include kinds, fields, and relations UEG marks experimental; honored only in Datadog dogfooding organizations; also on `kinds describe`, `facets`, `aggregate`, and `count` |
 | `--raw` | Original JSON:API response; prefer normalized output for reasoning |
 
 Request only the fields and relations needed to answer the question. Start with `--limit 25`; widen only after the query is proven useful.
@@ -182,17 +182,35 @@ Normalized JSON is the reasoning contract. In JSON output it is the envelope's `
 
 `entities facets QUERY --facet field` and `entities aggregate QUERY --group-by
 field` reuse the same result-kind DSL. Both accept `--limit`, `--cursor`, and
-`--raw`. Aggregate also accepts `--count 'name=filter'` and `--order-by name:desc`.
-Its built-in `count` is the total within each group; additional counts use the
-main query plus their filter. These commands are read-only, including the
-aggregate endpoint's POST. Their normalized `results` retain the API's facet or
-group/metric attributes.
+`--raw`. Aggregate also accepts `--count 'name=filter'`, `--formula
+'name=expression'`, and `--order-by name:desc`. Its built-in `count` is the
+total within each group; additional counts use the main query plus their
+filter. These commands are read-only, including the aggregate endpoint's POST.
+Their normalized `results` retain the API's facet or group/metric attributes.
+
+A formula combines count names, numbers, and numeric `--group-by` fields with
+`+ - * /` and parentheses, for example `--formula 'unowned_pct=unowned * 100 /
+count'`. Its value is returned as another entry in each group's `metrics`, and
+`--order-by` can sort by it. A formula cannot reference another formula. A
+division by zero returns 0, so check the denominator before reporting a 0
+ratio. Count and formula names use letters, digits, and underscores, do not
+start with a digit, and have at most 64 characters.
+
+`entities count [FILTER] --kind a,b` counts several kinds in one request. The
+filter applies to every kind, so it has no `kind:` or `ref:`; omit it to count
+all entities of each kind. With `--distinct field`, each count is the number of
+distinct value combinations of those fields, not the number of entities, and a
+missing value counts as one combination. UEG
+counts 0 instead of failing when the filter or `--distinct` names a field or
+relation that a kind lacks, so `warnings` flags each zero from a filtered or
+distinct count; confirm the field with `kinds describe` before reporting it.
+`count` accepts `--timeseries-interval` (default 1h) or `--from/--to`.
 
 Facet providers may ignore server pagination. Normalized facets cap displayed
 values using `--limit` and report `values_returned` and `values_truncated` per
 facet. `page.truncated` includes this local sampling. A cursor cannot recover
 locally omitted values: use `--raw` to inspect all values returned by the API,
 or `aggregate --group-by <field>` for pageable value/count groups. Neither shape
-proves that a provider returned its entire possible value vocabulary. Summary
-commands do not expose time/scope controls; use fields whose default semantics
-answer the question.
+proves that a provider returned its entire possible value vocabulary. Facets
+and aggregate do not expose time/scope controls; use fields whose default
+semantics answer the question.

@@ -275,12 +275,38 @@ pub(super) fn kind_request_error(
     if http_status(&error) != Some(404) {
         return error.context(action.to_string());
     }
-    let guidance = unknown_kind_suggestion(kind).unwrap_or(if experimental {
+    let guidance =
+        unknown_kind_suggestion(kind).unwrap_or_else(|| hidden_kind_guidance(experimental));
+    anyhow::anyhow!("{action}: {error:#}. Kind {kind:?} is not available. {guidance}")
+}
+
+/// Like `kind_request_error`, for a request that names several kinds. UEG
+/// fails the whole request when it cannot see one of them.
+pub(super) fn kinds_request_error(
+    error: anyhow::Error,
+    action: &str,
+    kinds: &[String],
+    experimental: bool,
+) -> anyhow::Error {
+    if let [kind] = kinds {
+        return kind_request_error(error, action, kind, experimental);
+    }
+    if http_status(&error) != Some(404) {
+        return error.context(action.to_string());
+    }
+    let guidance = kinds
+        .iter()
+        .find_map(|kind| unknown_kind_suggestion(kind))
+        .unwrap_or_else(|| hidden_kind_guidance(experimental));
+    anyhow::anyhow!("{action}: {error:#}. One of the kinds {kinds:?} is not available. {guidance}")
+}
+
+fn hidden_kind_guidance(experimental: bool) -> &'static str {
+    if experimental {
         "Passing --experimental did not make it visible to this organization. List available kinds with: pup idp kinds list --all --experimental"
     } else {
         "UEG hides experimental kinds, fields, and relations unless a request passes --experimental, which UEG honors only for Datadog dogfooding organizations. List available kinds with: pup idp kinds list --all"
-    });
-    anyhow::anyhow!("{action}: {error:#}. Kind {kind:?} is not available. {guidance}")
+    }
 }
 
 pub(super) fn validate_kind_name(kind: &str) -> Result<()> {
@@ -1405,6 +1431,82 @@ mod tests {
         }
         .into();
         let error = kind_request_error(server_error, "failed to query", "service", false);
+        assert_eq!(http_status(&error), Some(500));
+        assert!(!format!("{error:#}").contains("--experimental"));
+    }
+
+    #[test]
+    fn unavailable_kind_errors_cover_requests_for_several_kinds() {
+        let error = |status: u16| -> anyhow::Error {
+            raw_client::HttpError {
+                status,
+                method: "GET".into(),
+                url: "https://api.datadoghq.com/api/v2/idp/entity_graph/kind_counts".into(),
+                body:
+                    r#"{"errors":[{"status":"404","title":"kind not supported: code_violation"}]}"#
+                        .into(),
+                rate_limit: None,
+            }
+            .into()
+        };
+        let kinds =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|name| name.to_string()).collect() };
+
+        let message = kinds_request_error(
+            error(404),
+            "failed",
+            &kinds(&["service", "code_violation"]),
+            false,
+        )
+        .to_string();
+        assert!(message.contains("kind not supported"), "{message}");
+        assert!(
+            message.contains(r#"One of the kinds ["service", "code_violation"] is not available"#),
+            "{message}"
+        );
+        assert!(message.contains("passes --experimental"), "{message}");
+
+        let message = kinds_request_error(
+            error(404),
+            "failed",
+            &kinds(&["service", "code_violation"]),
+            true,
+        )
+        .to_string();
+        assert!(
+            message.contains("Passing --experimental did not make it visible"),
+            "{message}"
+        );
+
+        // A known stale name among the kinds points to its replacement.
+        let message = kinds_request_error(
+            error(404),
+            "failed",
+            &kinds(&["service", "scorecard"]),
+            false,
+        )
+        .to_string();
+        assert!(
+            message.contains("highest_completed_scorecard_level"),
+            "{message}"
+        );
+        assert!(!message.contains("--experimental"), "{message}");
+
+        // One kind gets the kind-specific message.
+        let message = kinds_request_error(error(404), "failed", &kinds(&["code_violation"]), false)
+            .to_string();
+        assert!(
+            message.contains("Kind \"code_violation\" is not available"),
+            "{message}"
+        );
+
+        // Other failures keep their typed error and gain only the action.
+        let error = kinds_request_error(
+            error(500),
+            "failed to count",
+            &kinds(&["service", "team"]),
+            false,
+        );
         assert_eq!(http_status(&error), Some(500));
         assert!(!format!("{error:#}").contains("--experimental"));
     }

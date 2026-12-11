@@ -307,13 +307,6 @@ static UNSTABLE_OPS: &[&str] = &[
     "v2.update_flaky_tests_management_policies",
     // Incidents Import (1)
     "v2.import_incident",
-    // Change Management (6)
-    "v2.create_change_request",
-    "v2.create_change_request_branch",
-    "v2.delete_change_request_decision",
-    "v2.get_change_request",
-    "v2.update_change_request",
-    "v2.update_change_request_decision",
     // Cloud Authentication (4)
     "v2.create_aws_cloud_auth_persona_mapping",
     "v2.delete_aws_cloud_auth_persona_mapping",
@@ -524,7 +517,7 @@ mod tests {
 
     #[test]
     fn test_unstable_ops_count() {
-        assert_eq!(UNSTABLE_OPS.len(), 187);
+        assert_eq!(UNSTABLE_OPS.len(), 181);
     }
 
     #[test]

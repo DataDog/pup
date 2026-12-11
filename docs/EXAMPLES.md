@@ -1034,6 +1034,14 @@ pup obs-pipelines diff <pipeline-id> pipeline.json --only data.attributes.config
 pup obs-pipelines diff <pipeline-id> pipeline.json --ignore data.attributes.updated_at
 ```
 
+## Action
+
+### Create a Connection
+
+```bash
+pup action connections create --file=connection.json
+```
+
 ## Workflows
 
 ### Get a Workflow

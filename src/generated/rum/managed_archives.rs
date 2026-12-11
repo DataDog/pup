@@ -4,7 +4,7 @@ use anyhow::Result;
 use datadog_api_client::datadogV2::api_rum_managed_archives::{
     ListRUMArchiveConfigsOptionalParams, RUMManagedArchivesAPI,
 };
-use datadog_api_client::datadogV2::model::RumArchiveConfigUpsertRequest;
+use datadog_api_client::datadogV2::model::RUMArchiveConfigUpsertRequest;
 
 use crate::config::Config;
 use crate::formatter;
@@ -126,7 +126,7 @@ pub async fn list(cfg: &Config, page_number: Option<i32>, page_size: Option<i32>
 ///
 /// Create or update the archive configuration for a RUM application. The application ID in the path must match `data.id`. Disabling archiving does not delete archived sessions.
 pub async fn update(cfg: &Config, app_id: uuid::Uuid, file: &str) -> Result<()> {
-    let body: RumArchiveConfigUpsertRequest = util::read_json_file(file)?;
+    let body: RUMArchiveConfigUpsertRequest = util::read_json_file(file)?;
     let api = crate::make_api!(RUMManagedArchivesAPI, cfg);
     let resp = api
         .update_rum_archive_config(app_id, body)

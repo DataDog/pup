@@ -44,7 +44,13 @@ pub enum Command {
         /// RUM application ID. Must match data.id for PUT.
         app_id: uuid::Uuid,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Whether archiving is enabled.
+        #[arg(long = "enabled", required_unless_present = "file")]
+        enabled: Option<bool>,
+        /// Retention in days. When enabled is true, required and restricted to 30, 90, or 180. When enabled is false, this field can be omitted.
+        #[arg(long = "retention-days")]
+        retention_days: Option<i32>,
     },
 }
 
@@ -56,7 +62,12 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
             page_number,
             page_size,
         } => list(cfg, page_number, page_size).await,
-        Command::Update { app_id, file } => update(cfg, app_id, &file).await,
+        Command::Update {
+            app_id,
+            file,
+            enabled,
+            retention_days,
+        } => update(cfg, app_id, file, enabled, retention_days).await,
     }
 }
 
@@ -125,8 +136,39 @@ pub async fn list(cfg: &Config, page_number: Option<i32>, page_size: Option<i32>
 /// Create or update an archive configuration
 ///
 /// Create or update the archive configuration for a RUM application. The application ID in the path must match `data.id`. Disabling archiving does not delete archived sessions.
-pub async fn update(cfg: &Config, app_id: uuid::Uuid, file: &str) -> Result<()> {
-    let body: RumArchiveConfigUpsertRequest = util::read_json_file(file)?;
+pub async fn update(
+    cfg: &Config,
+    app_id: uuid::Uuid,
+    file: Option<String>,
+    enabled: Option<bool>,
+    retention_days: Option<i32>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("rum_archive_config"),
+    )?;
+    util::set_json_path_default(&mut __raw, &["data", "id"], serde_json::json!(&app_id))?;
+    if let Some(v) = enabled {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "enabled"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = retention_days {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "retention_days"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: RumArchiveConfigUpsertRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMManagedArchivesAPI, cfg);
     let resp = api
         .update_rum_archive_config(app_id, body)

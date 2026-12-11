@@ -4,7 +4,9 @@ use anyhow::Result;
 use datadog_api_client::datadogV2::api_downtimes::{
     DowntimesAPI, GetDowntimeOptionalParams, ListDowntimesOptionalParams,
 };
-use datadog_api_client::datadogV2::model::DowntimeCreateRequest;
+use datadog_api_client::datadogV2::model::{
+    DowntimeCreateRequest, DowntimeNotifyEndStateActions, DowntimeNotifyEndStateTypes,
+};
 
 use crate::config::Config;
 use crate::formatter;
@@ -28,6 +30,26 @@ pub enum Command {
     Create {
         #[arg(long = "file")]
         file: String,
+        /// The timezone in which to display the downtime's start and end times in Datadog applications. This is not used
+        /// as an offset for scheduling.
+        #[arg(long = "display-timezone")]
+        display_timezone: Option<String>,
+        /// A message to include with notifications for this downtime. Email notifications can be sent to specific users
+        /// by using the same `@username` notation as events.
+        #[arg(long = "message")]
+        message: Option<String>,
+        /// If the first recovery notification during a downtime should be muted.
+        #[arg(long = "mute-first-recovery-notification")]
+        mute_first_recovery_notification: Option<bool>,
+        /// States that will trigger a monitor notification when the `notify_end_types` action occurs.
+        #[arg(long = "notify-end-states")]
+        notify_end_states: Option<String>,
+        /// Actions that will trigger a monitor notification if the downtime is in the `notify_end_types` state.
+        #[arg(long = "notify-end-types")]
+        notify_end_types: Option<String>,
+        /// The scope to which the downtime applies. Must follow the [common search syntax](https://docs.datadoghq.com/logs/explorer/search_syntax/).
+        #[arg(long = "scope")]
+        scope: Option<String>,
     },
     /// Get a downtime
     ///
@@ -65,7 +87,27 @@ pub enum Command {
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
         Command::Cancel { downtime_id } => cancel(cfg, downtime_id).await,
-        Command::Create { file } => create(cfg, &file).await,
+        Command::Create {
+            file,
+            display_timezone,
+            message,
+            mute_first_recovery_notification,
+            notify_end_states,
+            notify_end_types,
+            scope,
+        } => {
+            create(
+                cfg,
+                &file,
+                display_timezone,
+                message,
+                mute_first_recovery_notification,
+                notify_end_states,
+                notify_end_types,
+                scope,
+            )
+            .await
+        }
         Command::Get {
             downtime_id,
             include,
@@ -96,8 +138,74 @@ pub async fn cancel(cfg: &Config, downtime_id: String) -> Result<()> {
 /// Schedule a downtime
 ///
 /// Schedule a downtime.
-pub async fn create(cfg: &Config, file: &str) -> Result<()> {
-    let body: DowntimeCreateRequest = util::read_json_file(file)?;
+pub async fn create(
+    cfg: &Config,
+    file: &str,
+    display_timezone: Option<String>,
+    message: Option<String>,
+    mute_first_recovery_notification: Option<bool>,
+    notify_end_states: Option<String>,
+    notify_end_types: Option<String>,
+    scope: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = util::read_json_file(file)?;
+    util::set_json_path_default(&mut __raw, &["data", "type"], serde_json::json!("downtime"))?;
+    if let Some(v) = display_timezone {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "display_timezone"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = message {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "message"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = mute_first_recovery_notification {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "mute_first_recovery_notification"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = notify_end_states {
+        let parsed: Vec<DowntimeNotifyEndStateTypes> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(parse_downtime_notify_end_state_types)
+            .collect::<Result<_>>()?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "notify_end_states"],
+            serde_json::to_value(parsed)?,
+        )?;
+    }
+    if let Some(v) = notify_end_types {
+        let parsed: Vec<DowntimeNotifyEndStateActions> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(parse_downtime_notify_end_state_actions)
+            .collect::<Result<_>>()?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "notify_end_types"],
+            serde_json::to_value(parsed)?,
+        )?;
+    }
+    if let Some(v) = scope {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "scope"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: DowntimeCreateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(DowntimesAPI, cfg);
     let resp = api
         .create_downtime(body)
@@ -179,6 +287,23 @@ pub async fn list(
         ..Default::default()
     };
     formatter::output_with_meta(cfg, &resp, &meta)
+}
+
+fn parse_downtime_notify_end_state_actions(s: &str) -> Result<DowntimeNotifyEndStateActions> {
+    Ok(match s {
+        "canceled" => DowntimeNotifyEndStateActions::CANCELED,
+        "expired" => DowntimeNotifyEndStateActions::EXPIRED,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: canceled, expired"),
+    })
+}
+
+fn parse_downtime_notify_end_state_types(s: &str) -> Result<DowntimeNotifyEndStateTypes> {
+    Ok(match s {
+        "alert" => DowntimeNotifyEndStateTypes::ALERT,
+        "no data" => DowntimeNotifyEndStateTypes::NO_DATA,
+        "warn" => DowntimeNotifyEndStateTypes::WARN,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: alert, no data, warn"),
+    })
 }
 
 #[cfg(test)]

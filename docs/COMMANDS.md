@@ -85,7 +85,6 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | setup | (all arguments passed to AI Setup, run from npm with npx; needs Node.js 22+) | src/commands/setup.rs | ✅ |
 | workflows | get, create, update, diff, delete, run, instances (list, get, cancel), connections (get, create, update, delete) | src/commands/workflows.rs | ✅ |
 | investigations | list, get, trigger | src/commands/investigations.rs | ✅ |
-| change-requests | create, get, update, create-branch, decisions (update, delete) | src/commands/change_management.rs | ✅ |
 | change-stories | list | src/commands/change_stories.rs | ✅ |
 | app-builder | list, get, create, update, delete, delete-batch, publish, unpublish | src/commands/app_builder.rs | ✅ |
 | governance | insights (list), controls (list, get), detections (list, get, update, mitigate), limits (list), best-practices (list), tag-rules (list, get, create, update, delete, score) | src/commands/governance.rs, src/commands/tag_rules.rs | ✅ |
@@ -307,7 +306,6 @@ pup infrastructure hosts list
 - **runbooks** - Local runbook execution engine (list, describe, run, import, validate)
 - **workflows** - Workflow Automation (get, create, update, diff, delete, run, instances, connections)
 - **investigations** - Bits AI SRE investigations (list, get, trigger)
-- **change-requests** - Change request management (create, get, update, create-branch, decisions)
 - **change-stories** - Change events for a service (deployments, feature flags, config, k8s, watchdog) over time window
 
 ### Organization & Access

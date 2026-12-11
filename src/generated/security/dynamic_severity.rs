@@ -3,7 +3,8 @@
 use anyhow::Result;
 use datadog_api_client::datadogV2::api_security_monitoring::SecurityMonitoringAPI;
 use datadog_api_client::datadogV2::model::{
-    SecurityMonitoringCriticalAssetCreateRequest, SecurityMonitoringCriticalAssetUpdateRequest,
+    SecurityMonitoringCriticalAssetCreateRequest, SecurityMonitoringCriticalAssetSeverity,
+    SecurityMonitoringCriticalAssetUpdateRequest,
 };
 
 use crate::config::Config;
@@ -17,7 +18,25 @@ pub enum Command {
     /// Create a new dynamic severity rule (previously called critical assets).
     Create {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// A description of the critical asset.
+        #[arg(long = "description")]
+        description: Option<String>,
+        /// Whether the critical asset is enabled. Defaults to `true` if not specified.
+        #[arg(long = "enabled")]
+        enabled: Option<bool>,
+        /// The query for the critical asset. It uses the same syntax as the queries to search signals in the Signals Explorer.
+        #[arg(long = "query", required_unless_present = "file")]
+        query: Option<String>,
+        /// The rule query of the critical asset, with the same syntax as the search bar for detection rules. This determines which rules this critical asset will apply to.
+        #[arg(long = "rule-query", required_unless_present = "file")]
+        rule_query: Option<String>,
+        /// Severity associated with this dynamic severity rule (previously called critical assets). Either an explicit severity can be set, or the severity can be increased or decreased, or the severity can be left unchanged (no-op).
+        #[arg(long = "severity", required_unless_present = "file")]
+        severity: Option<String>,
+        /// List of tags associated with the critical asset.
+        #[arg(long = "tags")]
+        tags: Option<String>,
     },
     /// Delete a critical asset
     ///
@@ -51,13 +70,54 @@ pub enum Command {
         /// The ID of the critical asset.
         critical_asset_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// A description of the critical asset.
+        #[arg(long = "description")]
+        description: Option<String>,
+        /// Whether the critical asset is enabled.
+        #[arg(long = "enabled")]
+        enabled: Option<bool>,
+        /// The query for the critical asset. It uses the same syntax as the queries to search signals in the Signals Explorer.
+        #[arg(long = "query")]
+        query: Option<String>,
+        /// The rule query of the critical asset, with the same syntax as the search bar for detection rules. This determines which rules this critical asset will apply to.
+        #[arg(long = "rule-query")]
+        rule_query: Option<String>,
+        /// Severity associated with this dynamic severity rule (previously called critical assets). Either an explicit severity can be set, or the severity can be increased or decreased, or the severity can be left unchanged (no-op).
+        #[arg(long = "severity")]
+        severity: Option<String>,
+        /// List of tags associated with the critical asset.
+        #[arg(long = "tags")]
+        tags: Option<String>,
+        /// The version of the critical asset being updated. Used for optimistic locking to prevent concurrent modifications.
+        #[arg(long = "version")]
+        version: Option<i32>,
     },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
-        Command::Create { file } => create(cfg, &file).await,
+        Command::Create {
+            file,
+            description,
+            enabled,
+            query,
+            rule_query,
+            severity,
+            tags,
+        } => {
+            create(
+                cfg,
+                file,
+                description,
+                enabled,
+                query,
+                rule_query,
+                severity,
+                tags,
+            )
+            .await
+        }
         Command::Delete { critical_asset_id } => delete(cfg, critical_asset_id).await,
         Command::Affecting { rule_id } => affecting(cfg, rule_id).await,
         Command::Get { critical_asset_id } => get(cfg, critical_asset_id).await,
@@ -65,15 +125,103 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
         Command::Update {
             critical_asset_id,
             file,
-        } => update(cfg, critical_asset_id, &file).await,
+            description,
+            enabled,
+            query,
+            rule_query,
+            severity,
+            tags,
+            version,
+        } => {
+            update(
+                cfg,
+                critical_asset_id,
+                file,
+                description,
+                enabled,
+                query,
+                rule_query,
+                severity,
+                tags,
+                version,
+            )
+            .await
+        }
     }
 }
 
 /// Create a critical asset
 ///
 /// Create a new dynamic severity rule (previously called critical assets).
-pub async fn create(cfg: &Config, file: &str) -> Result<()> {
-    let body: SecurityMonitoringCriticalAssetCreateRequest = util::read_json_file(file)?;
+pub async fn create(
+    cfg: &Config,
+    file: Option<String>,
+    description: Option<String>,
+    enabled: Option<bool>,
+    query: Option<String>,
+    rule_query: Option<String>,
+    severity: Option<String>,
+    tags: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("critical_assets"),
+    )?;
+    if let Some(v) = description {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "description"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = enabled {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "enabled"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = query {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "query"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = rule_query {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "rule_query"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = severity {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "severity"],
+            serde_json::to_value(parse_security_monitoring_critical_asset_severity(&v)?)?,
+        )?;
+    }
+    if let Some(v) = tags {
+        let parsed: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "tags"],
+            serde_json::json!(parsed),
+        )?;
+    }
+    let body: SecurityMonitoringCriticalAssetCreateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
     let resp = api
         .create_security_monitoring_critical_asset(body)
@@ -166,8 +314,85 @@ pub async fn list(cfg: &Config) -> Result<()> {
 /// Update a critical asset
 ///
 /// Update a specific dynamic severity rule (previously called critical assets).
-pub async fn update(cfg: &Config, critical_asset_id: String, file: &str) -> Result<()> {
-    let body: SecurityMonitoringCriticalAssetUpdateRequest = util::read_json_file(file)?;
+pub async fn update(
+    cfg: &Config,
+    critical_asset_id: String,
+    file: Option<String>,
+    description: Option<String>,
+    enabled: Option<bool>,
+    query: Option<String>,
+    rule_query: Option<String>,
+    severity: Option<String>,
+    tags: Option<String>,
+    version: Option<i32>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("critical_assets"),
+    )?;
+    util::ensure_json_object(&mut __raw, &["data", "attributes"])?;
+    if let Some(v) = description {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "description"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = enabled {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "enabled"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = query {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "query"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = rule_query {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "rule_query"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = severity {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "severity"],
+            serde_json::to_value(parse_security_monitoring_critical_asset_severity(&v)?)?,
+        )?;
+    }
+    if let Some(v) = tags {
+        let parsed: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "tags"],
+            serde_json::json!(parsed),
+        )?;
+    }
+    if let Some(v) = version {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "version"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: SecurityMonitoringCriticalAssetUpdateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
     let resp = api
         .update_security_monitoring_critical_asset(critical_asset_id, body)
@@ -179,6 +404,22 @@ pub async fn update(cfg: &Config, critical_asset_id: String, file: &str) -> Resu
             )
         })?;
     formatter::output(cfg, &resp)
+}
+
+fn parse_security_monitoring_critical_asset_severity(
+    s: &str,
+) -> Result<SecurityMonitoringCriticalAssetSeverity> {
+    Ok(match s {
+        "info" => SecurityMonitoringCriticalAssetSeverity::INFO,
+        "low" => SecurityMonitoringCriticalAssetSeverity::LOW,
+        "medium" => SecurityMonitoringCriticalAssetSeverity::MEDIUM,
+        "high" => SecurityMonitoringCriticalAssetSeverity::HIGH,
+        "critical" => SecurityMonitoringCriticalAssetSeverity::CRITICAL,
+        "increase" => SecurityMonitoringCriticalAssetSeverity::INCREASE,
+        "decrease" => SecurityMonitoringCriticalAssetSeverity::DECREASE,
+        "no-op" => SecurityMonitoringCriticalAssetSeverity::NO_OP,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: info, low, medium, high, critical, increase, decrease, no-op"),
+    })
 }
 
 #[cfg(test)]

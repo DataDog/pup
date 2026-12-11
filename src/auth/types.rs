@@ -711,22 +711,28 @@ mod tests {
     #[test]
     fn test_default_scopes_cover_generated_commands() {
         use crate::generated::permissions::{Operator, REQUIRED_PERMISSIONS};
+        // High-privilege scopes enabled on the datadog-pup-cli OAuth client but
+        // intentionally excluded from default_scopes(); users opt in with
+        // `pup auth login --extra-scopes <scope>`.
+        const OPT_IN_SCOPES: &[&str] = &["user_access_manage"];
         // Pre-existing gaps owned by other teams.
         const KNOWN_GAPS: &[&str] = &[
-            // Pre-existing commands (#1201); requesting org_app_keys_read / app-key scopes is
-            // left to the owning team.
+            // Pre-existing commands (#1201); requesting org_app_keys_read is left to the
+            // owning team.
             "action app-key-registrations get",
             "action app-key-registrations list",
-            "action app-key-registrations register",
-            "action app-key-registrations unregister",
-            // user_access_manage is on the datadog-pup-cli client; requesting it is left to
-            // the owning team.
-            "authn-mappings create",
-            "authn-mappings delete",
-            "authn-mappings update",
         ];
         let scopes = default_scopes();
-        let granted = |permission: &&str| scopes.contains(permission);
+        let promoted: Vec<&&str> = OPT_IN_SCOPES
+            .iter()
+            .filter(|scope| scopes.contains(scope))
+            .collect();
+        assert!(
+            promoted.is_empty(),
+            "remove scopes now in default_scopes() from OPT_IN_SCOPES: {promoted:?}"
+        );
+        let granted =
+            |permission: &&str| scopes.contains(permission) || OPT_IN_SCOPES.contains(permission);
         let unsatisfied: Vec<&str> = REQUIRED_PERMISSIONS
             .iter()
             .filter(|required| match required.operator {
@@ -747,7 +753,8 @@ mod tests {
         assert!(
             new_gaps.is_empty(),
             "OAuth logins would get 403 on these generated commands; add the scopes to \
-             default_scopes() and enable them on the datadog-pup-cli OAuth client:\n{}",
+             default_scopes() (or OPT_IN_SCOPES if intentionally opt-in via --extra-scopes) \
+             and enable them on the datadog-pup-cli OAuth client:\n{}",
             new_gaps.join("\n")
         );
         let stale: Vec<&&str> = KNOWN_GAPS

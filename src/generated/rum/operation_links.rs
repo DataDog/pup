@@ -45,12 +45,8 @@ pub enum Command {
         /// Filter links by journey (feature) ID.
         #[arg(long = "feature-id")]
         feature_id: Option<String>,
-        /// Offset for pagination.
-        #[arg(long = "page-offset")]
-        page_offset: Option<i64>,
-        /// Number of items per page. Maximum of 200.
-        #[arg(long = "page-limit")]
-        page_limit: Option<i64>,
+        #[command(flatten)]
+        paging: crate::pagination::PageArgs,
     },
     /// Update a RUM operation link
     ///
@@ -76,9 +72,8 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
         Command::List {
             operation_id,
             feature_id,
-            page_offset,
-            page_limit,
-        } => list(cfg, operation_id, feature_id, page_offset, page_limit).await,
+            paging,
+        } => list(cfg, operation_id, feature_id, paging).await,
         Command::Update {
             rum_operation_id,
             feature_id,
@@ -114,6 +109,14 @@ pub async fn delete(cfg: &Config, rum_operation_id: String, feature_id: String) 
     formatter::output_no_content(cfg, "rum operation-links delete", Some(&resource_label))
 }
 
+pub const LIST_PAGING: crate::pagination::PageSpec = crate::pagination::PageSpec {
+    size: crate::pagination::PageSizeSpec {
+        default: Some(50),
+        max: Some(200),
+    },
+    base: crate::pagination::IndexBase::Zero,
+};
+
 /// List RUM operation links
 ///
 /// List links between RUM operations and journeys. A link confirms that a journey
@@ -123,8 +126,7 @@ pub async fn list(
     cfg: &Config,
     operation_id: Option<String>,
     feature_id: Option<String>,
-    page_offset: Option<i64>,
-    page_limit: Option<i64>,
+    paging: crate::pagination::PageArgs,
 ) -> Result<()> {
     let api = crate::make_api!(RUMOperationsAPI, cfg);
     let mut params = ListRUMOperationStrongLinksOptionalParams::default();
@@ -134,33 +136,27 @@ pub async fn list(
     if let Some(v) = feature_id {
         params = params.feature_id(v);
     }
-    if let Some(v) = page_offset {
-        params = params.page_offset(v);
-    }
-    if let Some(v) = page_limit {
-        params = params.page_limit(v);
+    let page = paging.resolve(&LIST_PAGING)?;
+    let page_size: Option<i64> = Some(page.page_size()?);
+    if let Some(n) = page_size {
+        params = params.page_limit(n);
+        params = params.page_offset(page.offset()?);
     }
     let resp = api
         .list_rum_operation_strong_links(params)
         .await
         .map_err(|e| anyhow::anyhow!("failed to list_rum_operation_strong_links: {:?}", e))?;
     let count = resp.data.len();
-    let truncated = page_limit.is_some_and(|l| count >= l as usize);
-    let next_action = if truncated {
-        page_limit.map(|l| {
-            format!(
-                "Results may be truncated at {l}. Use --page-limit={} or narrow the filters",
-                l + 1
-            )
-        })
-    } else {
-        None
+    // A full page may mean more results; next_page is the 0-based --page value.
+    let next_page = match page_size {
+        Some(n) if count >= n as usize => Some(page.api_page::<u64>()? + 1),
+        _ => None,
     };
     let meta = formatter::Metadata {
         count: Some(count),
-        truncated,
+        truncated: next_page.is_some(),
         command: Some("rum operation-links list".to_string()),
-        next_action,
+        next_page,
         ..Default::default()
     };
     formatter::output_with_meta(cfg, &resp, &meta)
@@ -194,7 +190,7 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
         let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"created_at": "2024-01-15T10:30:00Z", "description": "Confirmed link between checkout_completed and journey-123.", "feature_id": "journey-123", "operation_id": "abc12345-1234-5678-abcd-ef1234567890", "status": "CONFIRMED", "tags": ["team:checkout"]}, "id": "abc12345-1234-5678-abcd-ef1234567890:journey-123", "type": "strong_links"}], "meta": {"limit": 50, "offset": 0, "total": 1}}"##).await;
-        let result = super::list(&cfg, None, None, None, None).await;
+        let result = super::list(&cfg, None, None, Default::default()).await;
         assert!(result.is_ok(), "list failed: {:?}", result.err());
         cleanup_env();
     }

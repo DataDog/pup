@@ -50,12 +50,6 @@ pub enum Command {
         /// A search query to filter operations by name.
         #[arg(long = "query")]
         query: Option<String>,
-        /// Offset for pagination.
-        #[arg(long = "page-offset")]
-        page_offset: Option<i64>,
-        /// Number of items per page. Maximum of 100.
-        #[arg(long = "page-limit")]
-        page_limit: Option<i64>,
         /// Filter operations by the email of their creator.
         #[arg(long = "creator")]
         creator: Option<String>,
@@ -68,6 +62,8 @@ pub enum Command {
         /// Filter operations by RUM application ID.
         #[arg(long = "application-id")]
         application_id: Option<uuid::Uuid>,
+        #[command(flatten)]
+        paging: crate::pagination::PageArgs,
     },
     /// Update a RUM operation
     ///
@@ -91,22 +87,20 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
         Command::GetByName { name } => get_by_name(cfg, name).await,
         Command::List {
             query,
-            page_offset,
-            page_limit,
             creator,
             team,
             feature_id,
             application_id,
+            paging,
         } => {
             list(
                 cfg,
                 query,
-                page_offset,
-                page_limit,
                 creator,
                 team,
                 feature_id,
                 application_id,
+                paging,
             )
             .await
         }
@@ -166,6 +160,14 @@ pub async fn get_by_name(cfg: &Config, name: String) -> Result<()> {
     formatter::output(cfg, &resp)
 }
 
+pub const LIST_PAGING: crate::pagination::PageSpec = crate::pagination::PageSpec {
+    size: crate::pagination::PageSizeSpec {
+        default: Some(50),
+        max: Some(100),
+    },
+    base: crate::pagination::IndexBase::Zero,
+};
+
 /// Search RUM operations
 ///
 /// Search RUM operations for your organization. Supports filtering by query, creator, team,
@@ -173,23 +175,16 @@ pub async fn get_by_name(cfg: &Config, name: String) -> Result<()> {
 pub async fn list(
     cfg: &Config,
     query: Option<String>,
-    page_offset: Option<i64>,
-    page_limit: Option<i64>,
     creator: Option<String>,
     team: Option<String>,
     feature_id: Option<String>,
     application_id: Option<uuid::Uuid>,
+    paging: crate::pagination::PageArgs,
 ) -> Result<()> {
     let api = crate::make_api!(RUMOperationsAPI, cfg);
     let mut params = ListRUMOperationsOptionalParams::default();
     if let Some(v) = query {
         params = params.query(v);
-    }
-    if let Some(v) = page_offset {
-        params = params.page_offset(v);
-    }
-    if let Some(v) = page_limit {
-        params = params.page_limit(v);
     }
     if let Some(v) = creator {
         params = params.creator(v);
@@ -203,27 +198,27 @@ pub async fn list(
     if let Some(v) = application_id {
         params = params.application_id(v);
     }
+    let page = paging.resolve(&LIST_PAGING)?;
+    let page_size: Option<i64> = Some(page.page_size()?);
+    if let Some(n) = page_size {
+        params = params.page_limit(n);
+        params = params.page_offset(page.offset()?);
+    }
     let resp = api
         .list_rum_operations(params)
         .await
         .map_err(|e| anyhow::anyhow!("failed to list_rum_operations: {:?}", e))?;
     let count = resp.data.len();
-    let truncated = page_limit.is_some_and(|l| count >= l as usize);
-    let next_action = if truncated {
-        page_limit.map(|l| {
-            format!(
-                "Results may be truncated at {l}. Use --page-limit={} or narrow the filters",
-                l + 1
-            )
-        })
-    } else {
-        None
+    // A full page may mean more results; next_page is the 0-based --page value.
+    let next_page = match page_size {
+        Some(n) if count >= n as usize => Some(page.api_page::<u64>()? + 1),
+        _ => None,
     };
     let meta = formatter::Metadata {
         count: Some(count),
-        truncated,
+        truncated: next_page.is_some(),
         command: Some("rum operations list".to_string()),
-        next_action,
+        next_page,
         ..Default::default()
     };
     formatter::output_with_meta(cfg, &resp, &meta)
@@ -276,7 +271,7 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
         let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"application_id": "abc12345-1234-5678-abcd-ef1234567890", "category": "conversion", "created_at": "2024-01-15T10:30:00Z", "created_by": {"email": "jane.doe@example.com", "handle": "jane.doe", "name": "Jane Doe", "uuid": "abc12345-1234-5678-abcd-ef1234567890"}, "description": "Tracks users completing the checkout flow.", "display_name": "Checkout completed", "feature_ids": ["journey-123"], "journey_rum": {"rum_steps": [{"nodes": [{"id": "node-1", "query": "@type:action @action.type:click @action.target.name:\"Checkout\""}], "type": "start"}, {"nodes": [{"id": "node-2", "query": "@type:action @action.type:click @action.target.name:\"Confirm order\""}], "type": "stop"}]}, "name": "checkout_completed", "org_id": 123456, "tags": ["team:checkout"]}, "id": "abc12345-1234-5678-abcd-ef1234567890", "type": "operations"}], "meta": {"page": {"first_offset": 0, "last_offset": 0, "limit": 50, "next_offset": null, "offset": 0, "prev_offset": null, "total": 1, "type": "offset"}}}"##).await;
-        let result = super::list(&cfg, None, None, None, None, None, None, None).await;
+        let result = super::list(&cfg, None, None, None, None, None, Default::default()).await;
         assert!(result.is_ok(), "list failed: {:?}", result.err());
         cleanup_env();
     }

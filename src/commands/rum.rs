@@ -65,9 +65,10 @@ pub async fn apps_list(cfg: &Config) -> Result<()> {
 }
 
 pub async fn apps_get(cfg: &Config, app_id: &str) -> Result<()> {
+    let app_uuid = util_ext::parse_uuid(app_id, "RUM application")?;
     let api = crate::make_api!(RUMAPI, cfg);
     let resp = api
-        .get_rum_application(app_id.to_string())
+        .get_rum_application(app_uuid)
         .await
         .map_err(|e| anyhow::anyhow!("failed to get RUM app: {e:?}"))?;
     formatter::output(cfg, &resp)
@@ -92,8 +93,9 @@ pub async fn apps_create(cfg: &Config, name: &str, app_type: Option<String>) -> 
 }
 
 pub async fn apps_delete(cfg: &Config, app_id: &str) -> Result<()> {
+    let app_uuid = util_ext::parse_uuid(app_id, "RUM application")?;
     let api = crate::make_api!(RUMAPI, cfg);
-    api.delete_rum_application(app_id.to_string())
+    api.delete_rum_application(app_uuid)
         .await
         .map_err(|e| anyhow::anyhow!("failed to delete RUM app: {e:?}"))?;
     println!("Successfully deleted RUM application {app_id}");
@@ -164,10 +166,11 @@ pub async fn sessions_search(
 }
 
 pub async fn apps_update(cfg: &Config, app_id: &str, file: &str) -> Result<()> {
+    let app_uuid = util_ext::parse_uuid(app_id, "RUM application")?;
     let api = crate::make_api!(RUMAPI, cfg);
     let body: RUMApplicationUpdateRequest = crate::util::read_json_file(file)?;
     let resp = api
-        .update_rum_application(app_id.to_string(), body)
+        .update_rum_application(app_uuid, body)
         .await
         .map_err(|e| anyhow::anyhow!("failed to update RUM app: {e:?}"))?;
     formatter::output(cfg, &resp)
@@ -521,7 +524,8 @@ pub async fn viewership_history_list(cfg: &Config, args: ViewershipHistoryListAr
         params = params.filter_session_ids(session_ids);
     }
     if let Some(application_id) = application_id {
-        params = params.filter_application_id(application_id);
+        let app_uuid = util_ext::parse_uuid(&application_id, "RUM application")?;
+        params = params.filter_application_id(app_uuid);
     }
     if let Some(created_by) = created_by {
         params = params.filter_created_by(created_by);
@@ -747,6 +751,8 @@ mod tests {
 
     use crate::test_support::*;
 
+    const TEST_APP_UUID: &str = "11111111-2222-3333-4444-555555555555";
+
     #[tokio::test]
     async fn test_rum_apps_list() {
         let _lock = lock_env().await;
@@ -762,8 +768,38 @@ mod tests {
         let _lock = lock_env().await;
         let mut s = mockito::Server::new_async().await;
         let cfg = test_config(&s.url());
-        mock_all(&mut s, r#"{"data": {"id": "abc", "type": "rum_browser"}}"#).await;
-        let _ = super::apps_get(&cfg, "abc").await;
+        let m = s
+            .mock(
+                "GET",
+                format!("/api/v2/rum/applications/{TEST_APP_UUID}").as_str(),
+            )
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .create_async()
+            .await;
+        let r = super::apps_get(&cfg, TEST_APP_UUID).await;
+        assert!(r.is_ok(), "{:?}", r.err());
+        m.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_rum_apps_get_rejects_invalid_uuid() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let m = s
+            .mock("GET", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let err = super::apps_get(&cfg, "not-a-uuid")
+            .await
+            .expect_err("expected UUID validation error")
+            .to_string();
+        assert!(err.contains("invalid RUM application UUID"), "{err}");
+        m.assert_async().await;
         cleanup_env();
     }
 
@@ -772,8 +808,86 @@ mod tests {
         let _lock = lock_env().await;
         let mut s = mockito::Server::new_async().await;
         let cfg = test_config(&s.url());
-        mock_all(&mut s, r#"{}"#).await;
-        let _ = super::apps_delete(&cfg, "abc").await;
+        let m = s
+            .mock(
+                "DELETE",
+                format!("/api/v2/rum/applications/{TEST_APP_UUID}").as_str(),
+            )
+            .with_status(204)
+            .create_async()
+            .await;
+        let r = super::apps_delete(&cfg, TEST_APP_UUID).await;
+        assert!(r.is_ok(), "{:?}", r.err());
+        m.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_rum_apps_delete_rejects_invalid_uuid() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let m = s
+            .mock("DELETE", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let err = super::apps_delete(&cfg, "not-a-uuid")
+            .await
+            .expect_err("expected UUID validation error")
+            .to_string();
+        assert!(err.contains("invalid RUM application UUID"), "{err}");
+        m.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_rum_apps_update() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let m = s
+            .mock(
+                "PATCH",
+                format!("/api/v2/rum/applications/{TEST_APP_UUID}").as_str(),
+            )
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .create_async()
+            .await;
+        let path =
+            std::env::temp_dir().join(format!("pup-rum-app-update-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"data":{{"id":"{TEST_APP_UUID}","type":"rum_application_update","attributes":{{"name":"updated"}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let r = super::apps_update(&cfg, TEST_APP_UUID, path.to_str().unwrap()).await;
+        let _ = std::fs::remove_file(path);
+        assert!(r.is_ok(), "{:?}", r.err());
+        m.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_rum_apps_update_rejects_invalid_uuid() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let m = s
+            .mock("PATCH", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let err = super::apps_update(&cfg, "not-a-uuid", "/nonexistent/rum-app.json")
+            .await
+            .expect_err("expected UUID validation error")
+            .to_string();
+        assert!(err.contains("invalid RUM application UUID"), "{err}");
+        m.assert_async().await;
         cleanup_env();
     }
 
@@ -1039,6 +1153,79 @@ mod tests {
             },
         )
         .await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_rum_viewership_history_list_with_application_id() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let m = s
+            .mock("GET", "/api/v2/rum/replay/viewership-history/sessions")
+            .match_query(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::UrlEncoded(
+                    "filter[watched_at][start]".into(),
+                    "1704067200000".into(),
+                ),
+                mockito::Matcher::UrlEncoded(
+                    "filter[watched_at][end]".into(),
+                    "1704070800000".into(),
+                ),
+                mockito::Matcher::UrlEncoded("page[size]".into(), "100".into()),
+                mockito::Matcher::UrlEncoded("filter[application_id]".into(), TEST_APP_UUID.into()),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data": []}"#)
+            .create_async()
+            .await;
+        let r = super::viewership_history_list(
+            &cfg,
+            super::ViewershipHistoryListArgs {
+                from: "2024-01-01T00:00:00Z".into(),
+                to: "2024-01-01T01:00:00Z".into(),
+                page_number: None,
+                page_size: 100,
+                session_ids: None,
+                application_id: Some(TEST_APP_UUID.into()),
+                created_by: None,
+            },
+        )
+        .await;
+        assert!(r.is_ok(), "{:?}", r.err());
+        m.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_rum_viewership_history_list_rejects_invalid_application_id() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let m = s
+            .mock("GET", mockito::Matcher::Any)
+            .match_query(mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let err = super::viewership_history_list(
+            &cfg,
+            super::ViewershipHistoryListArgs {
+                from: "1h".into(),
+                to: "now".into(),
+                page_number: None,
+                page_size: 100,
+                session_ids: None,
+                application_id: Some("not-a-uuid".into()),
+                created_by: None,
+            },
+        )
+        .await
+        .expect_err("expected UUID validation error")
+        .to_string();
+        assert!(err.contains("invalid RUM application UUID"), "{err}");
+        m.assert_async().await;
         cleanup_env();
     }
 

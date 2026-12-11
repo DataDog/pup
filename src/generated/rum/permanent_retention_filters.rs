@@ -17,7 +17,7 @@ pub enum Command {
     /// Get a permanent RUM retention filter for a RUM application by its identifier.
     Get {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
         /// The identifier of the permanent RUM retention filter.
         permanent_rf_id: String,
     },
@@ -28,7 +28,7 @@ pub enum Command {
     /// For each filter, the `editability` block indicates which cross-product fields can be updated.
     List {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
     },
     /// Update a permanent RUM retention filter
     ///
@@ -37,7 +37,7 @@ pub enum Command {
     /// Updating a non-editable field returns a `400` response.
     Update {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
         /// The identifier of the permanent RUM retention filter.
         permanent_rf_id: String,
         #[arg(long = "file")]
@@ -63,7 +63,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 /// Get a permanent RUM retention filter
 ///
 /// Get a permanent RUM retention filter for a RUM application by its identifier.
-pub async fn get(cfg: &Config, app_id: String, permanent_rf_id: String) -> Result<()> {
+pub async fn get(cfg: &Config, app_id: uuid::Uuid, permanent_rf_id: String) -> Result<()> {
     let permanent_rf_id = {
         let v = permanent_rf_id;
         parse_rum_permanent_retention_filter_i_d(&v)?
@@ -81,7 +81,7 @@ pub async fn get(cfg: &Config, app_id: String, permanent_rf_id: String) -> Resul
 /// Get the list of permanent RUM retention filters for a RUM application.
 /// Permanent retention filters are predefined filters that cannot be created or deleted.
 /// For each filter, the `editability` block indicates which cross-product fields can be updated.
-pub async fn list(cfg: &Config, app_id: String) -> Result<()> {
+pub async fn list(cfg: &Config, app_id: uuid::Uuid) -> Result<()> {
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     let resp = api
         .list_permanent_retention_filters(app_id)
@@ -103,7 +103,7 @@ pub async fn list(cfg: &Config, app_id: String) -> Result<()> {
 /// Updating a non-editable field returns a `400` response.
 pub async fn update(
     cfg: &Config,
-    app_id: String,
+    app_id: uuid::Uuid,
     permanent_rf_id: String,
     file: &str,
 ) -> Result<()> {
@@ -141,7 +141,7 @@ mod tests {
         let _mock = mock_any(&mut server, "GET", r##"{"data": {"attributes": {"cross_product_sampling": {"trace_enabled": true, "trace_sample_rate": 75.0}, "description": "RUM retains all Synthetics sessions.", "editability": {"trace_editable": true}, "name": "Synthetics Sessions"}, "id": "synthetics_sessions", "type": "permanent_retention_filters"}}"##).await;
         let result = super::get(
             &cfg,
-            "test".to_string(),
+            Default::default(),
             "rum_apm_flat_sampling".to_string(),
         )
         .await;
@@ -155,7 +155,7 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
         let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"cross_product_sampling": {"trace_enabled": true, "trace_sample_rate": 100.0}, "description": "RUM retains all Synthetics sessions.", "editability": {"trace_editable": true}, "name": "Synthetics Sessions"}, "id": "synthetics_sessions", "type": "permanent_retention_filters"}, {"attributes": {"cross_product_sampling": {"trace_enabled": true, "trace_sample_rate": 100.0}, "description": "RUM retains all sessions with forced replays.", "editability": {"trace_editable": true}, "name": "Forced Replay Sessions"}, "id": "forced_replay_sessions", "type": "permanent_retention_filters"}, {"attributes": {"cross_product_sampling": {"trace_enabled": true, "trace_sample_rate": 100.0}, "description": "Configures APM trace sampling for RUM sessions using flat sampling.", "editability": {"trace_editable": false}, "name": "RUM APM Flat Sampling"}, "id": "rum_apm_flat_sampling", "type": "permanent_retention_filters"}]}"##).await;
-        let result = super::list(&cfg, "test".to_string()).await;
+        let result = super::list(&cfg, Default::default()).await;
         assert!(result.is_ok(), "list failed: {:?}", result.err());
         cleanup_env();
     }

@@ -18,7 +18,7 @@ pub enum Command {
     /// Returns the created exclusion filter when the request is successful.
     Create {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
         #[arg(long = "file")]
         file: String,
     },
@@ -29,7 +29,7 @@ pub enum Command {
     /// attempting to do so returns a `405 Method Not Allowed` response.
     Delete {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
         /// Exclusion filter ID.
         ef_id: String,
     },
@@ -38,7 +38,7 @@ pub enum Command {
     /// Get a single exclusion filter for a RUM application.
     Get {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
         /// Exclusion filter ID.
         ef_id: String,
     },
@@ -48,7 +48,7 @@ pub enum Command {
     /// The built-in Error Tracking exclusion filter (`error_tracking_exclusion_filter`) is always returned first.
     List {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
     },
     /// Update a RUM exclusion filter
     ///
@@ -58,7 +58,7 @@ pub enum Command {
     /// Returns the updated exclusion filter when the request is successful.
     Update {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
         /// Exclusion filter ID.
         ef_id: String,
         #[arg(long = "file")]
@@ -84,7 +84,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 ///
 /// Create an exclusion filter for a RUM application.
 /// Returns the created exclusion filter when the request is successful.
-pub async fn create(cfg: &Config, app_id: String, file: &str) -> Result<()> {
+pub async fn create(cfg: &Config, app_id: uuid::Uuid, file: &str) -> Result<()> {
     let body: RumExclusionFilterCreateRequest = util::read_json_file(file)?;
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     let resp = api
@@ -99,7 +99,7 @@ pub async fn create(cfg: &Config, app_id: String, file: &str) -> Result<()> {
 /// Delete an exclusion filter for a RUM application.
 /// The built-in Error Tracking exclusion filter (`error_tracking_exclusion_filter`) cannot be deleted;
 /// attempting to do so returns a `405 Method Not Allowed` response.
-pub async fn delete(cfg: &Config, app_id: String, ef_id: String) -> Result<()> {
+pub async fn delete(cfg: &Config, app_id: uuid::Uuid, ef_id: String) -> Result<()> {
     let resource_label = format!("{app_id} {ef_id}");
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     api.delete_exclusion_filter(app_id, ef_id)
@@ -111,7 +111,7 @@ pub async fn delete(cfg: &Config, app_id: String, ef_id: String) -> Result<()> {
 /// Get a RUM exclusion filter
 ///
 /// Get a single exclusion filter for a RUM application.
-pub async fn get(cfg: &Config, app_id: String, ef_id: String) -> Result<()> {
+pub async fn get(cfg: &Config, app_id: uuid::Uuid, ef_id: String) -> Result<()> {
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     let resp = api
         .get_exclusion_filter(app_id, ef_id)
@@ -124,7 +124,7 @@ pub async fn get(cfg: &Config, app_id: String, ef_id: String) -> Result<()> {
 ///
 /// Get the list of exclusion filters for a RUM application.
 /// The built-in Error Tracking exclusion filter (`error_tracking_exclusion_filter`) is always returned first.
-pub async fn list(cfg: &Config, app_id: String) -> Result<()> {
+pub async fn list(cfg: &Config, app_id: uuid::Uuid) -> Result<()> {
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     let resp = api
         .list_exclusion_filters(app_id)
@@ -145,7 +145,7 @@ pub async fn list(cfg: &Config, app_id: String) -> Result<()> {
 /// For the built-in Error Tracking exclusion filter (`error_tracking_exclusion_filter`), only `enabled` can be
 /// updated; `name`, `event_type`, and `query` must be omitted.
 /// Returns the updated exclusion filter when the request is successful.
-pub async fn update(cfg: &Config, app_id: String, ef_id: String, file: &str) -> Result<()> {
+pub async fn update(cfg: &Config, app_id: uuid::Uuid, ef_id: String, file: &str) -> Result<()> {
     let body: RumExclusionFilterUpdateRequest = util::read_json_file(file)?;
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     let resp = api
@@ -165,7 +165,7 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
         let _mock = mock_any(&mut server, "GET", r##"{"data": {"attributes": {"enabled": true, "event_type": "error", "name": "Exclude noisy browser extension errors", "query": "@error.message:*extension*"}, "id": "051601eb-54a0-abc0-03f9-cc02efa18892", "meta": {"enabled_at": 1735689600000, "updated_at": 1735689600000, "updated_by_handle": "jane.doe@example.com"}, "type": "exclusion_filters"}}"##).await;
-        let result = super::get(&cfg, "test".to_string(), "test".to_string()).await;
+        let result = super::get(&cfg, Default::default(), "test".to_string()).await;
         assert!(result.is_ok(), "get failed: {:?}", result.err());
         cleanup_env();
     }
@@ -176,7 +176,7 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
         let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"enabled": true, "name": "Ignored / Excluded errors from Error Tracking"}, "id": "error_tracking_exclusion_filter", "meta": {"enabled_at": 1735689600000, "updated_at": 1735689600000, "updated_by_handle": "jane.doe@example.com"}, "type": "exclusion_filters"}, {"attributes": {"enabled": true, "event_type": "error", "name": "Exclude noisy browser extension errors", "query": "@error.message:*extension*"}, "id": "051601eb-54a0-abc0-03f9-cc02efa18892", "meta": {"enabled_at": 1735689600000, "updated_at": 1735689600000, "updated_by_handle": "jane.doe@example.com"}, "type": "exclusion_filters"}]}"##).await;
-        let result = super::list(&cfg, "test".to_string()).await;
+        let result = super::list(&cfg, Default::default()).await;
         assert!(result.is_ok(), "list failed: {:?}", result.err());
         cleanup_env();
     }

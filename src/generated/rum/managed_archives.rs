@@ -144,7 +144,7 @@ mod tests {
         let _lock = lock_env().await;
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
-        let _mock = mock_any(&mut server, "GET", r##"{"data": {"attributes": {"enabled": true, "org_id": 123, "retention_days": 90, "updated_at": "2026-09-21T12:00:00Z", "updated_by": "user@example.com"}, "id": "a33671aa-24fd-4dcd-ba4b-5bbdbafe7690", "type": "rum_archive_config"}}"##).await;
+        let _mock = mock_any(&mut server, "GET", r##"{"data": {"attributes": {"enabled": true, "org_id": 123, "retention_days": 90, "updated_at": "2026-09-21T12:00:00Z", "updated_by": "user@example.com"}, "id": "abcd1234-0000-0000-abcd-1234abcd5678", "type": "rum_archive_config"}}"##).await;
         let result = super::get(&cfg, Default::default()).await;
         assert!(result.is_ok(), "get failed: {:?}", result.err());
         cleanup_env();
@@ -155,7 +155,7 @@ mod tests {
         let _lock = lock_env().await;
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
-        let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"enabled": true, "org_id": 123, "retention_days": 90, "updated_at": "2026-09-21T12:00:00Z", "updated_by": "user@example.com"}, "id": "a33671aa-24fd-4dcd-ba4b-5bbdbafe7690", "type": "rum_archive_config"}], "meta": {"page": {"total_filtered_count": 1}}}"##).await;
+        let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"enabled": true, "org_id": 123, "retention_days": 90, "updated_at": "2026-09-21T12:00:00Z", "updated_by": "user@example.com"}, "id": "abcd1234-0000-0000-abcd-1234abcd5678", "type": "rum_archive_config"}], "meta": {"page": {"total_filtered_count": 1}}}"##).await;
         let result = super::list(&cfg, None, None).await;
         assert!(result.is_ok(), "list failed: {:?}", result.err());
         cleanup_env();

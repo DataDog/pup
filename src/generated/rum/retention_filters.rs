@@ -19,7 +19,7 @@ pub enum Command {
     /// Returns RUM retention filter objects from the request body when the request is successful.
     Create {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
         #[arg(long = "file")]
         file: String,
     },
@@ -28,7 +28,7 @@ pub enum Command {
     /// Delete a RUM retention filter for a RUM application.
     Delete {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
         /// Retention filter ID.
         #[arg(id = "filter_id", value_name = "FILTER_ID")]
         rf_id: String,
@@ -38,7 +38,7 @@ pub enum Command {
     /// Get a RUM retention filter for a RUM application.
     Get {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
         /// Retention filter ID.
         #[arg(id = "filter_id", value_name = "FILTER_ID")]
         rf_id: String,
@@ -48,7 +48,7 @@ pub enum Command {
     /// Get the list of RUM retention filters for a RUM application.
     List {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
     },
     /// Order RUM retention filters
     ///
@@ -56,7 +56,7 @@ pub enum Command {
     /// Returns RUM retention filter objects without attributes from the request body when the request is successful.
     Order {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
         #[arg(long = "file")]
         file: String,
     },
@@ -66,7 +66,7 @@ pub enum Command {
     /// Returns RUM retention filter objects from the request body when the request is successful.
     Update {
         /// RUM application ID.
-        app_id: String,
+        app_id: uuid::Uuid,
         /// Retention filter ID.
         #[arg(id = "filter_id", value_name = "FILTER_ID")]
         rf_id: String,
@@ -94,7 +94,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 ///
 /// Create a RUM retention filter for a RUM application.
 /// Returns RUM retention filter objects from the request body when the request is successful.
-pub async fn create(cfg: &Config, app_id: String, file: &str) -> Result<()> {
+pub async fn create(cfg: &Config, app_id: uuid::Uuid, file: &str) -> Result<()> {
     let body: RumRetentionFilterCreateRequest = util::read_json_file(file)?;
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     let resp = api
@@ -107,7 +107,7 @@ pub async fn create(cfg: &Config, app_id: String, file: &str) -> Result<()> {
 /// Delete a RUM retention filter
 ///
 /// Delete a RUM retention filter for a RUM application.
-pub async fn delete(cfg: &Config, app_id: String, rf_id: String) -> Result<()> {
+pub async fn delete(cfg: &Config, app_id: uuid::Uuid, rf_id: String) -> Result<()> {
     let resource_label = format!("{app_id} {rf_id}");
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     api.delete_retention_filter(app_id, rf_id)
@@ -119,7 +119,7 @@ pub async fn delete(cfg: &Config, app_id: String, rf_id: String) -> Result<()> {
 /// Get a RUM retention filter
 ///
 /// Get a RUM retention filter for a RUM application.
-pub async fn get(cfg: &Config, app_id: String, rf_id: String) -> Result<()> {
+pub async fn get(cfg: &Config, app_id: uuid::Uuid, rf_id: String) -> Result<()> {
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     let resp = api
         .get_retention_filter(app_id, rf_id)
@@ -131,7 +131,7 @@ pub async fn get(cfg: &Config, app_id: String, rf_id: String) -> Result<()> {
 /// Get all RUM retention filters
 ///
 /// Get the list of RUM retention filters for a RUM application.
-pub async fn list(cfg: &Config, app_id: String) -> Result<()> {
+pub async fn list(cfg: &Config, app_id: uuid::Uuid) -> Result<()> {
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     let resp = api
         .list_retention_filters(app_id)
@@ -150,7 +150,7 @@ pub async fn list(cfg: &Config, app_id: String) -> Result<()> {
 ///
 /// Order RUM retention filters for a RUM application.
 /// Returns RUM retention filter objects without attributes from the request body when the request is successful.
-pub async fn order(cfg: &Config, app_id: String, file: &str) -> Result<()> {
+pub async fn order(cfg: &Config, app_id: uuid::Uuid, file: &str) -> Result<()> {
     let body: RumRetentionFiltersOrderRequest = util::read_json_file(file)?;
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     let resp = api
@@ -170,7 +170,7 @@ pub async fn order(cfg: &Config, app_id: String, file: &str) -> Result<()> {
 ///
 /// Update a RUM retention filter for a RUM application.
 /// Returns RUM retention filter objects from the request body when the request is successful.
-pub async fn update(cfg: &Config, app_id: String, rf_id: String, file: &str) -> Result<()> {
+pub async fn update(cfg: &Config, app_id: uuid::Uuid, rf_id: String, file: &str) -> Result<()> {
     let body: RumRetentionFilterUpdateRequest = util::read_json_file(file)?;
     let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
     let resp = api
@@ -190,7 +190,7 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
         let _mock = mock_any(&mut server, "GET", r##"{"data": {"attributes": {"cross_product_sampling": {"trace_enabled": true, "trace_sample_rate": 25.0}, "enabled": true, "event_type": "session", "name": "Retention filter for session", "query": "@session.has_replay:true", "sample_rate": 50.5}, "id": "051601eb-54a0-abc0-03f9-cc02efa18892", "type": "retention_filters"}}"##).await;
-        let result = super::get(&cfg, "test".to_string(), "test".to_string()).await;
+        let result = super::get(&cfg, Default::default(), "test".to_string()).await;
         assert!(result.is_ok(), "get failed: {:?}", result.err());
         cleanup_env();
     }
@@ -201,7 +201,7 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
         let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"cross_product_sampling": {"trace_enabled": true, "trace_sample_rate": 25.0}, "enabled": true, "event_type": "session", "name": "Retention filter for session", "query": "@session.has_replay:true", "sample_rate": 50.5}, "id": "051601eb-54a0-abc0-03f9-cc02efa18892", "type": "retention_filters"}]}"##).await;
-        let result = super::list(&cfg, "test".to_string()).await;
+        let result = super::list(&cfg, Default::default()).await;
         assert!(result.is_ok(), "list failed: {:?}", result.err());
         cleanup_env();
     }

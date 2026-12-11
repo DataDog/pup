@@ -6,12 +6,13 @@ use serde_json::json;
 
 use super::{
     content_operation, document_resource_id, notebook_path, notebook_warnings, raw_client,
-    util_ext, App, EditorArgs, Outcome, JSON_MEDIA_TYPE, MARKDOWN_MEDIA_TYPE,
+    util_ext, App, Config, EditorArgs, Outcome, JSON_MEDIA_TYPE, MARKDOWN_MEDIA_TYPE,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const SAVE_DELAY: Duration = Duration::from_millis(300);
 const RETRY_DELAY: Duration = Duration::from_secs(2);
+const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl App<'_> {
     pub(super) async fn edit_in_editor(&self, args: EditorArgs) -> Result<Outcome> {
@@ -23,6 +24,9 @@ impl App<'_> {
             return Ok(Outcome::Success);
         }
 
+        let mut cfg = self.cfg.clone();
+        let stored_oauth =
+            cfg.has_bearer_token() && Config::without_credentials()?.access_token.is_none();
         let markdown = self
             .get_markdown(&args.notebook_id, args.section.as_deref())
             .await?;
@@ -80,7 +84,28 @@ impl App<'_> {
                 if saved.as_deref() != Some(observed.as_str()) && (exited.is_some() || settled) {
                     // Only one write can be in flight. Re-read after it finishes so
                     // saves made during a request, including the final save, are sent next.
-                    match self.save_editor_markdown(&args, &observed).await {
+                    let save_result = tokio::time::timeout(SAVE_TIMEOUT, async {
+                        let result = App { cfg: &cfg, ..*self }
+                            .save_editor_markdown(&args, &observed)
+                            .await;
+                        if stored_oauth
+                            && result.as_ref().err().is_some_and(|error| {
+                                error
+                                    .downcast_ref::<raw_client::HttpError>()
+                                    .is_some_and(|error| error.status == 401)
+                            })
+                        {
+                            cfg.access_token = Some(reload_editor_access_token(&cfg).await?);
+                            return App { cfg: &cfg, ..*self }
+                                .save_editor_markdown(&args, &observed)
+                                .await;
+                        }
+                        result
+                    })
+                    .await
+                    .context("notebook save timed out after 30 seconds")
+                    .and_then(|result| result);
+                    match save_result {
                         Ok(()) => {
                             saved = Some(observed.clone());
                             save_at = None;
@@ -91,15 +116,15 @@ impl App<'_> {
                             saved = None;
                             eprintln!("warning: notebook sync failed: {error:#}");
                             // Rejected content waits for another edit or the final flush.
-                            let retryable = error
-                                .downcast_ref::<raw_client::HttpError>()
-                                .is_some_and(|error| matches!(error.status, 408 | 429 | 500..=599))
-                                || error.downcast_ref::<reqwest::Error>().is_some_and(|error| {
+                            let retryable =
+                                error.downcast_ref::<raw_client::HttpError>().is_some_and(
+                                    |error| matches!(error.status, 408 | 429 | 500..=599),
+                                ) || error.downcast_ref::<reqwest::Error>().is_some_and(|error| {
                                     error.is_timeout()
                                         || error.is_connect()
                                         || error.is_body()
                                         || error.is_request()
-                                });
+                                }) || error.is::<tokio::time::error::Elapsed>();
                             save_at = retryable.then(|| Instant::now() + RETRY_DELAY);
                         }
                         Err(error) => {
@@ -163,6 +188,32 @@ impl App<'_> {
         }
         Ok(())
     }
+}
+
+async fn reload_editor_access_token(cfg: &Config) -> Result<String> {
+    let load = || {
+        crate::commands::auth::with_storage(|store| {
+            store.reload_tokens(&cfg.site, cfg.org.as_deref())
+        })
+    };
+    let newer_token = || -> Result<Option<String>> {
+        Ok(load()?
+            .filter(|tokens| {
+                !tokens.is_expired() && Some(&tokens.access_token) != cfg.access_token.as_ref()
+            })
+            .map(|tokens| tokens.access_token))
+    };
+    if let Some(token) = newer_token()? {
+        return Ok(token);
+    }
+    if let Err(error) = crate::commands::auth::refresh(cfg).await {
+        // Another process may have rotated the refresh token while we waited.
+        return newer_token()?.ok_or(error);
+    }
+    load()?
+        .filter(|tokens| !tokens.is_expired())
+        .map(|tokens| tokens.access_token)
+        .context("no valid stored OAuth token after refresh; run 'pup auth login'")
 }
 
 fn editor_command(editor: &str) -> Result<tokio::process::Command> {

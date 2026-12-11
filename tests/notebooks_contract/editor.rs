@@ -29,6 +29,11 @@ impl Editor {
 
     fn command(&self, server: &mockito::Server) -> Command {
         let mut command = pup_command(server);
+        command
+            .env("PUP_CONFIG_DIR", self.directory.join("config"))
+            .env("DD_SITE", "datadoghq.com")
+            .env("DD_ORG", "fixture")
+            .env_remove("DD_ACCESS_TOKEN");
         command.args(["notebooks", "editor", "123"]).env(
             "EDITOR",
             shell_words::join([
@@ -357,4 +362,196 @@ fn editor_read_only_and_explicit_jq_fail_before_fetching_or_launching() {
         assert!(!editor.record.exists());
     }
     read.assert();
+}
+
+fn write_tokens(directory: &std::path::Path, token: &str, expires_in: i64) {
+    std::fs::create_dir_all(directory).unwrap();
+    std::fs::write(
+        directory.join("tokens_datadoghq_com.json"),
+        serde_json::to_vec(&json!({
+            "fixture": {
+                "access_token": token,
+                "refresh_token": "",
+                "expires_in": expires_in,
+                "issued_at": chrono::Utc::now().timestamp()
+            },
+            "other": {
+                "access_token": "wrong-org-token",
+                "refresh_token": "",
+                "expires_in": 3600,
+                "issued_at": chrono::Utc::now().timestamp()
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn editor_reloads_the_selected_session_after_unauthorized_and_keeps_it_for_later_saves() {
+    let mut server = mockito::Server::new();
+    let read = source(&mut server, false);
+    let editor = Editor::new(
+        "printf '# Changed\\n' > \"$2\"\n\
+         n=0\nwhile [ ! -f \"$1.saved\" ]; do\n\
+         n=$((n+1)); [ \"$n\" -lt 200 ] || exit 9\nsleep 0.05\ndone\n\
+         printf '# Final\\n' > \"$2\"\n",
+    );
+    let config = editor.directory.join("config");
+    write_tokens(&config, "old-token", 3600);
+    let rejected = server
+        .mock("PATCH", "/api/v2/notebooks/123")
+        .match_header("authorization", "Bearer old-token")
+        .match_body("# Changed\n")
+        .with_status(401)
+        .with_chunked_body(move |writer| {
+            write_tokens(&config, "new-token", 3600);
+            writer.write_all(b"expired")
+        })
+        .create();
+    let marker = editor.record.with_extension("saved");
+    let retried = server
+        .mock("PATCH", "/api/v2/notebooks/123")
+        .match_header("authorization", "Bearer new-token")
+        .match_body("# Changed\n")
+        .with_header("content-type", "application/vnd.api+json")
+        .with_chunked_body(move |writer| {
+            std::fs::write(&marker, "")?;
+            writer.write_all(SAVED.as_bytes())
+        })
+        .create();
+    let final_write = server
+        .mock("PATCH", "/api/v2/notebooks/123")
+        .match_header("authorization", "Bearer new-token")
+        .match_body("# Final\n")
+        .with_header("content-type", "application/vnd.api+json")
+        .with_body(SAVED)
+        .create();
+    let output = editor.command(&server).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    read.assert();
+    rejected.assert();
+    retried.assert();
+    final_write.assert();
+}
+
+#[test]
+fn editor_never_replaces_an_explicit_token_with_a_stored_session() {
+    let mut server = mockito::Server::new();
+    let read = source(&mut server, false);
+    let editor = Editor::new("printf '# Final\\n' > \"$2\"\n");
+    write_tokens(&editor.directory.join("config"), "stored-token", 3600);
+    let rejected = server
+        .mock("PATCH", "/api/v2/notebooks/123")
+        .match_header("authorization", "Bearer explicit-token")
+        .with_status(401)
+        .with_body("expired")
+        .create();
+    let unexpected = server
+        .mock("PATCH", "/api/v2/notebooks/123")
+        .match_header("authorization", "Bearer stored-token")
+        .expect(0)
+        .create();
+    let output = editor
+        .command(&server)
+        .env("DD_ACCESS_TOKEN", "explicit-token")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        std::fs::read_to_string(editor.markdown_path()).unwrap(),
+        "# Final\n"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("HTTP 401"));
+    read.assert();
+    rejected.assert();
+    unexpected.assert();
+}
+
+#[test]
+fn editor_failed_refresh_preserves_the_final_file() {
+    let mut server = mockito::Server::new();
+    let read = source(&mut server, false);
+    let editor = Editor::new("printf '# Final\\n' > \"$2\"\n");
+    let config = editor.directory.join("config");
+    write_tokens(&config, "old-token", 3600);
+    let rejected = server
+        .mock("PATCH", "/api/v2/notebooks/123")
+        .match_header("authorization", "Bearer old-token")
+        .with_status(401)
+        .with_chunked_body(move |writer| {
+            write_tokens(&config, "old-token", 0);
+            writer.write_all(b"expired")
+        })
+        .create();
+    let output = editor.command(&server).output().unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("no refresh token available"), "{error}");
+    assert!(
+        error.contains(editor.markdown_path().to_str().unwrap()),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(editor.markdown_path()).unwrap(),
+        "# Final\n"
+    );
+    read.assert();
+    rejected.assert();
+}
+
+#[test]
+fn editor_bounds_a_stalled_response_body_and_reports_the_recovery_file() {
+    use std::time::{Duration, Instant};
+    let mut server = mockito::Server::new();
+    let read = source(&mut server, false);
+    let editor = Editor::new("printf '# Final\\n' > \"$2\"\n");
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let stalled = server
+        .mock("PATCH", "/api/v2/notebooks/123")
+        .with_header("content-type", "application/vnd.api+json")
+        .with_chunked_body(move |writer| {
+            writer.write_all(b"{")?;
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(40));
+            Ok(())
+        })
+        .create();
+    let mut child = editor
+        .command(&server)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(35);
+    let exited = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let output = child.wait_with_output().unwrap();
+    let _ = release.send(());
+    assert!(exited, "editor save exceeded its deadline");
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("notebook save timed out"), "{error}");
+    assert!(
+        error.contains(editor.markdown_path().to_str().unwrap()),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(editor.markdown_path()).unwrap(),
+        "# Final\n"
+    );
+    read.assert();
+    stalled.assert();
 }

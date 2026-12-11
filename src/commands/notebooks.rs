@@ -695,10 +695,7 @@ impl App<'_> {
             } else {
                 crate::auth::storage::find_default_session_site()
             };
-            let site = session_site.as_deref().unwrap_or(&self.cfg.site);
-            let site = crate::settings::normalize_site(site);
-            crate::settings::validate_site(&site)?;
-            let url = notebook_browser_url(&site, &args.notebook_id);
+            let url = notebook_browser_url(self.cfg, session_site.as_deref(), &args.notebook_id)?;
             open::that(&url).with_context(|| format!("could not open {url} in your browser"))?;
             Ok(Outcome::Success)
         }
@@ -1586,12 +1583,19 @@ impl WidgetsArgs {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn notebook_browser_url(site: &str, notebook_id: &str) -> String {
-    format!(
+fn notebook_browser_url(
+    cfg: &Config,
+    session_site: Option<&str>,
+    notebook_id: &str,
+) -> Result<String> {
+    let session_site = session_site.map(crate::settings::normalize_site);
+    let site = session_site.as_deref().unwrap_or(&cfg.site);
+    crate::settings::validate_site(site)?;
+    Ok(format!(
         "https://{}/notebook/{}",
         crate::settings::auth_host_for(site),
         util_ext::percent_encode(notebook_id)
-    )
+    ))
 }
 
 fn notebook_path(notebook_id: &str) -> String {
@@ -2677,13 +2681,44 @@ mod tests {
             ("custom.datadoghq.com", "custom.datadoghq.com"),
         ] {
             assert_eq!(
-                notebook_browser_url(site, "123"),
+                notebook_browser_url(&test_config_for_browser(site), None, "123").unwrap(),
                 format!("https://{host}/notebook/123")
             );
         }
         assert_eq!(
-            notebook_browser_url("datadoghq.com", "123?x=y#z/other"),
+            notebook_browser_url(
+                &test_config_for_browser("datadoghq.com"),
+                None,
+                "123?x=y#z/other"
+            )
+            .unwrap(),
             "https://app.datadoghq.com/notebook/123%3Fx%3Dy%23z%2Fother"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn test_config_for_browser(site: &str) -> Config {
+        Config {
+            site: site.into(),
+            ..crate::test_support::default_test_config()
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn browser_links_normalize_saved_sites_but_preserve_configured_hosts() {
+        let cfg = test_config_for_browser(&crate::settings::normalize_site("app.api.example.com"));
+        assert_eq!(
+            notebook_browser_url(&cfg, None, "123").unwrap(),
+            "https://api.example.com/notebook/123"
+        );
+        assert_eq!(
+            notebook_browser_url(&cfg, Some("app.api.example.com"), "123").unwrap(),
+            "https://api.example.com/notebook/123"
+        );
+        assert!(notebook_browser_url(&cfg, Some("https://invalid/path"), "123").is_err());
+        assert!(
+            notebook_browser_url(&test_config_for_browser("invalid/path"), None, "123").is_err()
         );
     }
 

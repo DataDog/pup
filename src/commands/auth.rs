@@ -5,7 +5,7 @@ use crate::config::Config;
 
 /// Helper to run a closure with the storage lock held (non-async to avoid holding lock across await).
 #[cfg(not(target_arch = "wasm32"))]
-fn with_storage<F, R>(f: F) -> Result<R>
+pub(crate) fn with_storage<F, R>(f: F) -> Result<R>
 where
     F: FnOnce(&mut dyn storage::Storage) -> Result<R> + Send,
     R: Send,
@@ -26,7 +26,7 @@ where
 }
 
 #[cfg(target_arch = "wasm32")]
-fn with_storage<F, R>(f: F) -> Result<R>
+pub(crate) fn with_storage<F, R>(f: F) -> Result<R>
 where
     F: FnOnce(&mut dyn storage::Storage) -> Result<R>,
 {

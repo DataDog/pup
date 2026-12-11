@@ -847,12 +847,6 @@ enum Commands {
         #[command(subcommand)]
         action: CaseActions,
     },
-    /// Manage change requests
-    #[command(name = "change-requests")]
-    ChangeManagement {
-        #[command(subcommand)]
-        action: ChangeManagementActions,
-    },
     /// Retrieve change events for an APM service over a time range.
     /// Use to correlate changes with anomalies, performance issues or incidents.
     ///
@@ -6794,52 +6788,6 @@ enum SeatsUserActions {
     },
     /// Unassign seats from users
     Unassign {
-        #[arg(long, help = "JSON file with request body (required)")]
-        file: String,
-    },
-}
-
-// ---- Change Management ----
-#[derive(Subcommand)]
-enum ChangeManagementActions {
-    /// Create a change request
-    Create {
-        #[arg(long, help = "JSON file with request body (required)")]
-        file: String,
-    },
-    /// Get a change request
-    Get { change_request_id: String },
-    /// Update a change request
-    Update {
-        change_request_id: String,
-        #[arg(long, help = "JSON file with request body (required)")]
-        file: String,
-    },
-    /// Create a branch for a change request
-    #[command(name = "create-branch")]
-    CreateBranch {
-        change_request_id: String,
-        #[arg(long, help = "JSON file with request body (required)")]
-        file: String,
-    },
-    /// Manage change request decisions
-    Decisions {
-        #[command(subcommand)]
-        action: ChangeRequestDecisionActions,
-    },
-}
-
-#[derive(Subcommand)]
-enum ChangeRequestDecisionActions {
-    /// Delete a decision
-    Delete {
-        change_request_id: String,
-        decision_id: String,
-    },
-    /// Update a decision
-    Update {
-        change_request_id: String,
-        decision_id: String,
         #[arg(long, help = "JSON file with request body (required)")]
         file: String,
     },
@@ -18998,57 +18946,6 @@ async fn execute_cli(
                 OrgActions::PolicyConfigs { action } => match action {
                     OrgPolicyConfigsActions::List => {
                         commands::organizations::policy_configs_list(&cfg).await?;
-                    }
-                },
-            }
-        }
-        // --- Change Management ---
-        Commands::ChangeManagement { action } => {
-            cfg.validate_auth()?;
-            match action {
-                ChangeManagementActions::Create { file } => {
-                    commands::change_management::create(&cfg, &file).await?;
-                }
-                ChangeManagementActions::Get { change_request_id } => {
-                    commands::change_management::get(&cfg, &change_request_id).await?;
-                }
-                ChangeManagementActions::Update {
-                    change_request_id,
-                    file,
-                } => {
-                    commands::change_management::update(&cfg, &change_request_id, &file).await?;
-                }
-                ChangeManagementActions::CreateBranch {
-                    change_request_id,
-                    file,
-                } => {
-                    commands::change_management::create_branch(&cfg, &change_request_id, &file)
-                        .await?;
-                }
-                ChangeManagementActions::Decisions { action } => match action {
-                    ChangeRequestDecisionActions::Delete {
-                        change_request_id,
-                        decision_id,
-                    } => {
-                        commands::change_management::delete_decision(
-                            &cfg,
-                            &change_request_id,
-                            &decision_id,
-                        )
-                        .await?;
-                    }
-                    ChangeRequestDecisionActions::Update {
-                        change_request_id,
-                        decision_id,
-                        file,
-                    } => {
-                        commands::change_management::update_decision(
-                            &cfg,
-                            &change_request_id,
-                            &decision_id,
-                            &file,
-                        )
-                        .await?;
                     }
                 },
             }

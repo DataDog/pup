@@ -569,4 +569,24 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         operator: Some(Operator::Or),
         permissions: &["data_scanner_read"],
     },
+    RequiredPermission {
+        command: "teams external-permissions delete",
+        operator: Some(Operator::Or),
+        permissions: &["user_access_manage"],
+    },
+    RequiredPermission {
+        command: "teams external-permissions list",
+        operator: Some(Operator::Or),
+        permissions: &["teams_read"],
+    },
+    RequiredPermission {
+        command: "teams external-permissions list-by-source",
+        operator: Some(Operator::Or),
+        permissions: &["teams_read"],
+    },
+    RequiredPermission {
+        command: "teams external-permissions update",
+        operator: Some(Operator::Or),
+        permissions: &["user_access_manage"],
+    },
 ];

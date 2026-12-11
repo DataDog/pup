@@ -1111,8 +1111,23 @@ pub async fn list(
         .await
         .map_err(|e| anyhow::anyhow!("failed to list_sourcemaps: {:?}", e))?;
     let count = resp.data.len();
-    let truncated = page_size.is_some_and(|l| count >= l as usize);
-    let next_action = if truncated {
+    let resp_value = serde_json::to_value(&resp).ok();
+    let next_cursor = resp_value.as_ref().and_then(|v| {
+        v.pointer("/meta/page/next_cursor")?
+            .as_str()
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+    });
+    let has_more = resp_value
+        .as_ref()
+        .and_then(|v| v.pointer("/meta/page/has_more_results")?.as_bool());
+    let truncated = next_cursor.is_some()
+        || has_more.unwrap_or_else(|| page_size.is_some_and(|l| count >= l as usize));
+    let next_action = if let Some(cursor) = next_cursor.as_deref() {
+        Some(format!(
+            "More results available; rerun with --page-after=\"{cursor}\" while keeping the same search mode and filters"
+        ))
+    } else if truncated {
         page_size.map(|l| {
             format!(
                 "Results may be truncated at {l}. Use --page-size={} or narrow the filters",
@@ -1126,6 +1141,7 @@ pub async fn list(
         count: Some(count),
         truncated,
         command: Some("rum sourcemaps list".to_string()),
+        next_cursor,
         next_action,
         ..Default::default()
     };

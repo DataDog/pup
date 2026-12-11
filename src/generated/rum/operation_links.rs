@@ -193,7 +193,7 @@ mod tests {
         let _lock = lock_env().await;
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
-        let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"created_at": "2024-01-15T10:30:00Z", "description": "Confirmed link between checkout_completed and journey-123.", "feature_id": "journey-123", "operation_id": "abc12345-1234-5678-abcd-ef1234567890", "status": "CONFIRMED", "tags": ["team:checkout"], "updated_at": null}, "id": "abc12345-1234-5678-abcd-ef1234567890:journey-123", "type": "strong_links"}], "meta": {"limit": 50, "offset": 0, "total": 1}}"##).await;
+        let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"created_at": "2024-01-15T10:30:00Z", "description": "Confirmed link between checkout_completed and journey-123.", "feature_id": "journey-123", "operation_id": "abc12345-1234-5678-abcd-ef1234567890", "status": "CONFIRMED", "tags": ["team:checkout"]}, "id": "abc12345-1234-5678-abcd-ef1234567890:journey-123", "type": "strong_links"}], "meta": {"limit": 50, "offset": 0, "total": 1}}"##).await;
         let result = super::list(&cfg, None, None, None, None).await;
         assert!(result.is_ok(), "list failed: {:?}", result.err());
         cleanup_env();

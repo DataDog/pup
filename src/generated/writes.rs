@@ -4,6 +4,9 @@
 pub const WRITE_COMMANDS: &[&str] = &[
     "action app-key-registrations register",
     "action app-key-registrations unregister",
+    "action execution-policies create",
+    "action execution-policies delete",
+    "action execution-policies update",
     "authn-mappings create",
     "authn-mappings delete",
     "authn-mappings update",
@@ -39,6 +42,8 @@ pub const WRITE_COMMANDS: &[&str] = &[
     "rum retention-filters update",
     "rum retention-quotas delete",
     "rum retention-quotas upsert",
+    "rum sourcemaps delete",
+    "rum sourcemaps restore",
     "rum teams-ownership batch",
     "rum teams-ownership create",
     "rum teams-ownership delete",

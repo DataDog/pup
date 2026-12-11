@@ -3,7 +3,7 @@
 use anyhow::Result;
 use datadog_api_client::datadogV2::api_rum_teams_ownership::{
     ListTeamsOwnershipMappingsOptionalParams, ListTeamsOwnershipRulesOptionalParams,
-    RumTeamsOwnershipAPI,
+    RUMTeamsOwnershipAPI,
 };
 use datadog_api_client::datadogV2::model::{
     TeamsOwnershipMappingBatchRequest, TeamsOwnershipMappingCreateRequest,
@@ -131,7 +131,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 /// Returns the teams ownership mapping object from the request body when the request is successful.
 pub async fn create(cfg: &Config, file: &str) -> Result<()> {
     let body: TeamsOwnershipMappingCreateRequest = util::read_json_file(file)?;
-    let api = crate::make_api!(RumTeamsOwnershipAPI, cfg);
+    let api = crate::make_api!(RUMTeamsOwnershipAPI, cfg);
     let resp = api
         .create_teams_ownership_mapping(body)
         .await
@@ -148,7 +148,7 @@ pub async fn create(cfg: &Config, file: &str) -> Result<()> {
 /// order as the request.
 pub async fn batch(cfg: &Config, file: &str) -> Result<()> {
     let body: TeamsOwnershipMappingBatchRequest = util::read_json_file(file)?;
-    let api = crate::make_api!(RumTeamsOwnershipAPI, cfg);
+    let api = crate::make_api!(RUMTeamsOwnershipAPI, cfg);
     let resp = api
         .create_teams_ownership_mappings_batch(body)
         .await
@@ -161,7 +161,7 @@ pub async fn batch(cfg: &Config, file: &str) -> Result<()> {
 /// Delete a specific teams ownership mapping from your organization.
 pub async fn delete(cfg: &Config, id: String) -> Result<()> {
     let resource_label = id.to_string();
-    let api = crate::make_api!(RumTeamsOwnershipAPI, cfg);
+    let api = crate::make_api!(RUMTeamsOwnershipAPI, cfg);
     api.delete_teams_ownership_mapping(id)
         .await
         .map_err(|e| anyhow::anyhow!("failed to delete_teams_ownership_mapping: {:?}", e))?;
@@ -172,7 +172,7 @@ pub async fn delete(cfg: &Config, id: String) -> Result<()> {
 ///
 /// Get a specific teams ownership mapping from your organization.
 pub async fn get(cfg: &Config, id: String) -> Result<()> {
-    let api = crate::make_api!(RumTeamsOwnershipAPI, cfg);
+    let api = crate::make_api!(RUMTeamsOwnershipAPI, cfg);
     let resp = api
         .get_teams_ownership_mapping(id)
         .await
@@ -190,7 +190,7 @@ pub async fn list(
     filter_application_id: Option<String>,
     filter_service: Option<String>,
 ) -> Result<()> {
-    let api = crate::make_api!(RumTeamsOwnershipAPI, cfg);
+    let api = crate::make_api!(RUMTeamsOwnershipAPI, cfg);
     let mut params = ListTeamsOwnershipMappingsOptionalParams::default();
     if let Some(v) = filter_view_name {
         let parsed: Vec<String> = v
@@ -253,7 +253,7 @@ pub async fn list_rules(
     filter_application_id: Option<String>,
     filter_service: Option<String>,
 ) -> Result<()> {
-    let api = crate::make_api!(RumTeamsOwnershipAPI, cfg);
+    let api = crate::make_api!(RUMTeamsOwnershipAPI, cfg);
     let mut params = ListTeamsOwnershipRulesOptionalParams::default();
     if let Some(v) = filter_view_name {
         let parsed: Vec<String> = v

@@ -47,6 +47,12 @@ kind:service AND code_locations.repository_id:"github.com/example/checkout-api"
 
 Use `--include <relation>` to return a bounded relationship sample. Each normalized relationship includes `count`, `truncated`, and `sample`. Follow an entity from `sample[].ref` with a concrete-ref query, or query the target kind directly for complete enumeration.
 
+### Multi-hop includes
+
+A dotted include path follows one relation per hop. `--include runtime_downstream_services.owner_teams` expands the services a service calls and then each called service's owner teams. Every segment must be a relation of the kind the previous hop reaches; Pup checks each hop against that kind's live schema before querying. Nested samples appear under `sample[].relationships` and exist only for sampled entities; an entity beyond `--relation-limit` has no nested sample.
+
+UEG traverses at most three hops for most kinds and rejects deeper paths. When a question needs more, query the kind an earlier hop reaches and continue from there. Projections stay per kind across hops: `--fields team=name,handle` applies to every team, at any depth. `--edge-fields <path>=...` selects edge values for the last hop of a path. UEG keys edge selections by the kind and relation they start from, so the same relation at two depths shares one selection.
+
 ## Boolean logic
 
 Operators are uppercase. Parenthesize alternatives beneath a shared result scope:
@@ -78,13 +84,13 @@ Simple identifiers can remain bare: `owner:payments`.
 | --- | --- |
 | `--field name,owner` | Returned attributes; repeatable or comma-delimited |
 | `--fields team=name,handle` | Override fields for an included kind; repeatable; applies to every entity of that kind |
-| `--edge-fields runtime_downstream_services=requests_count,error_rate` | Select attributes of an included relationship, returned in `sample[].edge_fields` |
-| `--include owner_teams` | Expanded declared relations; repeatable or comma-delimited |
+| `--edge-fields runtime_downstream_services=requests_count,error_rate` | Select attributes of an included relationship, returned in `sample[].edge_fields`; the key is an include path |
+| `--include owner_teams` | Expanded declared relations; repeatable or comma-delimited; dotted paths such as `owner_teams.users` follow further hops |
 | `--order-by field:asc` | Sort; repeatable or comma-delimited |
 | `--limit 25` | Result page size, 1–100; default 25 |
 | `--max-results 500` | Opt in to successive pages up to 1–10000 entities; conflicts with `--raw` |
 | `--cursor <cursor>` | Continue the same query from `page.next_cursor` |
-| `--relation-limit 25` | Client-side output sample cap, 1–100; default 25; does not limit backend expansion |
+| `--relation-limit 25` | Client-side output sample cap per relationship and depth, 1–500; default 25; does not limit backend expansion |
 | `--timeseries-interval 24h` | Lookback for calculated time-window fields; default 1h |
 | `--from <time> --to <time>` | Explicit measurement window; conflicts with relative lookback; accepts RFC3339, Unix timestamps, or Pup relative times |
 | `--scope env=prod` | Scope supported properties of the result kind; repeatable; discover names in field scopes |
@@ -97,8 +103,8 @@ Request only the fields and relations needed to answer the question. Start with 
 
 `--fields service=...` can also select the result kind; use it or `--field`, not
 both for that kind. Projections are per kind, so a service-to-service include
-shares the service field selection. Edge selections require the matching
-`--include`. The current HTTP kind schema does not list edge fields; use verified
+shares the service field selection. Edge selections require an `--include` that
+expands their path. The current HTTP kind schema does not list edge fields; use verified
 fields for the deployed API and check that the requested values were returned.
 
 Pup validates explicit entity fields when live schema is available; typos fail

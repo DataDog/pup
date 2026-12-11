@@ -6065,10 +6065,13 @@ struct IdpEntityRequestOptions {
     /// Fields for a kind: <kind>=<field>,<field> (repeatable; shared by all entities of that kind)
     #[arg(long)]
     fields: Vec<String>,
-    /// Edge measurements: <included-relation>=<field>,<field> (repeatable)
+    /// Fields pup chose for a kind on an earlier page: <kind>=<field>,<field> (repeatable; set by next_request; not validated)
+    #[arg(long, hide = true)]
+    generated_fields: Vec<String>,
+    /// Edge measurements: <include-path>=<field>,<field> (repeatable)
     #[arg(long)]
     edge_fields: Vec<String>,
-    /// Relations to expand (comma-separated or repeated)
+    /// Relations to expand; dotted paths such as owner_teams.users follow further hops (comma-separated or repeated)
     #[arg(long, value_delimiter = ',')]
     include: Vec<String>,
     /// Sort expression <field>[:asc|desc] (comma-separated or repeated)
@@ -6101,7 +6104,7 @@ struct IdpEntityRequestOptions {
     /// Property scope <name>=<value> (repeatable; does not scope all relations)
     #[arg(long)]
     scope: Vec<String>,
-    /// Maximum related entities displayed per relation (1-100; does not limit server work)
+    /// Maximum related entities displayed per relation (1-500; does not limit server work)
     #[arg(long, default_value_t = 25)]
     relation_limit: usize,
     /// Include experimental kinds, fields, and relations (honored only for Datadog dogfooding orgs)
@@ -6118,6 +6121,7 @@ impl IdpEntityRequestOptions {
             query,
             fields: self.field,
             fields_by_kind: self.fields,
+            generated_fields: self.generated_fields,
             edge_fields: self.edge_fields,
             include: self.include,
             order_by: self.order_by,
@@ -6195,7 +6199,9 @@ enum IdpEntitiesActions {
     /// kind, for example: kind:service AND (owner:idp OR team:idp).
     ///
     /// Use --field for returned attributes and --include only for relations.
-    /// Discover valid names with `pup idp kinds describe <kind>`.
+    /// A dotted include path follows further hops: owner_teams.users expands each
+    /// owner team and then its users. Discover valid names with
+    /// `pup idp kinds describe <kind>`.
     /// Results are normalized for agents by default; use --raw for the original
     /// JSON:API response. Continue manually with --cursor, or use --max-results
     /// to fetch a bounded inventory across pages.
@@ -6204,6 +6210,8 @@ enum IdpEntitiesActions {
     ///   pup idp entities query 'kind:service AND owner:payments'
     ///   pup idp entities query 'kind:service AND name:*catalog*' --field name,owner,contacts
     ///   pup idp entities query 'kind:team AND name:idp' --include users,owned_services
+    ///   pup idp entities query 'kind:service AND name:checkout' \
+    ///     --include runtime_downstream_services.owner_teams --relation-limit 10
     ///   pup idp entities query 'kind:incident AND state:active' --timeseries-interval 24h
     #[command(verbatim_doc_comment)]
     Query {

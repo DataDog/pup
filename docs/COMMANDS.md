@@ -172,6 +172,10 @@ pup idp entities query 'kind:service AND owner:payments' \
   --field name,owner,contacts,service_health_status \
   --include owner_teams,systems
 
+# Follow further hops with a dotted include path.
+pup idp entities query 'kind:service AND name:checkout' \
+  --include runtime_downstream_services.owner_teams --relation-limit 10
+
 # Use scoped convenience wrappers when the kind is already known.
 pup idp entities list --filter-kind=service \
   --field name,owner,contacts
@@ -188,8 +192,11 @@ alternatives below a shared kind instead, for example
 `kind:service AND (owner:idp OR team:idp)`. The scoped `list` and `search`
 commands build that kind scope from `--filter-kind`; `search` wraps `--query`
 in parentheses so `OR` alternatives cannot escape the kind. `--field` selects
-attributes and `--include` expands relations. Output is normalized and bounded
-for agents by default; pass `--raw` for the original JSON:API response.
+attributes and `--include` expands relations; a dotted path such as
+`owner_teams.users` follows further hops (UEG traverses up to three for most
+kinds), with nested samples under `sample[].relationships`. Output is
+normalized and bounded for agents by default; pass `--raw` for the original
+JSON:API response.
 UEG hides kinds, fields, and relations it marks experimental; the `kinds` and
 `entities` commands send UEG's opt-in with `--experimental`, which UEG honors
 only for Datadog dogfooding organizations.

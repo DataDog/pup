@@ -6,13 +6,13 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::entity_kinds::{
-    default_fields_from_schema, fetch_kind, kind_request_error, validate_fields,
-    validate_includes_against_kind, validate_kind_name, EXPERIMENTAL_QUERY,
+    default_fields_from_schema, fetch_kind, include_relation, kind_request_error, validate_fields,
+    validate_kind_name, EXPERIMENTAL_QUERY,
 };
 use super::entity_types::{
-    EntitiesResponse, EntityIdentity, EntityResource, NextRequest, NormalizedEntitiesResponse,
-    NormalizedEntity, NormalizedPage, QueryEcho, RelatedEntity, RelationshipSummary,
-    ResourceIdentifier, ServerPageWarnings,
+    EntitiesResponse, EntityIdentity, EntityRelationship, EntityResource, KindResource,
+    NextRequest, NormalizedEntitiesResponse, NormalizedEntity, NormalizedPage, QueryEcho,
+    RelatedEntity, RelationshipSummary, ResourceIdentifier, ServerPageWarnings,
 };
 use crate::config::Config;
 use crate::formatter;
@@ -20,7 +20,7 @@ use crate::raw_client;
 
 pub(super) const ENTITIES_PATH: &str = "/api/v2/idp/entity_graph/entities";
 pub(super) const MAX_PAGE_LIMIT: usize = 100;
-const MAX_RELATION_LIMIT: usize = 100;
+const MAX_RELATION_LIMIT: usize = 500;
 const MAX_RESULTS: usize = 10_000;
 
 #[derive(Debug, Clone)]
@@ -28,6 +28,7 @@ pub struct EntityQueryOptions {
     pub query: String,
     pub fields: Vec<String>,
     pub fields_by_kind: Vec<String>,
+    pub generated_fields: Vec<String>,
     pub edge_fields: Vec<String>,
     pub include: Vec<String>,
     pub order_by: Vec<String>,
@@ -52,6 +53,9 @@ struct NormalizedQueryOptions {
     fields: Vec<String>,
     explicit_fields: bool,
     fields_by_kind: BTreeMap<String, Vec<String>>,
+    /// The fields that pup chose for each kind on an earlier page. Pup sends
+    /// them without validation, and validates only the fields the caller chose.
+    generated_fields: BTreeMap<String, Vec<String>>,
     edge_fields: BTreeMap<String, Vec<String>>,
     include: Vec<String>,
     order_by: Vec<String>,
@@ -65,6 +69,37 @@ struct NormalizedQueryOptions {
     relation_limit: usize,
     experimental: bool,
     raw: bool,
+}
+
+impl NormalizedQueryOptions {
+    /// The fields requested for the result kind: the ones pup chose on an
+    /// earlier page, then the caller's.
+    fn result_fields(&self) -> Vec<String> {
+        merge_fields(self.generated_fields.get(&self.kind), &self.fields)
+    }
+
+    /// The fields requested for each related kind, merged the same way.
+    fn related_fields(&self) -> BTreeMap<String, Vec<String>> {
+        let mut related: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (kind, fields) in self.generated_fields.iter().chain(&self.fields_by_kind) {
+            if *kind != self.kind {
+                let merged = merge_fields(related.get(kind), fields);
+                related.insert(kind.clone(), merged);
+            }
+        }
+        related
+    }
+
+    /// The fields of `kind` that the caller chose.
+    fn chosen_fields(&self, kind: &str) -> &[String] {
+        if kind != self.kind {
+            self.fields_by_kind.get(kind).map_or(&[], Vec::as_slice)
+        } else if self.explicit_fields {
+            &self.fields
+        } else {
+            &[]
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -96,9 +131,9 @@ pub fn build_scoped_query(kind: &str, filter: Option<&str>) -> Result<String> {
 pub async fn query_entities(cfg: &Config, options: EntityQueryOptions) -> Result<()> {
     let mut options = normalize_options(options)?;
     let mut warnings = Vec::new();
-    let relation_target_kinds = prepare_query(cfg, &mut options, &mut warnings).await?;
+    let hops = prepare_query(cfg, &mut options, &mut warnings).await?;
 
-    let query_pairs = entity_query_params(&options, &relation_target_kinds);
+    let query_pairs = entity_query_params(&options, &hops);
     if options.raw {
         let raw = fetch_entity_page(cfg, &options, &query_pairs).await?;
         for warning in &warnings {
@@ -123,7 +158,7 @@ pub async fn query_entities(cfg: &Config, options: EntityQueryOptions) -> Result
         .page
         .next_cursor
         .as_ref()
-        .map(|cursor| next_request(cfg, &options, &query_pairs, cursor));
+        .map(|cursor| next_request(cfg, &options, &query_pairs, &hops, cursor));
     // Carried in metadata so it survives a --jq filter that drops next_request.
     let next_action = normalized.next_request.as_ref().map(|request| {
         format!(
@@ -155,14 +190,24 @@ async fn fetch_entity_page(
         .collect();
     raw_client::raw_get(cfg, ENTITIES_PATH, &refs)
         .await
-        .map_err(|error| {
-            kind_request_error(
-                error,
-                "failed to query Datadog entities",
-                &options.kind,
-                options.experimental,
-            )
-        })
+        .map_err(|error| entity_request_error(error, options))
+}
+
+fn entity_request_error(error: anyhow::Error, options: &NormalizedQueryOptions) -> anyhow::Error {
+    let include_too_deep = error
+        .downcast_ref::<raw_client::HttpError>()
+        .is_some_and(|error| error.status == 400 && error.body.contains("relations deep"));
+    if include_too_deep {
+        return error.context(
+            "failed to query Datadog entities: UEG limits how many relation hops one query traverses. Query the kind an earlier hop reaches, then --include the remaining hops from there",
+        );
+    }
+    kind_request_error(
+        error,
+        "failed to query Datadog entities",
+        &options.kind,
+        options.experimental,
+    )
 }
 
 async fn fetch_normalized_pages(
@@ -177,6 +222,7 @@ async fn fetch_normalized_pages(
     if let Some(cursor) = &cursor {
         seen_cursors.insert(cursor.clone());
     }
+    let mut nested: BTreeMap<String, NestedCoverage> = BTreeMap::new();
     loop {
         let collected = combined.as_ref().map_or(0, |result| result.count);
         let page_limit = options.limit.min(budget - collected);
@@ -204,7 +250,13 @@ async fn fetch_normalized_pages(
                 }
             }
         }
-        let page = normalize_entities_response(options, response);
+        let (page, page_nested) = normalize_page(options, response);
+        for (path, coverage) in page_nested {
+            let total = nested.entry(path).or_default();
+            total.sources += coverage.sources;
+            total.missing += coverage.missing;
+            total.truncated += coverage.truncated;
+        }
         if let Some(result) = &mut combined {
             result.results.extend(page.results);
             result.count = result.results.len();
@@ -234,7 +286,11 @@ async fn fetch_normalized_pages(
         } else {
             continue;
         };
-        return Ok(combined.expect("first page initialized"));
+        let mut combined = combined.expect("first page initialized");
+        combined
+            .warnings
+            .extend(nested_coverage_warnings(&nested, options.relation_limit));
+        return Ok(combined);
     }
 }
 
@@ -266,20 +322,23 @@ fn normalize_options(options: EntityQueryOptions) -> Result<NormalizedQueryOptio
         }
         fields = kind_fields;
     }
+    let generated_fields = parse_field_selections(options.generated_fields, "generated-fields")?;
     let explicit_fields = !fields.is_empty();
-    let fields = if fields.is_empty() {
+    let fields = if !fields.is_empty() {
+        fields
+    } else if let Some(generated) = generated_fields.get(&kind) {
+        generated.clone()
+    } else {
         default_fields_for_kind(&kind)
             .iter()
             .map(|field| (*field).to_string())
             .collect()
-    } else {
-        fields
     };
 
-    let include = clean_strings(options.include);
-    for relation in edge_fields.keys() {
-        if !include.contains(relation) {
-            bail!("--edge-fields {relation}=... requires --include {relation}");
+    let include = normalize_include_paths(options.include)?;
+    for path in edge_fields.keys() {
+        if !expands_path(&include, path) {
+            bail!("--edge-fields {path}=... requires --include {path}");
         }
     }
     if !fields_by_kind.is_empty() && include.is_empty() {
@@ -291,6 +350,7 @@ fn normalize_options(options: EntityQueryOptions) -> Result<NormalizedQueryOptio
         fields,
         explicit_fields,
         fields_by_kind,
+        generated_fields,
         edge_fields,
         include,
         order_by: normalize_order_by(options.order_by)?,
@@ -471,6 +531,25 @@ pub(super) fn normalize_order_by(values: Vec<String>) -> Result<Vec<String>> {
         .collect()
 }
 
+/// Clean `--include` paths. A path names one relation per hop, separated by
+/// dots: `owner_teams.users` expands each owner team and then its users.
+fn normalize_include_paths(values: Vec<String>) -> Result<Vec<String>> {
+    let paths = clean_strings(values);
+    if let Some(path) = paths.iter().find(|path| path.split('.').any(str::is_empty)) {
+        bail!("invalid --include {path:?}: name one relation per hop, separated by single dots, as in owner_teams.users");
+    }
+    Ok(paths)
+}
+
+/// Whether `include` expands `path`. A path also expands each of its prefixes.
+fn expands_path(include: &[String], path: &str) -> bool {
+    include.iter().any(|candidate| {
+        candidate
+            .strip_prefix(path)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
+}
+
 fn clean_strings(values: Vec<String>) -> Vec<String> {
     values
         .into_iter()
@@ -479,11 +558,22 @@ fn clean_strings(values: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// One relation hop of an include path.
+#[derive(Debug, Clone, PartialEq)]
+struct IncludeHop {
+    /// The include path up to and including this hop, as in `owner_teams.users`.
+    path: String,
+    source_kind: String,
+    relation: String,
+    /// Unknown without a live schema, and for relations that target several kinds.
+    target_kind: Option<String>,
+}
+
 async fn prepare_query(
     cfg: &Config,
     options: &mut NormalizedQueryOptions,
     warnings: &mut Vec<String>,
-) -> Result<Vec<String>> {
+) -> Result<Vec<IncludeHop>> {
     if options.scopes.is_empty()
         && options.include.is_empty()
         && !options.explicit_fields
@@ -496,9 +586,21 @@ async fn prepare_query(
             "Live schema for {:?} was unavailable; fields, relations, and scopes could not be validated.",
             options.kind
         ));
-        return Ok(Vec::new());
+        let hops = first_hops(options);
+        validate_edge_field_paths(options, &hops)?;
+        return Ok(hops);
     };
-    validate_includes_against_kind(&options.kind, &options.include, &schema)?;
+    let mut schemas = HashMap::from([(options.kind.clone(), Some(schema.clone()))]);
+    let hops = resolve_include_paths(
+        cfg,
+        &options.kind,
+        &options.include,
+        options.experimental,
+        &mut schemas,
+        warnings,
+    )
+    .await?;
+    validate_edge_field_paths(options, &hops)?;
     for scope in options.scopes.keys() {
         if !schema.attributes.attribute_types.values().any(|field| {
             field.scopes.iter().any(|declared| {
@@ -513,40 +615,173 @@ async fn prepare_query(
         && options
             .include
             .iter()
+            .flat_map(|path| path.split('.'))
             .any(|relation| relation.starts_with("runtime_"))
     {
         warnings.push("Property scopes do not establish environment isolation of runtime dependency edges; current runtime edge aggregates are org-wide.".into());
     }
     if options.explicit_fields {
         validate_fields(&options.kind, &options.fields, &schema)?;
-    } else if !schema.attributes.attribute_types.is_empty() {
+    } else if !options.generated_fields.contains_key(&options.kind)
+        && !schema.attributes.attribute_types.is_empty()
+    {
         options.fields = default_fields_from_schema(&schema);
     }
-    let target_kinds: Vec<String> = options
-        .include
+    let target_kinds: Vec<&str> = hops
         .iter()
-        .filter_map(|relation| schema.attributes.relations.get(relation))
-        .map(|relation| relation.target_kind.trim())
-        .filter(|kind| !kind.is_empty())
-        .map(str::to_string)
+        .filter_map(|hop| hop.target_kind.as_deref())
         .collect();
+    // A projection can target an unresolved hop, which UEG validates instead.
+    let all_targets_known = options.include.iter().all(|path| {
+        hops.iter()
+            .any(|hop| hop.path == *path && hop.target_kind.is_some())
+    });
     for (kind, fields) in &options.fields_by_kind {
-        if !target_kinds.contains(kind) {
+        if all_targets_known && !target_kinds.contains(&kind.as_str()) {
             bail!("--fields {kind}=... does not target any expanded relation; inspect `pup idp kinds describe {}`", options.kind);
         }
-        match fetch_kind(cfg, kind, options.experimental).await {
-            Ok(schema) => validate_fields(kind, fields, &schema)?,
-            Err(_) => warnings.push(format!(
+        match cached_kind(cfg, &mut schemas, kind, options.experimental).await {
+            Some(schema) => validate_fields(kind, fields, schema)?,
+            None => warnings.push(format!(
                 "Live schema for {kind:?} was unavailable; related fields could not be validated."
             )),
         }
     }
-    Ok(target_kinds)
+    Ok(hops)
+}
+
+/// The first hop of each include path, which starts from the result kind. The
+/// kinds later hops start from are unknown without the live schema.
+fn first_hops(options: &NormalizedQueryOptions) -> Vec<IncludeHop> {
+    let mut hops: Vec<IncludeHop> = Vec::new();
+    for path in &options.include {
+        let relation = path
+            .split_once('.')
+            .map_or(path.as_str(), |(first, _)| first);
+        if hops.iter().all(|hop| hop.path != relation) {
+            hops.push(IncludeHop {
+                path: relation.into(),
+                source_kind: options.kind.clone(),
+                relation: relation.into(),
+                target_kind: None,
+            });
+        }
+    }
+    hops
+}
+
+/// Resolve each hop of the include paths against the live schema of the kind
+/// it starts from. A hop without an available schema, or after a relation that
+/// targets several kinds, ends that path's validation with a warning; UEG still
+/// validates the rest.
+async fn resolve_include_paths(
+    cfg: &Config,
+    root_kind: &str,
+    include: &[String],
+    experimental: bool,
+    schemas: &mut HashMap<String, Option<KindResource>>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<IncludeHop>> {
+    let mut hops: Vec<IncludeHop> = Vec::new();
+    for path in include {
+        let mut kind = root_kind.to_string();
+        let mut prefix = String::new();
+        for relation in path.split('.') {
+            if !prefix.is_empty() {
+                prefix.push('.');
+            }
+            prefix.push_str(relation);
+            let resolved = hops
+                .iter()
+                .find(|hop| hop.path == prefix)
+                .map(|hop| hop.target_kind.clone());
+            let target_kind = match resolved {
+                Some(target_kind) => target_kind,
+                None => {
+                    let Some(schema) = cached_kind(cfg, schemas, &kind, experimental).await else {
+                        warnings.push(format!(
+                            "Live schema for {kind:?} was unavailable; --include {path:?} could not be validated from {relation:?} on."
+                        ));
+                        break;
+                    };
+                    let target = include_relation(path, &kind, relation, schema)?
+                        .target_kind
+                        .trim();
+                    let target_kind = (!target.is_empty()).then(|| target.to_string());
+                    hops.push(IncludeHop {
+                        path: prefix.clone(),
+                        source_kind: kind.clone(),
+                        relation: relation.into(),
+                        target_kind: target_kind.clone(),
+                    });
+                    target_kind
+                }
+            };
+            let Some(target_kind) = target_kind else {
+                if prefix != *path {
+                    warnings.push(format!(
+                        "Relation {prefix:?} has no single target kind; the rest of --include {path:?} could not be validated."
+                    ));
+                }
+                break;
+            };
+            kind = target_kind;
+        }
+    }
+    Ok(hops)
+}
+
+async fn cached_kind<'a>(
+    cfg: &Config,
+    schemas: &'a mut HashMap<String, Option<KindResource>>,
+    kind: &str,
+    experimental: bool,
+) -> Option<&'a KindResource> {
+    if !schemas.contains_key(kind) {
+        let schema = fetch_kind(cfg, kind, experimental).await.ok();
+        schemas.insert(kind.to_string(), schema);
+    }
+    schemas.get(kind).and_then(Option::as_ref)
+}
+
+/// UEG selects edge fields by the kind a relation starts from, so the last hop
+/// of each `--edge-fields` path must be resolved.
+fn validate_edge_field_paths(options: &NormalizedQueryOptions, hops: &[IncludeHop]) -> Result<()> {
+    for path in options.edge_fields.keys() {
+        if !hops.iter().any(|hop| &hop.path == path) {
+            bail!("--edge-fields {path}=... cannot be sent: the kind that the last hop of {path:?} starts from could not be resolved from the live schema");
+        }
+    }
+    Ok(())
+}
+
+/// Edge field selections keyed as UEG expects them, `<source kind>.<relation>`.
+/// UEG applies one to that relation at every depth, so paths that end in the
+/// same relation of the same kind share theirs.
+fn edge_field_selections(
+    options: &NormalizedQueryOptions,
+    hops: &[IncludeHop],
+) -> BTreeMap<String, Vec<String>> {
+    let mut selections: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (path, fields) in &options.edge_fields {
+        let Some(hop) = hops.iter().find(|hop| &hop.path == path) else {
+            continue;
+        };
+        let selected = selections
+            .entry(format!("{}.{}", hop.source_kind, hop.relation))
+            .or_default();
+        for field in fields {
+            if !selected.contains(field) {
+                selected.push(field.clone());
+            }
+        }
+    }
+    selections
 }
 
 fn entity_query_params(
     options: &NormalizedQueryOptions,
-    relation_target_kinds: &[String],
+    hops: &[IncludeHop],
 ) -> Vec<(String, String)> {
     let mut params = vec![
         ("query".into(), options.query.clone()),
@@ -573,22 +808,17 @@ fn entity_query_params(
     if !options.include.is_empty() {
         params.push(("include".into(), options.include.join(",")));
     }
-    if !options.fields.is_empty() {
-        params.push((
-            format!("fields[{}]", options.kind),
-            options.fields.join(","),
-        ));
+    let fields = options.result_fields();
+    if !fields.is_empty() {
+        params.push((format!("fields[{}]", options.kind), fields.join(",")));
     }
-    for (kind, fields) in &options.fields_by_kind {
+    for (kind, fields) in options.related_fields() {
         params.push((format!("fields[{kind}]"), fields.join(",")));
     }
-    for (relation, fields) in &options.edge_fields {
-        params.push((
-            format!("fields[{}.{relation}]", options.kind),
-            fields.join(","),
-        ));
+    for (key, fields) in edge_field_selections(options, hops) {
+        params.push((format!("fields[{key}]"), fields.join(",")));
     }
-    add_required_included_fields(&mut params, options, relation_target_kinds);
+    add_required_included_fields(&mut params, hops);
     if !options.order_by.is_empty() {
         params.push(("order_by".into(), options.order_by.join(",")));
     }
@@ -605,12 +835,29 @@ fn entity_query_params(
     params
 }
 
+/// The fields that an earlier page generated for a kind, then the caller's
+/// additions.
+fn merge_fields(generated: Option<&Vec<String>>, chosen: &[String]) -> Vec<String> {
+    let mut fields = generated.cloned().unwrap_or_default();
+    for field in chosen {
+        if !fields.contains(field) {
+            fields.push(field.clone());
+        }
+    }
+    fields
+}
+
 fn next_request(
     cfg: &Config,
     options: &NormalizedQueryOptions,
     params: &[(String, String)],
+    hops: &[IncludeHop],
     cursor: &str,
 ) -> NextRequest {
+    let edge_keys: Vec<String> = edge_field_selections(options, hops)
+        .into_keys()
+        .map(|key| format!("fields[{key}]"))
+        .collect();
     let mut args = vec!["--read-only".into()];
     if let Some(org) = &cfg.org {
         args.extend(["--org".into(), org.clone()]);
@@ -634,21 +881,34 @@ fn next_request(
     if !options.include.is_empty() {
         add("--include", options.include.join(","));
     }
+    let mut generated = Vec::new();
     for (key, value) in params {
-        if let Some(kind) = key
+        if edge_keys.contains(key) {
+            continue;
+        }
+        let Some(kind) = key
             .strip_prefix("fields[")
             .and_then(|key| key.strip_suffix(']'))
-        {
-            if let Some(relation) = options
-                .edge_fields
-                .keys()
-                .find(|relation| format!("{}.{relation}", options.kind) == kind)
-            {
-                add("--edge-fields", format!("{relation}={value}"));
-            } else {
-                add("--fields", format!("{kind}={value}"));
-            }
+        else {
+            continue;
+        };
+        // The replay validates the caller's fields, but not the ones pup chose.
+        let chosen = options.chosen_fields(kind);
+        let (caller, pup): (Vec<&str>, Vec<&str>) = value
+            .split(',')
+            .partition(|field| chosen.iter().any(|chosen| chosen == field));
+        if !caller.is_empty() {
+            add("--fields", format!("{kind}={}", caller.join(",")));
         }
+        if !pup.is_empty() {
+            generated.push(format!("{kind}={}", pup.join(",")));
+        }
+    }
+    for value in generated {
+        add("--generated-fields", value);
+    }
+    for (path, fields) in &options.edge_fields {
+        add("--edge-fields", format!("{path}={}", fields.join(",")));
     }
     if let Some(past) = &options.time.past {
         add("--timeseries-interval", past.clone());
@@ -681,30 +941,26 @@ fn next_request(
     NextRequest { args }
 }
 
-fn add_required_included_fields(
-    params: &mut Vec<(String, String)>,
-    options: &NormalizedQueryOptions,
-    relation_target_kinds: &[String],
-) {
-    let mut kinds = relation_target_kinds.to_vec();
+fn add_required_included_fields(params: &mut Vec<(String, String)>, hops: &[IncludeHop]) {
+    let mut kinds: Vec<&str> = hops
+        .iter()
+        .filter_map(|hop| hop.target_kind.as_deref())
+        .collect();
     kinds.extend(
-        options
-            .include
-            .iter()
-            .filter_map(|relation| required_included_field_kind(&options.kind, relation))
-            .map(str::to_string),
+        hops.iter()
+            .filter_map(|hop| required_included_field_kind(&hop.source_kind, &hop.relation)),
     );
     kinds.sort_unstable();
     kinds.dedup();
     for kind in kinds {
-        if !has_specific_default_fields(&kind) {
+        if !has_specific_default_fields(kind) {
             continue;
         }
         let key = format!("fields[{kind}]");
         if params.iter().any(|(existing, _)| existing == &key) {
             continue;
         }
-        params.push((key, default_fields_for_kind(&kind).join(",")));
+        params.push((key, default_fields_for_kind(kind).join(",")));
     }
 }
 
@@ -732,41 +988,59 @@ fn required_included_field_kind(kind: &str, relation: &str) -> Option<&'static s
     }
 }
 
+/// One page with all of its warnings, as the tests read a single page.
+#[cfg(test)]
 fn normalize_entities_response(
     options: &NormalizedQueryOptions,
     response: EntitiesResponse,
 ) -> NormalizedEntitiesResponse {
-    let included: HashMap<String, EntityResource> = response
+    let (mut page, nested) = normalize_page(options, response);
+    page.warnings
+        .extend(nested_coverage_warnings(&nested, options.relation_limit));
+    page
+}
+
+/// Normalize one page. Nested coverage is returned separately, so that a query
+/// over several pages reports it once.
+fn normalize_page(
+    options: &NormalizedQueryOptions,
+    response: EntitiesResponse,
+) -> (NormalizedEntitiesResponse, BTreeMap<String, NestedCoverage>) {
+    let mut included: HashMap<String, EntityResource> = response
         .included
         .into_iter()
         .map(|entity| (entity_key(&entity.kind, &entity.id), entity))
         .collect();
-    let mut warnings = Vec::new();
+    // A compound document holds each resource once, so a related entity that is
+    // also a result can appear only in `data`.
+    for entity in &response.data {
+        included
+            .entry(entity_key(&entity.kind, &entity.id))
+            .or_insert_with(|| entity.clone());
+    }
+    let tree = IncludeTree::new(&options.include);
+    let mut normalizer = RelationshipNormalizer {
+        included: &included,
+        relation_limit: options.relation_limit,
+        warnings: Vec::new(),
+        nested: BTreeMap::new(),
+    };
     let results = response
         .data
         .into_iter()
-        .map(|entity| {
-            for relation in &options.include {
-                if !entity.relationships.contains_key(relation) {
-                    warnings.push(format!(
-                        "Requested relationship {relation:?} on {} was not returned; absence does not establish that no related entities exist.",
-                        entity.id
-                    ));
-                }
-            }
-            normalize_entity(entity, &included, options.relation_limit, &mut warnings)
-        })
+        .map(|entity| normalizer.entity(entity, &tree))
         .collect::<Vec<_>>();
+    let (warnings, nested) = normalizer.finish();
     let next_cursor =
         (!response.meta.page.next_cursor.is_empty()).then_some(response.meta.page.next_cursor);
 
-    NormalizedEntitiesResponse {
+    let normalized = NormalizedEntitiesResponse {
         query: QueryEcho {
             query: options.query.clone(),
             inferred_kind: options.kind.clone(),
             include: options.include.clone(),
-            fields: options.fields.clone(),
-            fields_by_kind: options.fields_by_kind.clone(),
+            fields: options.result_fields(),
+            fields_by_kind: options.related_fields(),
             edge_fields: options.edge_fields.clone(),
             timeseries_interval: options.time.past.clone(),
             from: options.time.start,
@@ -798,65 +1072,195 @@ fn normalize_entities_response(
         server_warnings: response.meta.warnings,
         additional_page_warnings: Vec::new(),
         next_request: None,
+    };
+    (normalized, nested)
+}
+
+/// Include paths merged into a tree of relation names, in request order.
+#[derive(Debug, Default)]
+struct IncludeTree {
+    relations: Vec<(String, IncludeTree)>,
+}
+
+impl IncludeTree {
+    fn new(paths: &[String]) -> Self {
+        let mut tree = Self::default();
+        for path in paths {
+            let mut level = &mut tree;
+            for relation in path.split('.') {
+                let index = match level
+                    .relations
+                    .iter()
+                    .position(|(name, _)| name == relation)
+                {
+                    Some(index) => index,
+                    None => {
+                        level
+                            .relations
+                            .push((relation.to_string(), Self::default()));
+                        level.relations.len() - 1
+                    }
+                };
+                level = &mut level.relations[index].1;
+            }
+        }
+        tree
     }
 }
 
-fn normalize_entity(
-    entity: EntityResource,
-    included: &HashMap<String, EntityResource>,
+/// How a nested include path was returned across the sampled entities it
+/// starts from, reported once per path rather than once per entity.
+#[derive(Debug, Default)]
+struct NestedCoverage {
+    sources: usize,
+    missing: usize,
+    truncated: usize,
+}
+
+/// Builds relationship samples by following the include tree through the
+/// `included` entities of one response page.
+struct RelationshipNormalizer<'a> {
+    included: &'a HashMap<String, EntityResource>,
     relation_limit: usize,
-    warnings: &mut Vec<String>,
-) -> NormalizedEntity {
-    let identity = entity_identity(&entity, false);
-    let relationships = entity
-        .relationships
-        .iter()
-        .filter_map(|(name, relation)| {
-            let identifiers = match try_parse_relationship_data(&relation.data) {
-                Ok(identifiers) => identifiers,
-                Err(_) => {
-                    warnings.push(format!(
-                        "Relationship {name:?} on {} could not be decoded; its contents are unknown.",
-                        identity.entity_ref
-                    ));
-                    return None;
-                }
+    warnings: Vec<String>,
+    nested: BTreeMap<String, NestedCoverage>,
+}
+
+impl RelationshipNormalizer<'_> {
+    fn entity(&mut self, entity: EntityResource, tree: &IncludeTree) -> NormalizedEntity {
+        let identity = entity_identity(&entity, false);
+        // Without --include, keep the relationships that UEG returned.
+        let returned = tree.relations.is_empty().then(|| IncludeTree {
+            relations: entity
+                .relationships
+                .keys()
+                .map(|name| (name.clone(), IncludeTree::default()))
+                .collect(),
+        });
+        let tree = returned.as_ref().unwrap_or(tree);
+        let relationships =
+            self.relationships(&identity.entity_ref, &entity.relationships, "", tree);
+        NormalizedEntity {
+            entity: identity,
+            fields: entity.attributes,
+            relationships,
+        }
+    }
+
+    /// Summarize the relations `tree` names on one entity, whose include path
+    /// is `parent` (empty for a result entity).
+    fn relationships(
+        &mut self,
+        entity_ref: &str,
+        relationships: &BTreeMap<String, EntityRelationship>,
+        parent: &str,
+        tree: &IncludeTree,
+    ) -> BTreeMap<String, RelationshipSummary> {
+        let mut summaries = BTreeMap::new();
+        for (name, children) in &tree.relations {
+            let path = if parent.is_empty() {
+                name.clone()
+            } else {
+                format!("{parent}.{name}")
             };
-            let truncated = identifiers.len() > relation_limit;
+            if !parent.is_empty() {
+                self.nested.entry(path.clone()).or_default().sources += 1;
+            }
+            let Some(relation) = relationships.get(name) else {
+                if parent.is_empty() {
+                    self.warnings.push(format!(
+                        "Requested relationship {name:?} on {entity_ref} was not returned; absence does not establish that no related entities exist."
+                    ));
+                } else {
+                    self.nested.entry(path).or_default().missing += 1;
+                }
+                continue;
+            };
+            let Ok(identifiers) = try_parse_relationship_data(&relation.data) else {
+                self.warnings.push(format!(
+                    "Relationship {path:?} on {entity_ref} could not be decoded; its contents are unknown."
+                ));
+                continue;
+            };
+            let truncated = identifiers.len() > self.relation_limit;
+            if truncated && parent.is_empty() {
+                self.warnings.push(format!(
+                    "Relationship {name:?} on {entity_ref} has {} entities; sample limited to {}. Re-query that relation more narrowly if needed.",
+                    identifiers.len(),
+                    self.relation_limit
+                ));
+            } else if truncated {
+                self.nested.entry(path.clone()).or_default().truncated += 1;
+            }
             let sample = identifiers
                 .iter()
-                .take(relation_limit)
-                .map(|identifier| RelatedEntity {
-                    entity: included
-                        .get(&entity_key(&identifier.kind, &identifier.id))
-                        .map(|related| entity_identity(related, true))
-                        .unwrap_or_else(|| identifier_identity(identifier)),
-                    edge_fields: identifier.meta.clone(),
-                })
+                .take(self.relation_limit)
+                .map(|identifier| self.related(identifier, &path, children))
                 .collect();
-            if truncated {
-                warnings.push(format!(
-                    "Relationship {name:?} on {} has {} entities; sample limited to {relation_limit}. Re-query that relation more narrowly if needed.",
-                    identity.entity_ref,
-                    identifiers.len()
-                ));
-            }
-            Some((
+            summaries.insert(
                 name.clone(),
                 RelationshipSummary {
                     count: identifiers.len(),
                     truncated,
                     sample,
                 },
-            ))
-        })
-        .collect();
-
-    NormalizedEntity {
-        entity: identity,
-        fields: entity.attributes,
-        relationships,
+            );
+        }
+        summaries
     }
+
+    fn related(
+        &mut self,
+        identifier: &ResourceIdentifier,
+        path: &str,
+        children: &IncludeTree,
+    ) -> RelatedEntity {
+        let included = self.included;
+        let resource = included.get(&entity_key(&identifier.kind, &identifier.id));
+        let entity = resource
+            .map(|related| entity_identity(related, true))
+            .unwrap_or_else(|| identifier_identity(identifier));
+        let relationships = if children.relations.is_empty() {
+            BTreeMap::new()
+        } else {
+            let empty = BTreeMap::new();
+            let returned = resource.map_or(&empty, |related| &related.relationships);
+            self.relationships(&entity.entity_ref, returned, path, children)
+        };
+        RelatedEntity {
+            entity,
+            edge_fields: identifier.meta.clone(),
+            relationships,
+        }
+    }
+
+    /// The warnings about single entities, and the coverage of each nested path.
+    fn finish(self) -> (Vec<String>, BTreeMap<String, NestedCoverage>) {
+        (self.warnings, self.nested)
+    }
+}
+
+/// One warning for each nested path that was missing or truncated.
+fn nested_coverage_warnings(
+    nested: &BTreeMap<String, NestedCoverage>,
+    relation_limit: usize,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (path, coverage) in nested {
+        if coverage.missing > 0 {
+            warnings.push(format!(
+                "Relationship {path:?} was not returned for {} of {} sampled related entities; absence does not establish that no related entities exist.",
+                coverage.missing, coverage.sources
+            ));
+        }
+        if coverage.truncated > 0 {
+            warnings.push(format!(
+                "Relationship {path:?} has more than {relation_limit} entities on {} of {} sampled related entities; each sample is limited to {relation_limit}. Re-query that relation more narrowly if needed.",
+                coverage.truncated, coverage.sources
+            ));
+        }
+    }
+    warnings
 }
 
 fn entity_identity(entity: &EntityResource, include_fields: bool) -> EntityIdentity {
@@ -1302,6 +1706,7 @@ mod tests {
             query: query.into(),
             fields: Vec::new(),
             fields_by_kind: Vec::new(),
+            generated_fields: Vec::new(),
             edge_fields: Vec::new(),
             include: Vec::new(),
             order_by: Vec::new(),
@@ -1317,6 +1722,15 @@ mod tests {
             relation_limit: 25,
             experimental: false,
             raw: false,
+        }
+    }
+
+    fn hop(path: &str, source_kind: &str, target_kind: Option<&str>) -> IncludeHop {
+        IncludeHop {
+            path: path.into(),
+            source_kind: source_kind.into(),
+            relation: path.rsplit('.').next().unwrap().into(),
+            target_kind: target_kind.map(str::to_string),
         }
     }
 
@@ -1452,7 +1866,9 @@ mod tests {
         input.cursor = Some("cursor value".into());
         input.include_total_count = true;
         let normalized = normalize_options(input).unwrap();
-        let params: BTreeMap<_, _> = entity_query_params(&normalized, &[]).into_iter().collect();
+        let params: BTreeMap<_, _> = entity_query_params(&normalized, &first_hops(&normalized))
+            .into_iter()
+            .collect();
         assert_eq!(params["page[cursor]"], "cursor value");
         assert_eq!(params["order_by"], "updated_at:desc,name:asc");
         assert_eq!(params["meta[fields]"], "total_count");
@@ -1467,7 +1883,7 @@ mod tests {
         let default = normalize_options(options("kind:service")).unwrap();
         let params = entity_query_params(&default, &[]);
         assert!(!params.iter().any(|(key, _)| key == "experimental"));
-        assert!(!next_request(&cfg, &default, &params, "next")
+        assert!(!next_request(&cfg, &default, &params, &[], "next")
             .args
             .contains(&"--experimental".to_string()));
 
@@ -1476,7 +1892,7 @@ mod tests {
         let opted_in = normalize_options(input).unwrap();
         let params = entity_query_params(&opted_in, &[]);
         assert!(params.contains(&("experimental".into(), "true".into())));
-        let args = next_request(&cfg, &opted_in, &params, "next").args;
+        let args = next_request(&cfg, &opted_in, &params, &[], "next").args;
         assert!(args.contains(&"--experimental".to_string()), "{args:?}");
         let echo = serde_json::to_value(
             normalize_entities_response(
@@ -1507,10 +1923,13 @@ mod tests {
         input.fields_by_kind = vec!["team=name,handle".into(), "team=handle,user_count".into()];
         input.edge_fields = vec!["runtime_downstream_services=requests_count,error_rate".into()];
         let normalized = normalize_options(input).unwrap();
-        let params: BTreeMap<_, _> =
-            entity_query_params(&normalized, &["team".into(), "service".into()])
-                .into_iter()
-                .collect();
+        let hops = [
+            hop("owner_teams", "service", Some("team")),
+            hop("runtime_downstream_services", "service", Some("service")),
+        ];
+        let params: BTreeMap<_, _> = entity_query_params(&normalized, &hops)
+            .into_iter()
+            .collect();
         assert_eq!(params["fields[service]"], "name");
         assert_eq!(params["fields[team]"], "name,handle,user_count");
         assert_eq!(
@@ -1547,7 +1966,9 @@ mod tests {
 
     #[test]
     fn normalizes_relationships_and_pagination() {
-        let normalized_options = normalize_options(options("kind:service")).unwrap();
+        let mut input = options("kind:service");
+        input.include = vec!["owner_teams".into()];
+        let normalized_options = normalize_options(input).unwrap();
         let response: EntitiesResponse = serde_json::from_value(serde_json::json!({
             "data": [{
                 "type": "service",
@@ -1920,6 +2341,817 @@ mod tests {
 
         assert!(format!("{error:#}").contains("expected ident"));
         mock.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[test]
+    fn accepts_dotted_include_paths_and_rejects_empty_hops() {
+        let mut input = options("kind:service");
+        input.include = vec![" owner_teams.users ".into(), "systems".into()];
+        input.edge_fields = vec![
+            "runtime_downstream_services=requests_count".into(),
+            "runtime_downstream_services.runtime_downstream_services=error_rate".into(),
+        ];
+        input
+            .include
+            .push("runtime_downstream_services.runtime_downstream_services".into());
+        let normalized = normalize_options(input).unwrap();
+        assert_eq!(
+            normalized.include,
+            vec![
+                "owner_teams.users",
+                "systems",
+                "runtime_downstream_services.runtime_downstream_services"
+            ]
+        );
+        for bad in ["owner_teams..users", ".users", "owner_teams."] {
+            let mut input = options("kind:service");
+            input.include = vec![bad.into()];
+            let error = normalize_options(input).unwrap_err().to_string();
+            assert!(error.contains("one relation per hop"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn edge_fields_require_an_include_that_expands_their_path() {
+        let mut input = options("kind:service");
+        input.include = vec!["owner_teams.users".into()];
+        input.edge_fields = vec!["owner_teams=role".into()];
+        assert!(normalize_options(input).is_ok());
+        for path in ["owner_teams.users.teams", "owner", "owner_teams.user"] {
+            let mut input = options("kind:service");
+            input.include = vec!["owner_teams.users".into()];
+            input.edge_fields = vec![format!("{path}=role")];
+            let error = normalize_options(input).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("requires --include {path}")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn relation_samples_can_reach_five_hundred_entities() {
+        let mut input = options("kind:service");
+        input.relation_limit = 500;
+        assert_eq!(normalize_options(input).unwrap().relation_limit, 500);
+        let mut input = options("kind:service");
+        input.relation_limit = 501;
+        assert!(normalize_options(input)
+            .unwrap_err()
+            .to_string()
+            .contains("--relation-limit must be between 1 and 500"));
+    }
+
+    #[test]
+    fn include_tree_merges_shared_prefixes_in_request_order() {
+        let tree = IncludeTree::new(&[
+            "owner_teams.users".into(),
+            "systems".into(),
+            "owner_teams.parent_teams.users".into(),
+        ]);
+        let names = |tree: &IncludeTree| {
+            tree.relations
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&tree), ["owner_teams", "systems"]);
+        let owner_teams = &tree.relations[0].1;
+        assert_eq!(names(owner_teams), ["users", "parent_teams"]);
+        assert_eq!(names(&owner_teams.relations[1].1), ["users"]);
+        assert!(tree.relations[1].1.relations.is_empty());
+    }
+
+    #[tokio::test]
+    async fn edge_fields_are_keyed_by_the_kind_their_last_hop_starts_from() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut input = options("kind:service");
+        input.include = vec![
+            "runtime_downstream_services.runtime_downstream_services".into(),
+            "owner_teams.users".into(),
+        ];
+        input.edge_fields = vec![
+            "runtime_downstream_services=requests_count".into(),
+            "runtime_downstream_services.runtime_downstream_services=requests_count,error_rate"
+                .into(),
+            "owner_teams.users=role".into(),
+        ];
+        let normalized = normalize_options(input).unwrap();
+        let hops = [
+            hop("runtime_downstream_services", "service", Some("service")),
+            hop(
+                "runtime_downstream_services.runtime_downstream_services",
+                "service",
+                Some("service"),
+            ),
+            hop("owner_teams", "service", Some("team")),
+            hop("owner_teams.users", "team", Some("user")),
+        ];
+        let params: BTreeMap<_, _> = entity_query_params(&normalized, &hops)
+            .into_iter()
+            .collect();
+        assert_eq!(
+            params["include"],
+            "runtime_downstream_services.runtime_downstream_services,owner_teams.users"
+        );
+        // One UEG selection covers the relation at both depths.
+        assert_eq!(
+            params["fields[service.runtime_downstream_services]"],
+            "requests_count,error_rate"
+        );
+        assert_eq!(params["fields[team.users]"], "role");
+        assert!(!params.contains_key("fields[service.owner_teams.users]"));
+
+        let cfg = crate::test_support::test_config("http://127.0.0.1:1");
+        let params = entity_query_params(&normalized, &hops);
+        let args = next_request(&cfg, &normalized, &params, &hops, "next").args;
+        crate::test_support::cleanup_env();
+        let has_pair = |flag: &str, value: &str| {
+            args.windows(2)
+                .any(|pair| pair[0] == flag && pair[1] == value)
+        };
+        assert!(has_pair(
+            "--include",
+            "runtime_downstream_services.runtime_downstream_services,owner_teams.users"
+        ));
+        assert!(has_pair("--edge-fields", "owner_teams.users=role"));
+        assert!(has_pair(
+            "--edge-fields",
+            "runtime_downstream_services=requests_count"
+        ));
+        assert!(has_pair(
+            "--edge-fields",
+            "runtime_downstream_services.runtime_downstream_services=requests_count,error_rate"
+        ));
+        assert!(!args.iter().any(|arg| {
+            arg.starts_with("service.runtime_downstream_services=")
+                || arg.starts_with("team.users=")
+        }));
+    }
+
+    #[test]
+    fn required_fields_follow_nested_hops() {
+        let mut input = options("kind:service");
+        input.include = vec!["code_locations.repository.pull_requests".into()];
+        let normalized = normalize_options(input).unwrap();
+        let hops = [
+            hop("code_locations", "service", Some("code_location")),
+            hop(
+                "code_locations.repository",
+                "code_location",
+                Some("github.repository"),
+            ),
+            hop(
+                "code_locations.repository.pull_requests",
+                "github.repository",
+                None,
+            ),
+        ];
+        let params: BTreeMap<_, _> = entity_query_params(&normalized, &hops)
+            .into_iter()
+            .collect();
+        assert_eq!(
+            params["fields[github.pull_request]"],
+            default_fields_for_kind("github.pull_request").join(",")
+        );
+    }
+
+    fn nested_response() -> EntitiesResponse {
+        serde_json::from_value(serde_json::json!({
+            "data": [{
+                "type": "service", "id": "ref:service:checkout",
+                "attributes": {"name": "checkout"},
+                "relationships": {
+                    "owner_teams": {"data": [
+                        {"type": "team", "id": "ref:team:payments"},
+                        {"type": "team", "id": "ref:team:platform"},
+                        {"type": "team", "id": "ref:team:unknown"}
+                    ]},
+                    "users": {"data": [{"type": "user", "id": "ref:user:stray"}]}
+                }
+            }],
+            "included": [
+                {"type": "team", "id": "ref:team:payments", "attributes": {"name": "Payments"},
+                 "relationships": {"users": {"data": [
+                    {"type": "user", "id": "ref:user:ana", "meta": {"role": "admin"}},
+                    {"type": "user", "id": "ref:user:bo"},
+                    {"type": "user", "id": "ref:user:cy"}
+                 ]}}},
+                {"type": "team", "id": "ref:team:platform", "attributes": {"name": "Platform"}},
+                {"type": "user", "id": "ref:user:ana", "attributes": {"name": "Ana"}},
+                {"type": "user", "id": "ref:user:bo", "attributes": {"name": "Bo"}}
+            ],
+            "meta": {"page": {"next_cursor": ""}}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn normalizes_nested_relationships_from_included_entities() {
+        let mut input = options("kind:service");
+        input.include = vec!["owner_teams.users".into()];
+        input.relation_limit = 2;
+        let normalized =
+            normalize_entities_response(&normalize_options(input).unwrap(), nested_response());
+        let result = &normalized.results[0];
+        // Only requested relations are rendered at the root.
+        assert_eq!(
+            result.relationships.keys().collect::<Vec<_>>(),
+            ["owner_teams"]
+        );
+        let teams = &result.relationships["owner_teams"];
+        assert_eq!(teams.count, 3);
+        assert!(teams.truncated);
+        assert_eq!(teams.sample.len(), 2);
+        let payments = &teams.sample[0];
+        assert_eq!(payments.entity.display_name.as_deref(), Some("Payments"));
+        let users = &payments.relationships["users"];
+        assert_eq!(users.count, 3);
+        assert!(users.truncated);
+        assert_eq!(users.sample[0].entity.display_name.as_deref(), Some("Ana"));
+        assert_eq!(users.sample[0].edge_fields["role"], "admin");
+        assert!(users.sample[0].relationships.is_empty());
+        assert_eq!(users.sample[1].entity.entity_ref, "ref:user:bo");
+        // Platform was returned without users.
+        assert!(teams.sample[1].relationships.is_empty());
+        let warnings = normalized.warnings.join("\n");
+        assert!(warnings.contains(r#"Relationship "owner_teams" on ref:service:checkout has 3 entities; sample limited to 2."#), "{warnings}");
+        assert!(warnings.contains(r#"Relationship "owner_teams.users" was not returned for 1 of 2 sampled related entities"#), "{warnings}");
+        assert!(warnings.contains(r#"Relationship "owner_teams.users" has more than 2 entities on 1 of 2 sampled related entities"#), "{warnings}");
+        let json = serde_json::to_value(&normalized).unwrap();
+        assert_eq!(
+            json["results"][0]["relationships"]["owner_teams"]["sample"][0]["relationships"]
+                ["users"]["sample"][0]["ref"],
+            "ref:user:ana"
+        );
+        assert!(
+            json["results"][0]["relationships"]["owner_teams"]["sample"][1]
+                .get("relationships")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn nested_relationships_of_entities_missing_from_included_are_unknown() {
+        let mut input = options("kind:service");
+        input.include = vec!["owner_teams.users".into()];
+        let normalized =
+            normalize_entities_response(&normalize_options(input).unwrap(), nested_response());
+        let teams = &normalized.results[0].relationships["owner_teams"];
+        let unknown = &teams.sample[2];
+        assert_eq!(unknown.entity.entity_ref, "ref:team:unknown");
+        assert!(unknown.relationships.is_empty());
+        assert!(normalized.warnings.iter().any(|warning| warning.contains(
+            r#"Relationship "owner_teams.users" was not returned for 2 of 3 sampled related entities"#
+        )));
+    }
+
+    #[test]
+    fn nested_relationships_that_cannot_be_decoded_are_reported() {
+        let mut input = options("kind:service");
+        input.include = vec!["owner_teams.users".into()];
+        let response = serde_json::from_value(serde_json::json!({
+            "data": [{"type": "service", "id": "ref:service:checkout", "relationships": {
+                "owner_teams": {"data": [{"type": "team", "id": "ref:team:payments"}]}
+            }}],
+            "included": [{"type": "team", "id": "ref:team:payments", "relationships": {
+                "users": {"data": "not-an-identifier"}
+            }}]
+        }))
+        .unwrap();
+        let normalized = normalize_entities_response(&normalize_options(input).unwrap(), response);
+        let payments = &normalized.results[0].relationships["owner_teams"].sample[0];
+        assert!(payments.relationships.is_empty());
+        assert!(normalized.warnings.iter().any(|warning| warning
+            == r#"Relationship "owner_teams.users" on ref:team:payments could not be decoded; its contents are unknown."#));
+    }
+
+    #[test]
+    fn explains_include_depth_errors() {
+        let normalized = normalize_options(options("kind:service")).unwrap();
+        let too_deep = entity_request_error(anyhow::Error::new(raw_client::HttpError {
+            status: 400,
+            method: "GET".into(),
+            url: "https://api.datadoghq.com/api/v2/idp/entity_graph/entities".into(),
+            body: r#"{"errors":[{"title":"Generic Error","detail":"includes are 4 relations deep; at most 3 are supported for this kind"}]}"#.into(),
+            rate_limit: None,
+        }), &normalized);
+        let message = format!("{too_deep:#}");
+        assert!(
+            message.contains("Query the kind an earlier hop reaches"),
+            "{message}"
+        );
+        assert!(
+            message.contains("includes are 4 relations deep"),
+            "{message}"
+        );
+        assert_eq!(
+            too_deep
+                .downcast_ref::<raw_client::HttpError>()
+                .unwrap()
+                .status,
+            400
+        );
+        let other = entity_request_error(
+            anyhow::Error::new(raw_client::HttpError {
+                status: 400,
+                method: "GET".into(),
+                url: "https://api.datadoghq.com/api/v2/idp/entity_graph/entities".into(),
+                body: "service relation 'owners' not found".into(),
+                rate_limit: None,
+            }),
+            &normalized,
+        );
+        let message = format!("{other:#}");
+        assert!(
+            message.starts_with("failed to query Datadog entities: GET"),
+            "{message}"
+        );
+        assert!(!message.contains("earlier hop"), "{message}");
+    }
+
+    #[test]
+    fn nested_hops_find_related_entities_that_are_also_results() {
+        let mut input = options("kind:service");
+        input.include = vec!["runtime_downstream_services.owner_teams".into()];
+        let normalized = normalize_options(input).unwrap();
+        // The callee is also a result, so the response holds it only in `data`.
+        let response: EntitiesResponse = serde_json::from_value(serde_json::json!({
+            "data": [
+                {"type": "service", "id": "ref:service:checkout",
+                 "relationships": {"runtime_downstream_services": {"data": [
+                    {"type": "service", "id": "ref:service:payments"}
+                 ]}}},
+                {"type": "service", "id": "ref:service:payments",
+                 "relationships": {
+                    "runtime_downstream_services": {"data": []},
+                    "owner_teams": {"data": [{"type": "team", "id": "ref:team:payments"}]}
+                 }}
+            ],
+            "included": [{"type": "team", "id": "ref:team:payments"}],
+            "meta": {"page": {"next_cursor": ""}}
+        }))
+        .unwrap();
+
+        let normalized = normalize_entities_response(&normalized, response);
+
+        let callee = &normalized.results[0].relationships["runtime_downstream_services"].sample[0];
+        let teams = &callee.relationships["owner_teams"];
+        assert_eq!(teams.count, 1);
+        assert_eq!(teams.sample[0].entity.entity_ref, "ref:team:payments");
+        assert!(normalized.warnings.is_empty(), "{:?}", normalized.warnings);
+    }
+
+    #[tokio::test]
+    async fn related_projections_wait_for_hops_without_a_schema() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let service = mock_kind(
+            &mut server,
+            "service",
+            serde_json::json!({"name": {"dataType": "string"}}),
+            serde_json::json!({"owner_teams": {"target_kind": "team"}}),
+        )
+        .await;
+        let team = server
+            .mock("GET", "/api/v2/idp/entity_graph/kinds/team")
+            .with_status(500)
+            .with_body("schema unavailable")
+            .create_async()
+            .await;
+        let user = mock_kind(
+            &mut server,
+            "user",
+            serde_json::json!({"email": {"dataType": "string"}}),
+            serde_json::json!({}),
+        )
+        .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let mut input = options("kind:service");
+        input.include = vec!["owner_teams.users".into()];
+        input.fields_by_kind = vec!["user=email".into()];
+        let mut options = normalize_options(input).unwrap();
+        let mut warnings = Vec::new();
+
+        let hops = prepare_query(&cfg, &mut options, &mut warnings)
+            .await
+            .unwrap();
+
+        assert_eq!(hops, [hop("owner_teams", "service", Some("team"))]);
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains(r#"Live schema for "team" was unavailable"#)),
+            "{warnings:?}"
+        );
+        let params: BTreeMap<_, _> = entity_query_params(&options, &hops).into_iter().collect();
+        assert_eq!(params["fields[user]"], "email");
+        service.assert_async().await;
+        team.assert_async().await;
+        user.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn related_projections_must_match_a_resolved_include() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let service = mock_kind(
+            &mut server,
+            "service",
+            serde_json::json!({"name": {"dataType": "string"}}),
+            serde_json::json!({"owner_teams": {"target_kind": "team"}}),
+        )
+        .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let mut input = options("kind:service");
+        input.include = vec!["owner_teams".into()];
+        input.fields_by_kind = vec!["user=email".into()];
+        let mut options = normalize_options(input).unwrap();
+
+        let error = prepare_query(&cfg, &mut options, &mut Vec::new())
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            error.contains("--fields user=... does not target any expanded relation"),
+            "{error}"
+        );
+        service.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn continuations_replay_the_first_page_projection() {
+        let _guard = crate::test_support::lock_env().await;
+        let cfg = crate::test_support::test_config("http://127.0.0.1:1");
+        let mut input = options("kind:service");
+        input.include = vec!["owner_teams.users".into()];
+        input.fields_by_kind = vec!["team=handle".into()];
+        let normalized = normalize_options(input).unwrap();
+        let hops = [
+            hop("owner_teams", "service", Some("team")),
+            hop("owner_teams.users", "team", Some("user")),
+        ];
+        let params = entity_query_params(&normalized, &hops);
+
+        let args = next_request(&cfg, &normalized, &params, &hops, "next").args;
+
+        let has_pair = |flag: &str, value: String| {
+            args.windows(2)
+                .any(|pair| pair[0] == flag && pair[1] == value)
+        };
+        // The caller chose the team fields; pup chose the others.
+        let defaults = |kind: &str| format!("{kind}={}", default_fields_for_kind(kind).join(","));
+        assert!(has_pair("--fields", "team=handle".into()), "{args:?}");
+        assert!(
+            has_pair("--generated-fields", defaults("service")),
+            "{args:?}"
+        );
+        assert!(has_pair("--generated-fields", defaults("user")), "{args:?}");
+        assert_eq!(args.iter().filter(|arg| *arg == "--fields").count(), 1);
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn only_generated_fields_skip_validation() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let name_only = serde_json::json!({"name": {"dataType": "string"}});
+        let _service = mock_kind(
+            &mut server,
+            "service",
+            name_only.clone(),
+            serde_json::json!({"owner_teams": {"target_kind": "team"}}),
+        )
+        .await;
+        let _team = mock_kind(
+            &mut server,
+            "team",
+            serde_json::json!({"name": {"dataType": "string"}, "slack": {"dataType": "string"}}),
+            serde_json::json!({}),
+        )
+        .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let joined = |kind: &str| default_fields_for_kind(kind).join(",");
+        let defaults = |kind: &str| format!("{kind}={}", joined(kind));
+        let request = |fields_by_kind: Vec<String>, generated_fields: Vec<String>| {
+            let mut input = options("kind:service");
+            input.include = vec!["owner_teams".into()];
+            input.fields_by_kind = fields_by_kind;
+            input.generated_fields = generated_fields;
+            normalize_options(input).unwrap()
+        };
+        // The defaults name fields that these schemas do not declare.
+        for (fields_by_kind, generated_fields, error) in [
+            (
+                vec![defaults("service"), defaults("team")],
+                vec![],
+                r#"unknown field "display_name" for kind "service""#,
+            ),
+            (
+                vec!["team=handel".into()],
+                vec![defaults("team")],
+                r#"unknown field "handel" for kind "team""#,
+            ),
+            (
+                vec![defaults("user")],
+                vec![],
+                "--fields user=... does not target any expanded relation",
+            ),
+        ] {
+            let mut options = request(fields_by_kind, generated_fields);
+            let message = prepare_query(&cfg, &mut options, &mut Vec::new())
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains(error), "{message}");
+        }
+
+        let mut options = request(
+            vec!["team=slack".into()],
+            vec![defaults("service"), defaults("team")],
+        );
+        let hops = prepare_query(&cfg, &mut options, &mut Vec::new())
+            .await
+            .unwrap();
+
+        // The schema does not replace the fields that pup chose for page 1.
+        assert_eq!(options.fields, default_fields_for_kind("service"));
+        let params = entity_query_params(&options, &hops);
+        let sent: BTreeMap<_, _> = params.iter().cloned().collect();
+        assert_eq!(sent["fields[service]"], joined("service"));
+        assert_eq!(sent["fields[team]"], format!("{},slack", joined("team")));
+        let args = next_request(&cfg, &options, &params, &hops, "next").args;
+        let has_pair = |flag: &str, value: String| {
+            args.windows(2)
+                .any(|pair| pair[0] == flag && pair[1] == value)
+        };
+        assert!(has_pair("--fields", "team=slack".into()), "{args:?}");
+        assert!(has_pair("--generated-fields", defaults("team")), "{args:?}");
+        assert!(
+            has_pair("--generated-fields", defaults("service")),
+            "{args:?}"
+        );
+        crate::test_support::cleanup_env();
+    }
+
+    fn kind_schema(
+        kind: &str,
+        attributes: serde_json::Value,
+        relations: serde_json::Value,
+    ) -> String {
+        serde_json::json!({"data": {"id": kind, "attributes": {
+            "attribute_types": attributes, "relations": relations
+        }}})
+        .to_string()
+    }
+
+    async fn mock_kind(
+        server: &mut mockito::ServerGuard,
+        kind: &str,
+        attributes: serde_json::Value,
+        relations: serde_json::Value,
+    ) -> mockito::Mock {
+        server
+            .mock(
+                "GET",
+                format!("/api/v2/idp/entity_graph/kinds/{kind}").as_str(),
+            )
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(kind_schema(kind, attributes, relations))
+            .expect(1)
+            .create_async()
+            .await
+    }
+
+    #[tokio::test]
+    async fn query_entities_validates_every_hop_against_its_kind() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let service = mock_kind(
+            &mut server,
+            "service",
+            serde_json::json!({"name": {"dataType": "string"}}),
+            serde_json::json!({
+                "owner_teams": {"target_kind": "team"},
+                "runtime_downstream_services": {"target_kind": "service"}
+            }),
+        )
+        .await;
+        let team = mock_kind(
+            &mut server,
+            "team",
+            serde_json::json!({"handle": {"dataType": "string"}}),
+            serde_json::json!({"users": {"target_kind": "user"}}),
+        )
+        .await;
+        let user = mock_kind(
+            &mut server,
+            "user",
+            serde_json::json!({"email": {"dataType": "string"}}),
+            serde_json::json!({}),
+        )
+        .await;
+        let entities = server
+            .mock("GET", ENTITIES_PATH)
+            .match_query(Matcher::AllOf(vec![
+                Matcher::UrlEncoded(
+                    "include".into(),
+                    "runtime_downstream_services.runtime_downstream_services.owner_teams,owner_teams.users".into(),
+                ),
+                Matcher::UrlEncoded("fields[user]".into(), "email".into()),
+                Matcher::UrlEncoded("fields[team.users]".into(), "role".into()),
+                Matcher::UrlEncoded(
+                    "fields[team]".into(),
+                    default_fields_for_kind("team").join(","),
+                ),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[],"meta":{"page":{"next_cursor":""}}}"#)
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let mut input = options("kind:service");
+        input.include = vec![
+            "runtime_downstream_services.runtime_downstream_services.owner_teams".into(),
+            "owner_teams.users".into(),
+        ];
+        input.fields_by_kind = vec!["user=email".into()];
+        input.edge_fields = vec!["owner_teams.users=role".into()];
+
+        query_entities(&cfg, input).await.unwrap();
+
+        // Each kind's schema is fetched once, however many hops start from it.
+        service.assert_async().await;
+        team.assert_async().await;
+        user.assert_async().await;
+        entities.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn query_entities_rejects_an_invalid_nested_hop_before_querying() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let _service = mock_kind(
+            &mut server,
+            "service",
+            serde_json::json!({}),
+            serde_json::json!({"owner_teams": {"target_kind": "team"}}),
+        )
+        .await;
+        let _team = mock_kind(
+            &mut server,
+            "team",
+            serde_json::json!({"handle": {"dataType": "string"}}),
+            serde_json::json!({"users": {"target_kind": "user"}, "child_teams": {"target_kind": "team"}}),
+        )
+        .await;
+        let entities = server
+            .mock("GET", ENTITIES_PATH)
+            .match_query(Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        for (path, expected) in [
+            (
+                "owner_teams.members",
+                r#"kind "team" has no relation "members". Valid relations include: child_teams, users"#,
+            ),
+            (
+                "owner_teams.handle",
+                r#""handle" is an attribute of kind "team", not a relation"#,
+            ),
+        ] {
+            let mut input = options("kind:service");
+            input.include = vec![path.into()];
+            let error = query_entities(&cfg, input).await.unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("invalid --include {path:?}")),
+                "{error}"
+            );
+            assert!(error.contains(expected), "{error}");
+        }
+
+        entities.assert_async().await;
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn query_entities_continues_when_a_nested_schema_is_unavailable() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let _service = mock_kind(
+            &mut server,
+            "service",
+            serde_json::json!({}),
+            serde_json::json!({
+                "owner_teams": {"target_kind": "team"},
+                "dependencies": {"target_kind": ""}
+            }),
+        )
+        .await;
+        let team = server
+            .mock("GET", "/api/v2/idp/entity_graph/kinds/team")
+            .with_status(500)
+            .with_body("schema unavailable")
+            .create_async()
+            .await;
+        let entities = server
+            .mock("GET", ENTITIES_PATH)
+            .match_query(Matcher::UrlEncoded(
+                "include".into(),
+                "owner_teams.users,dependencies.owner_teams".into(),
+            ))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data":[],"meta":{"page":{"next_cursor":""}}}"#)
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let mut input = options("kind:service");
+        input.include = vec![
+            "owner_teams.users".into(),
+            "dependencies.owner_teams".into(),
+        ];
+        let mut options = normalize_options(input).unwrap();
+        let mut warnings = Vec::new();
+
+        let hops = prepare_query(&cfg, &mut options, &mut warnings)
+            .await
+            .unwrap();
+        let params = entity_query_params(&options, &hops);
+        fetch_entity_page(&cfg, &options, &params).await.unwrap();
+
+        assert_eq!(
+            hops,
+            [
+                hop("owner_teams", "service", Some("team")),
+                hop("dependencies", "service", None)
+            ]
+        );
+        assert!(warnings.iter().any(|warning| warning
+            == r#"Live schema for "team" was unavailable; --include "owner_teams.users" could not be validated from "users" on."#));
+        assert!(warnings.iter().any(|warning| warning
+            == r#"Relation "dependencies" has no single target kind; the rest of --include "dependencies.owner_teams" could not be validated."#));
+        team.assert_async().await;
+        entities.assert_async().await;
+
+        // Edge fields of an unresolved hop cannot be keyed for UEG.
+        let mut input = self::options("kind:service");
+        input.include = vec!["dependencies.owner_teams".into()];
+        input.edge_fields = vec!["dependencies.owner_teams=role".into()];
+        let mut options = normalize_options(input).unwrap();
+        let error = prepare_query(&cfg, &mut options, &mut Vec::new())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("--edge-fields dependencies.owner_teams=... cannot be sent"),
+            "{error}"
+        );
+        crate::test_support::cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn query_entities_resolves_single_hop_edges_without_a_root_schema() {
+        let _guard = crate::test_support::lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let _service = server
+            .mock("GET", "/api/v2/idp/entity_graph/kinds/service")
+            .with_status(500)
+            .with_body("schema unavailable")
+            .create_async()
+            .await;
+        let cfg = crate::test_support::test_config(&server.url());
+        let mut input = options("kind:service");
+        input.include = vec!["runtime_downstream_services.owner_teams".into()];
+        input.edge_fields = vec!["runtime_downstream_services=requests_count".into()];
+        let mut options = normalize_options(input).unwrap();
+
+        let hops = prepare_query(&cfg, &mut options, &mut Vec::new())
+            .await
+            .unwrap();
+
+        assert_eq!(hops, [hop("runtime_downstream_services", "service", None)]);
+        let params: BTreeMap<_, _> = entity_query_params(&options, &hops).into_iter().collect();
+        assert_eq!(
+            params["fields[service.runtime_downstream_services]"],
+            "requests_count"
+        );
+        let mut input = self::options("kind:service");
+        input.include = vec!["runtime_downstream_services.owner_teams".into()];
+        input.edge_fields = vec!["runtime_downstream_services.owner_teams=role".into()];
+        let mut options = normalize_options(input).unwrap();
+        assert!(prepare_query(&cfg, &mut options, &mut Vec::new())
+            .await
+            .is_err());
         crate::test_support::cleanup_env();
     }
 }

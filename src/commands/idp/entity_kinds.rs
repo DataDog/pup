@@ -302,27 +302,39 @@ fn http_status(error: &anyhow::Error) -> Option<u16> {
         .map(|error| error.status)
 }
 
-pub(super) fn validate_includes_against_kind(
+/// Resolve one hop of the `--include` path `path`: `relation` must be declared
+/// by `kind`, whose schema is `schema`.
+pub(super) fn include_relation<'a>(
+    path: &str,
     kind: &str,
-    includes: &[String],
-    schema: &KindResource,
-) -> Result<()> {
-    for include in includes {
-        if schema.attributes.relations.contains_key(include) {
-            continue;
-        }
-        if schema.attributes.attribute_types.contains_key(include) {
+    relation: &str,
+    schema: &'a KindResource,
+) -> Result<&'a KindRelation> {
+    if let Some(declared) = schema.attributes.relations.get(relation) {
+        return Ok(declared);
+    }
+    let is_attribute = schema.attributes.attribute_types.contains_key(relation);
+    if path != relation {
+        if is_attribute {
             bail!(
-                "invalid --include {include:?} for kind {kind:?}: {include:?} is an attribute, not a relation.{}",
-                include_attribute_suggestion(kind, include)
+                "invalid --include {path:?}: {relation:?} is an attribute of kind {kind:?}, not a relation. Every hop of an include path must be a relation; return the attribute with --fields {kind}={relation}."
             );
         }
         bail!(
-            "invalid --include {include:?} for kind {kind:?}: --include only accepts relation names.{}",
+            "invalid --include {path:?}: kind {kind:?} has no relation {relation:?}.{}",
             valid_relation_suggestion(&schema.attributes.relations)
         );
     }
-    Ok(())
+    if is_attribute {
+        bail!(
+            "invalid --include {path:?} for kind {kind:?}: {path:?} is an attribute, not a relation.{}",
+            include_attribute_suggestion(kind, path)
+        );
+    }
+    bail!(
+        "invalid --include {path:?} for kind {kind:?}: --include only accepts relation names.{}",
+        valid_relation_suggestion(&schema.attributes.relations)
+    );
 }
 
 fn include_attribute_suggestion(kind: &str, include: &str) -> String {
@@ -1152,17 +1164,31 @@ mod tests {
 
     #[test]
     fn include_validation_distinguishes_attributes_and_relations() {
-        assert!(
-            validate_includes_against_kind("service", &["owner_teams".into()], &schema()).is_ok()
-        );
-        let error =
-            validate_includes_against_kind("service", &["owner".into()], &schema()).unwrap_err();
+        let schema = schema();
+        let relation = include_relation("owner_teams", "service", "owner_teams", &schema).unwrap();
+        assert_eq!(relation.target_kind, "team");
+        let error = include_relation("owner", "service", "owner", &schema).unwrap_err();
         assert!(error.to_string().contains("attribute, not a relation"));
-        let error =
-            validate_includes_against_kind("service", &["unknown".into()], &schema()).unwrap_err();
+        let error = include_relation("unknown", "service", "unknown", &schema).unwrap_err();
         assert!(error
             .to_string()
             .contains("Valid relations include: owner_teams"));
+    }
+
+    #[test]
+    fn include_validation_names_the_hop_of_a_dotted_path() {
+        let schema = schema();
+        let error = include_relation("owner_teams.owner", "team", "owner", &schema)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(r#"invalid --include "owner_teams.owner""#));
+        assert!(error.contains(r#""owner" is an attribute of kind "team""#));
+        assert!(error.contains("--fields team=owner"));
+        let error = include_relation("owner_teams.unknown", "team", "unknown", &schema)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(r#"kind "team" has no relation "unknown""#));
+        assert!(error.contains("Valid relations include: owner_teams"));
     }
 
     #[test]

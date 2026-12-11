@@ -45,6 +45,21 @@ pup --read-only idp entities query 'ref:"<entity-ref>"' \
 
 `runtime_upstream_services` are services observed calling the selected entity. Follow returned caller refs for deeper investigation. Report the window and sampled coverage; this is observed dependency context, not a complete blast radius or proof of causality. See [measurement limitations](footguns.md#time-windows-change-meaning) before interpreting edge values, queue direction, or environment scope.
 
+## Who owns the services this service calls?
+
+For an incident responder whose service depends on a failing call: find the called services and each one's owner teams in one query, then contact the teams whose dependency shows errors.
+
+```bash
+pup --read-only idp entities query 'ref:"<service-ref>"' \
+  --field name,owner \
+  --include runtime_downstream_services.owner_teams \
+  --fields team=name,handle \
+  --edge-fields runtime_downstream_services=requests_count,error_rate \
+  --timeseries-interval 1h --relation-limit 10 --limit 1
+```
+
+Each sampled service in `relationships.runtime_downstream_services.sample[]` carries its own `relationships.owner_teams` sample. Nested samples cover only the sampled callees; see [multi-hop includes](ueg-dsl.md#multi-hop-includes). The `--field` selection applies to the called services too, because they share the service kind.
+
 ## Which services does our team own?
 
 For an engineering lead: list primary-owned services with lifecycle, tier, and contact information. This query filters `owner`; selecting `additional_owners` does not include services where the team is only an additional owner.

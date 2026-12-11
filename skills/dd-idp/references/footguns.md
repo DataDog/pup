@@ -83,6 +83,8 @@ Do not rely on `_missing_:owner_teams`, `-owner_teams.ref:*`, `NOT *`, CIDR expr
 
 An include may represent thousands of entities but return only a sample. Respect its `count` and `truncated` fields. Query the related kind directly rather than repeatedly raising `--relation-limit` for high-cardinality relations.
 
+Multi-hop samples multiply: every sampled entity carries its own nested sample, so output grows with `--relation-limit` at each hop. Keep the limit small for dotted includes. A nested sample covers only the sampled parents, and UEG traverses later hops from a bounded number of entities, so a missing nested relationship is unknown, not empty.
+
 For team portfolios, query services directly with `kind:service AND owner:<team>` instead of expanding every `owned_services`, `users`, parent, and child relation together.
 
 A service kind can expose dozens of relation types. For a fast one-step context query, request identity and aggregate health fields plus a small, relevant relation family. Add runtime dependencies, data stores, queues, deployments, operational objects, or security findings only when the question needs them.

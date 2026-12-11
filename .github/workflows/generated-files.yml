@@ -1,0 +1,39 @@
+name: Generated Files
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: generated-files-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-generated-files:
+    name: Check Generated Files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Lint check scripts
+        run: shellcheck scripts/check-generated-files.sh scripts/test-check-generated-files.sh
+      - name: Test generated-files check
+        run: ./scripts/test-check-generated-files.sh
+      - name: Check for manual edits to generated files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$BASE_SHA"
+          git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+          PR_LABELS="$(jq -r '.pull_request.labels[]?.name' "$GITHUB_EVENT_PATH")"
+          export PR_LABELS
+          ./scripts/check-generated-files.sh "$BASE_SHA" "$HEAD_SHA"

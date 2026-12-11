@@ -351,6 +351,7 @@ pub fn default_scopes() -> Vec<&'static str> {
         // Usage
         "usage_read",
         // Users
+        "user_access_manage",
         "user_access_read",
         // Workflows
         "workflows_read",
@@ -713,17 +714,10 @@ mod tests {
         use crate::generated::permissions::{Operator, REQUIRED_PERMISSIONS};
         // Pre-existing gaps owned by other teams.
         const KNOWN_GAPS: &[&str] = &[
-            // Pre-existing commands (#1201); requesting org_app_keys_read / app-key scopes is
-            // left to the owning team.
+            // Pre-existing commands (#1201); requesting org_app_keys_read is left to the
+            // owning team.
             "action app-key-registrations get",
             "action app-key-registrations list",
-            "action app-key-registrations register",
-            "action app-key-registrations unregister",
-            // user_access_manage is on the datadog-pup-cli client; requesting it is left to
-            // the owning team.
-            "authn-mappings create",
-            "authn-mappings delete",
-            "authn-mappings update",
             // The spec's x-permission names security_monitoring_critical_assets_*, which no
             // Datadog permission defines, so no credential can satisfy it.
             "security dynamic-severity affecting",

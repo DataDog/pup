@@ -16693,7 +16693,7 @@ mod resolve_login_scopes_tests {
         let got = with_no_config_file(|| {
             resolve_login_scopes(
                 None,
-                Some("user_access_manage,some_future_scope"),
+                Some("org_app_keys_write,some_future_scope"),
                 None,
                 false,
             )
@@ -16702,7 +16702,7 @@ mod resolve_login_scopes_tests {
             .into_iter()
             .map(String::from)
             .collect();
-        want.push("user_access_manage".to_string());
+        want.push("org_app_keys_write".to_string());
         want.push("some_future_scope".to_string());
         assert_eq!(got, want);
     }

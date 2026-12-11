@@ -1348,14 +1348,46 @@ fn entity_key(kind: &str, id: &str) -> String {
     format!("{kind}:{id}")
 }
 
+/// Finds the kind that `kind:` or `ref:` selects. Text in a quoted value, such
+/// as `title:"see kind:team"`, does not select a kind.
 pub(super) fn infer_kind(query: &str) -> Option<String> {
-    if let Some(captures) = kind_pattern().captures(query) {
-        return captures.get(1).map(|value| value.as_str().to_string());
+    let quoted = quoted_bytes(query);
+    [kind_pattern(), ref_kind_pattern()]
+        .into_iter()
+        .find_map(|pattern| {
+            pattern.captures_iter(query).find_map(|captures| {
+                let selector = captures.get(0)?;
+                // A match can start with the space or '(' before the key.
+                let key = selector
+                    .as_str()
+                    .trim_start_matches(|c: char| c.is_whitespace() || c == '(');
+                let outside = !quoted[selector.end() - key.len()];
+                outside.then(|| captures.get(1)).flatten()
+            })
+        })
+        .map(|kind| kind.as_str().to_string())
+}
+
+/// Marks each byte of the query that is in a double-quoted value.
+fn quoted_bytes(query: &str) -> Vec<bool> {
+    let mut quoted = Vec::with_capacity(query.len());
+    let mut in_quote = false;
+    let mut escaped = false;
+    for byte in query.bytes() {
+        quoted.push(in_quote);
+        if in_quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_quote = false;
+            }
+        } else if byte == b'"' {
+            in_quote = true;
+        }
     }
-    ref_kind_pattern()
-        .captures(query)
-        .and_then(|captures| captures.get(1))
-        .map(|value| value.as_str().to_string())
+    quoted
 }
 
 fn kind_pattern() -> &'static Regex {
@@ -1791,6 +1823,14 @@ mod tests {
         assert!(error.to_string().contains("quoted kind filters"));
         let normalized = normalize_options(options(r#"ref:"ref:team:idp""#)).unwrap();
         assert_eq!(normalized.kind, "team");
+
+        // A kind named in a quoted value is text, not the query's scope.
+        let error = normalize_options(options(r#"title:"see kind:team""#)).unwrap_err();
+        assert!(error.to_string().contains("must include kind:<kind>"));
+        // An escaped quote does not end the value.
+        let normalized =
+            normalize_options(options(r#"title:"say \"hi (kind:team" AND kind:service"#)).unwrap();
+        assert_eq!(normalized.kind, "service");
     }
 
     #[test]

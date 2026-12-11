@@ -199,18 +199,32 @@ fn validate_formula_expression(
         bail!("--formula {name}= needs an expression, such as unowned * 100 / count");
     }
     let mut depth = 0usize;
+    // UEG's formula grammar alternates operands and binary operators.
+    let mut expect_operand = true;
     let mut chars = expression.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
-            '(' => depth += 1,
-            ')' => {
+            _ if ch.is_whitespace() => {}
+            '(' if expect_operand => depth += 1,
+            ')' if !expect_operand => {
                 depth = depth.checked_sub(1).ok_or_else(|| {
                     anyhow::anyhow!("--formula {name}: unbalanced ')' in {expression:?}")
                 })?;
             }
-            '+' | '-' | '*' | '/' | '.' => {}
-            ch if ch.is_ascii_digit() || ch.is_whitespace() => {}
-            ch if ch.is_ascii_alphabetic() || ch == '_' => {
+            // A sign before an operand.
+            '+' | '-' if expect_operand => {}
+            '+' | '-' | '*' | '/' if !expect_operand => expect_operand = true,
+            _ if expect_operand && ch.is_ascii_digit() => {
+                // UEG reads a number as digits with an optional fraction, such as 0.5.
+                while chars.next_if(char::is_ascii_digit).is_some() {}
+                if chars.next_if_eq(&'.').is_some() && chars.next_if(char::is_ascii_digit).is_none()
+                {
+                    bail!("--formula {name}: a number needs digits after '.' in {expression:?}");
+                }
+                while chars.next_if(char::is_ascii_digit).is_some() {}
+                expect_operand = false;
+            }
+            _ if expect_operand && (ch.is_ascii_alphabetic() || ch == '_') => {
                 let mut reference = ch.to_string();
                 while let Some(next) =
                     chars.next_if(|next| next.is_ascii_alphanumeric() || *next == '_')
@@ -224,9 +238,22 @@ fn validate_formula_expression(
                     let known = metric_names.iter().cloned().collect::<Vec<_>>().join(", ");
                     bail!("--formula {name}: {reference:?} is not a metric ({known}) or --group-by field");
                 }
+                expect_operand = false;
             }
-            other => bail!("--formula {name}: unsupported character {other:?} in {expression:?}; use + - * / and parentheses"),
+            _ if !(ch.is_ascii_alphanumeric() || "_.()+-*/".contains(ch)) => {
+                bail!("--formula {name}: unsupported character {ch:?} in {expression:?}; use + - * / and parentheses");
+            }
+            _ => {
+                let rest: String = std::iter::once(ch).chain(chars.clone()).collect();
+                if expect_operand {
+                    bail!("--formula {name}: expected a number, a metric, or '(' at {rest:?} in {expression:?}");
+                }
+                bail!("--formula {name}: expected an operator at {rest:?} in {expression:?}");
+            }
         }
+    }
+    if expect_operand {
+        bail!("--formula {name}: {expression:?} ends with an operator or '('; add the missing operand");
     }
     if depth != 0 {
         bail!("--formula {name}: unbalanced '(' in {expression:?}");
@@ -284,16 +311,29 @@ pub async fn count(cfg: &Config, options: EntityCountOptions) -> Result<()> {
                 request.experimental,
             )
         })?;
-    let meta = formatter::Metadata {
+    let mut meta = formatter::Metadata {
         count: raw_response_metadata(&response).0,
         ..Default::default()
     };
-    let output = if options.raw {
-        response
-    } else {
-        request.normalize(response)?
-    };
-    formatter::output_with_meta(cfg, &output, &meta)
+    if options.raw {
+        return formatter::output_with_meta(cfg, &response, &meta);
+    }
+    let output = request.normalize(response)?;
+    // The envelope keeps the warnings when --jq selects other fields.
+    meta.warnings = output["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    formatter::format_and_print_with(
+        &output,
+        &cfg.output_format,
+        cfg.jq.as_deref(),
+        Some(&meta),
+        Some(formatter::TableOptions::default().rows_at("/results")),
+    )
 }
 
 /// One kind_counts request: the same filter counted for each kind.
@@ -709,6 +749,24 @@ mod tests {
             ("ratio=count) / (2", "unbalanced ')'"),
             ("count=count * 2", r#"duplicate metric name "count""#),
             ("unowned=count", r#"duplicate metric name "unowned""#),
+            ("ratio=count +", "ends with an operator or '('"),
+            ("ratio=(", "ends with an operator or '('"),
+            (
+                "ratio=* count",
+                r#"expected a number, a metric, or '(' at "* count""#,
+            ),
+            ("ratio=()", r#"expected a number, a metric, or '(' at ")""#),
+            (
+                "ratio=.5 * count",
+                r#"expected a number, a metric, or '(' at ".5 * count""#,
+            ),
+            ("ratio=count count", r#"expected an operator at "count""#),
+            ("ratio=2(count)", r#"expected an operator at "(count)""#),
+            (
+                "ratio=1.2.3 * count",
+                r#"expected an operator at ".3 * count""#,
+            ),
+            ("ratio=count * 5.", "a number needs digits after '.'"),
         ] {
             let mut input = options();
             input.counts = vec!["unowned=_missing_:owner".into()];
@@ -735,6 +793,17 @@ mod tests {
             input.formulas = formulas.iter().map(|formula| formula.to_string()).collect();
             let error = aggregate_attributes(&input).unwrap_err().to_string();
             assert!(error.contains(message), "{formulas:?}: {error}");
+        }
+        // UEG's grammar allows signs before operands and nested parentheses.
+        for formula in [
+            "signed=-(unowned + 1) / +count",
+            "nested=((count)) * -2",
+            "tight=unowned*100/count",
+        ] {
+            let mut input = options();
+            input.counts = vec!["unowned=_missing_:owner".into()];
+            input.formulas = vec![formula.into()];
+            assert!(aggregate_attributes(&input).is_ok(), "{formula}");
         }
     }
 
@@ -815,6 +884,10 @@ mod tests {
             let error = KindCountRequest::new(&input).unwrap_err().to_string();
             assert!(error.contains(&format!("pass --kind {kind}")), "{error}");
         }
+        // A kind named in a quoted value is text, not a scope.
+        let mut input = count_options(&["incident"]);
+        input.filter = Some(r#"title:"Investigate kind:service""#.into());
+        assert!(KindCountRequest::new(&input).is_ok());
         for kinds in [&[][..], &[" "][..], &["service) OR (kind:team"][..]] {
             assert!(
                 KindCountRequest::new(&count_options(kinds)).is_err(),

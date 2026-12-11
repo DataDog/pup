@@ -200,7 +200,7 @@ fn kind_counts_send_one_kindless_filter_and_flag_ambiguous_zeros() {
         ]))
         .with_header("content-type", "application/json")
         .with_body(response.to_string())
-        .expect(2)
+        .expect(4)
         .create();
     let args = [
         "idp",
@@ -238,6 +238,24 @@ fn kind_counts_send_one_kindless_filter_and_flag_ambiguous_zeros() {
         &[&["--no-envelope"][..], &args, &["--raw"]].concat(),
     ));
     assert_eq!(raw, response);
+
+    // The envelope keeps the warning when --jq selects only the rows.
+    let rows = payload(pup(&server, &[&["--jq", ".results"][..], &args].concat()));
+    assert_eq!(rows["data"][1]["count"], 0);
+    assert_eq!(rows["metadata"]["warnings"], data["warnings"]);
+    // A table has one row per kind, and prints the warning on stderr.
+    let table = pup(&server, &[&args[..], &["--output", "table"]].concat());
+    let stdout = String::from_utf8_lossy(&table.stdout);
+    let stderr = String::from_utf8_lossy(&table.stderr);
+    assert!(table.status.success(), "{stderr}");
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.contains("datastore") && line.contains('0')),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("fields}"), "{stdout}");
+    assert!(stderr.contains("warning:"), "{stderr}");
     request.assert();
 }
 

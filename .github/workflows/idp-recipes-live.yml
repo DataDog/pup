@@ -1,0 +1,76 @@
+name: IDP Recipes (live)
+
+# Runs the dd-idp skill's documented commands against a live Datadog org, to
+# catch recipes that drifted from the Unified Entity Graph API. Skips unless
+# the PUP_IDP_LIVE_API_KEY and PUP_IDP_LIVE_APP_KEY secrets are set. The
+# PUP_IDP_LIVE_SITE variable picks the org's site (default: staging), and
+# PUP_IDP_RECIPE_SERVICE_NAME and PUP_IDP_RECIPE_TEAM_HANDLE give recipes real
+# placeholder values.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'  # Mondays at 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: idp-recipes-live
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  live-recipes:
+    name: Documented IDP commands
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check credentials
+        id: credentials
+        env:
+          DD_API_KEY: ${{ secrets.PUP_IDP_LIVE_API_KEY }}
+          DD_APP_KEY: ${{ secrets.PUP_IDP_LIVE_APP_KEY }}
+        run: |
+          if [ -n "$DD_API_KEY" ] && [ -n "$DD_APP_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipped: set the PUP_IDP_LIVE_API_KEY and PUP_IDP_LIVE_APP_KEY secrets to run the documented IDP commands against a live org."
+          fi
+      - if: steps.credentials.outputs.configured == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: steps.credentials.outputs.configured == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-ubuntu-idp-recipes-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            cargo-ubuntu-idp-recipes-
+            cargo-ubuntu-check-
+      - name: Install Rust
+        if: steps.credentials.outputs.configured == 'true'
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      # Build without credentials in the environment; only the run step sees them.
+      - name: Build
+        if: steps.credentials.outputs.configured == 'true'
+        run: cargo test --test idp_recipes_live --no-run
+      - name: Run documented IDP commands
+        if: steps.credentials.outputs.configured == 'true'
+        env:
+          DD_API_KEY: ${{ secrets.PUP_IDP_LIVE_API_KEY }}
+          DD_APP_KEY: ${{ secrets.PUP_IDP_LIVE_APP_KEY }}
+          DD_SITE: ${{ vars.PUP_IDP_LIVE_SITE || 'datad0g.com' }}
+          PUP_IDP_RECIPES_LIVE: '1'
+          PUP_IDP_RECIPE_SERVICE_NAME: ${{ vars.PUP_IDP_RECIPE_SERVICE_NAME }}
+          PUP_IDP_RECIPE_TEAM_HANDLE: ${{ vars.PUP_IDP_RECIPE_TEAM_HANDLE }}
+          PUP_NO_UPDATE_CHECK: '1'
+        run: cargo test --test idp_recipes_live -- --nocapture documented_idp_commands_still_run_against_a_live_org

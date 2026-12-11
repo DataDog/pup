@@ -260,6 +260,36 @@ fn kind_counts_send_one_kindless_filter_and_flag_ambiguous_zeros() {
 }
 
 #[test]
+fn kind_count_warnings_in_metadata_follow_pii_redaction() {
+    let mut server = Server::new();
+    let request = server
+        .mock("GET", "/api/v2/idp/entity_graph/kind_counts")
+        .match_query(Matcher::Any)
+        .with_header("content-type", "application/json")
+        .with_body(
+            r#"{"data":[{"id":"4111111111111111","type":"kind_count","attributes":{"count":0}}]}"#,
+        )
+        .create();
+    let result = payload(pup(
+        &server,
+        &[
+            "--enable-pii-redaction",
+            "idp",
+            "entities",
+            "count",
+            "lifecycle:production",
+            "--kind",
+            "4111111111111111",
+        ],
+    ));
+    let warning = result["metadata"]["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("counted 0"), "{warning}");
+    assert!(!warning.contains("4111111111111111"), "{warning}");
+    assert_eq!(result["metadata"]["warnings"], result["data"]["warnings"]);
+    request.assert();
+}
+
+#[test]
 fn kind_counts_reject_kind_scoped_filters_before_calling_ueg() {
     let mut server = Server::new();
     let request = server

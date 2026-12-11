@@ -319,14 +319,15 @@ pub async fn count(cfg: &Config, options: EntityCountOptions) -> Result<()> {
         return formatter::output_with_meta(cfg, &response, &meta);
     }
     let output = request.normalize(response)?;
-    // The envelope keeps the warnings when --jq selects other fields.
+    // The envelope keeps the warnings when --jq selects other fields. Pup does
+    // not redact envelope metadata, so redact the copies here.
     meta.warnings = output["warnings"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
+        .map(|warning| Ok(crate::output::redact_text_if_enabled(warning)?.into_owned()))
+        .collect::<Result<_>>()?;
     formatter::format_and_print_with(
         &output,
         &cfg.output_format,

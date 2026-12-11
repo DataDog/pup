@@ -214,6 +214,16 @@ const CURSOR_POINTERS: &[&str] = &[
     "/next_page_token",
 ];
 
+/// Response locations that carry an explicit boolean pagination signal
+/// indicating whether another page exists. When present as a JSON boolean,
+/// this takes precedence over count-based heuristics so a final numbered page
+/// is not falsely flagged as truncated.
+const HAS_MORE_POINTERS: &[&str] = &[
+    "/meta/page/has_more_results",
+    "/meta/has_more_results",
+    "/has_more_results",
+];
+
 /// Response locations whose `true` value marks a partial result.
 const TRUNCATION_POINTERS: &[&str] = &[
     "/truncated",
@@ -414,6 +424,12 @@ fn derive_truncated(raw: &serde_json::Value) -> bool {
     let flagged = TRUNCATION_POINTERS
         .iter()
         .any(|pointer| raw.pointer(pointer) == Some(&serde_json::Value::Bool(true)));
+    if let Some(has_more) = HAS_MORE_POINTERS
+        .iter()
+        .find_map(|pointer| raw.pointer(pointer).and_then(serde_json::Value::as_bool))
+    {
+        return flagged || has_more;
+    }
     flagged
         || TOTAL_COUNT_POINTERS.iter().any(|(total, items)| {
             let total = raw.pointer(total).and_then(serde_json::Value::as_u64);
@@ -3139,6 +3155,111 @@ mod tests {
         let complete =
             serde_json::json!({"data": [1, 2], "meta": {"page": {"total_filtered_count": 2}}});
         assert!(!derive_truncated(&complete));
+    }
+
+    #[test]
+    fn test_truncation_from_has_more_results_false() {
+        let partial_final = serde_json::json!({
+            "data": [1, 2],
+            "meta": {"page": {"has_more_results": false, "total_filtered_count": 5}}
+        });
+        assert!(!derive_truncated(&partial_final));
+        let env = build_envelope(partial_final, None, None).unwrap();
+        assert_eq!(env["metadata"]["truncated"], false);
+
+        let full_final = serde_json::json!({
+            "data": [1, 2, 3],
+            "meta": {"page": {"has_more_results": false, "total_filtered_count": 6}}
+        });
+        assert!(!derive_truncated(&full_final));
+        let env = build_envelope(full_final, None, None).unwrap();
+        assert_eq!(env["metadata"]["truncated"], false);
+
+        let meta_false = serde_json::json!({
+            "data": [1],
+            "meta": {"has_more_results": false, "page": {"total_filtered_count": 5}}
+        });
+        assert!(!derive_truncated(&meta_false));
+
+        let top_false = serde_json::json!({
+            "data": [1],
+            "has_more_results": false,
+            "meta": {"page": {"total_filtered_count": 5}}
+        });
+        assert!(!derive_truncated(&top_false));
+    }
+
+    #[test]
+    fn test_truncation_flags_preserved_when_has_more_results_false() {
+        for raw in [
+            serde_json::json!({
+                "data": {"attributes": {"is_truncated": true}},
+                "meta": {"page": {"has_more_results": false}}
+            }),
+            serde_json::json!({
+                "truncated": true,
+                "data": [1, 2],
+                "meta": {"page": {"has_more_results": false, "total_filtered_count": 5}}
+            }),
+        ] {
+            assert!(derive_truncated(&raw), "{raw}");
+            let env = build_envelope(raw, None, None).unwrap();
+            assert_eq!(env["metadata"]["truncated"], true);
+        }
+    }
+
+    #[test]
+    fn test_truncation_from_has_more_results_true() {
+        for raw in [
+            serde_json::json!({"data": [1, 2], "meta": {"page": {"has_more_results": true, "total_filtered_count": 2}}}),
+            serde_json::json!({"data": [1], "meta": {"has_more_results": true}}),
+            serde_json::json!({"data": [1], "has_more_results": true}),
+        ] {
+            assert!(derive_truncated(&raw), "{raw}");
+            let env = build_envelope(raw, None, None).unwrap();
+            assert_eq!(env["metadata"]["truncated"], true);
+        }
+    }
+
+    #[test]
+    fn test_truncation_falls_back_when_has_more_results_absent_or_non_bool() {
+        for bad_value in [
+            serde_json::json!("false"),
+            serde_json::json!(0),
+            serde_json::Value::Null,
+        ] {
+            let truncated_by_total = serde_json::json!({
+                "data": [1, 2],
+                "meta": {"page": {"has_more_results": bad_value, "total_filtered_count": 5}}
+            });
+            assert!(
+                derive_truncated(&truncated_by_total),
+                "{truncated_by_total}"
+            );
+
+            let complete_by_total = serde_json::json!({
+                "data": [1, 2],
+                "meta": {"page": {"has_more_results": bad_value, "total_filtered_count": 2}}
+            });
+            assert!(!derive_truncated(&complete_by_total), "{complete_by_total}");
+        }
+
+        let flagged = serde_json::json!({
+            "truncated": true,
+            "meta": {"page": {"has_more_results": "false"}}
+        });
+        assert!(derive_truncated(&flagged));
+
+        let absent_truncated = serde_json::json!({
+            "data": [1],
+            "meta": {"page": {"total_filtered_count": 3}}
+        });
+        assert!(derive_truncated(&absent_truncated));
+        let absent_complete = serde_json::json!({
+            "data": [1, 2, 3],
+            "meta": {"page": {"total_filtered_count": 3}}
+        });
+        assert!(!derive_truncated(&absent_complete));
     }
 
     #[test]

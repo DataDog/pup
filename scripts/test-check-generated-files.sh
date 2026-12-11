@@ -219,7 +219,40 @@ commit_all "$repo" "main marks monitors.rs as generated"
 git -C "$repo" checkout -q feature
 assert_fail "base adds header while stale PR edits same file" "$repo" "src/commands/monitors.rs"
 
-# 15. Failing git diff must exit non-zero instead of reporting clean
+# 15. Stale PR edits a file that base renamed into src/generated/
+repo="$TMP_ROOT/base-rename-to-generated-dir"
+init_repo "$repo"
+printf 'pub fn foo() {\n    let a = 1;\n    let b = 2;\n    let _ = a + b;\n}\n' > "$repo/src/commands/foo.rs"
+commit_all "$repo" "add hand-written foo.rs on main"
+git -C "$repo" checkout -q -b feature
+printf '// stale PR edit\n' >> "$repo/src/commands/foo.rs"
+commit_all "$repo" "stale PR edits foo.rs"
+git -C "$repo" checkout -q main
+git -C "$repo" mv src/commands/foo.rs src/generated/foo.rs
+commit_all "$repo" "main moves foo.rs into src/generated/"
+git -C "$repo" checkout -q feature
+assert_fail "stale PR edit catches base rename into src/generated/" "$repo" "moved to src/generated/foo.rs on base"
+
+# 16. Stale PR edits a file that base renamed to a header-bearing generated file
+repo="$TMP_ROOT/base-rename-to-generated-header"
+init_repo "$repo"
+printf 'pub fn foo() {\n    let a = 1;\n    let b = 2;\n    let c = 3;\n    let d = 4;\n    let _ = a + b + c + d;\n}\n' > "$repo/src/foo.rs"
+commit_all "$repo" "add hand-written src/foo.rs on main"
+git -C "$repo" checkout -q -b feature
+printf '// stale PR edit\n' >> "$repo/src/foo.rs"
+commit_all "$repo" "stale PR edits src/foo.rs"
+git -C "$repo" checkout -q main
+git -C "$repo" mv src/foo.rs src/bar.rs
+{
+  printf '%s\n\n' "$GEN_HEADER"
+  cat "$repo/src/bar.rs"
+} > "$repo/src/bar.rs.tmp"
+mv "$repo/src/bar.rs.tmp" "$repo/src/bar.rs"
+commit_all "$repo" "main moves src/foo.rs to generated src/bar.rs"
+git -C "$repo" checkout -q feature
+assert_fail "stale PR edit catches base rename to generated-header file" "$repo" "moved to src/bar.rs on base"
+
+# 17. Failing git diff must exit non-zero instead of reporting clean
 repo="$TMP_ROOT/failing-git-diff"
 init_repo "$repo"
 git -C "$repo" checkout -q -b feature
@@ -229,7 +262,7 @@ head_tree="$(git -C "$repo" rev-parse 'HEAD^{tree}')"
 rm -f "$repo/.git/objects/${head_tree:0:2}/${head_tree:2}"
 assert_fail "failing git diff exits non-zero" "$repo" "unable to read tree"
 
-# 16. Missing CLI arguments fail with usage error
+# 18. Missing CLI arguments fail with usage error
 status=0
 output="$("$CHECK_SCRIPT" 2>&1)" || status=$?
 if [[ "$status" -ne 0 ]] && printf '%s\n' "$output" | grep -Fq "Usage:"; then
@@ -242,7 +275,7 @@ fi
 
 # ── Positive cases (must pass) ───────────────────────────────────────────────
 
-# 17. Editing hand-written files (including Cargo.toml)
+# 19. Editing hand-written files (including Cargo.toml)
 repo="$TMP_ROOT/edit-handwritten"
 init_repo "$repo"
 git -C "$repo" checkout -q -b feature
@@ -252,7 +285,7 @@ printf 'pub fn new_cmd() {}\n' > "$repo/src/commands/new_cmd.rs"
 commit_all "$repo" "edit hand-written files"
 assert_pass "edit hand-written files and Cargo.toml" "$repo" "OK:"
 
-# 18. Same-repo generated PR branch bypasses check
+# 20. Same-repo generated PR branch bypasses check
 repo="$TMP_ROOT/same-repo-generated-branch"
 init_repo "$repo"
 git -C "$repo" checkout -q -b feature
@@ -264,13 +297,13 @@ assert_pass "same-repo generated PR branch bypass" "$repo" "Skipping generated-f
   PR_HEAD_REPO="DataDog/pup" \
   PR_HEAD_REF="datadog-api-spec/generated/12345"
 
-# 19. PR with generated-files-sync label bypasses check (single and multi-label)
+# 21. PR with generated-files-sync label bypasses check (single and multi-label)
 assert_pass "generated-files-sync single label bypass" "$repo" "Skipping generated-files check" \
   PR_LABELS="generated-files-sync"
 assert_pass "generated-files-sync multi-label bypass" "$repo" "Skipping generated-files check" \
   PR_LABELS=$'bug\ngenerated-files-sync\ndocs'
 
-# 20. Stale PR branch when main advances with generated-file edits
+# 22. Stale PR branch when main advances with generated-file edits
 repo="$TMP_ROOT/stale-branch-main-gen"
 init_repo "$repo"
 git -C "$repo" checkout -q -b feature
@@ -282,7 +315,36 @@ commit_all "$repo" "main generated update"
 git -C "$repo" checkout -q feature
 assert_pass "stale PR passes when main updates generated files" "$repo" "OK:"
 
-# 21. Hand-written file mentioning DO NOT EDIT after line 5 passes
+# 23. Stale PR edits a file that base renamed to another non-generated path
+repo="$TMP_ROOT/base-rename-non-generated"
+init_repo "$repo"
+printf 'pub fn foo() {\n    let a = 1;\n    let b = 2;\n    let _ = a + b;\n}\n' > "$repo/src/foo.rs"
+commit_all "$repo" "add hand-written src/foo.rs on main"
+git -C "$repo" checkout -q -b feature
+printf '// stale PR edit\n' >> "$repo/src/foo.rs"
+commit_all "$repo" "stale PR edits src/foo.rs"
+git -C "$repo" checkout -q main
+git -C "$repo" mv src/foo.rs src/bar.rs
+commit_all "$repo" "main moves src/foo.rs to non-generated src/bar.rs"
+git -C "$repo" checkout -q feature
+assert_pass "stale PR passes when base renames file to non-generated path" "$repo" "OK:"
+
+# 24. Base renames an unrelated file into src/generated/ while PR edits another file
+repo="$TMP_ROOT/base-rename-unrelated-generated"
+init_repo "$repo"
+printf 'pub fn other() {\n    let a = 1;\n    let b = 2;\n    let _ = a + b;\n}\n' > "$repo/src/other.rs"
+printf 'pub fn unrelated() {}\n' > "$repo/src/unrelated.rs"
+commit_all "$repo" "add other.rs and unrelated.rs on main"
+git -C "$repo" checkout -q -b feature
+printf '// PR edit to unrelated\n' >> "$repo/src/unrelated.rs"
+commit_all "$repo" "PR edits src/unrelated.rs"
+git -C "$repo" checkout -q main
+git -C "$repo" mv src/other.rs src/generated/other.rs
+commit_all "$repo" "main moves src/other.rs into src/generated/"
+git -C "$repo" checkout -q feature
+assert_pass "PR passes when base renames unrelated file into src/generated/" "$repo" "OK:"
+
+# 25. Hand-written file mentioning DO NOT EDIT after line 5 passes
 repo="$TMP_ROOT/body-mention"
 init_repo "$repo"
 git -C "$repo" checkout -q -b feature
@@ -290,7 +352,7 @@ printf 'line1\nline2\nline3\nline4\nline5\n// Code generated by codegen. DO NOT 
 commit_all "$repo" "add doc note past line 5"
 assert_pass "DO NOT EDIT mention past line 5 passes" "$repo" "OK:"
 
-# 22. Binary file outside src/generated/ passes
+# 26. Binary file outside src/generated/ passes
 repo="$TMP_ROOT/binary-file"
 init_repo "$repo"
 git -C "$repo" checkout -q -b feature

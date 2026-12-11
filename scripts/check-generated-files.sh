@@ -87,8 +87,56 @@ head_commit="$(git rev-parse --verify "${head_rev}^{commit}")"
 merge_base="$(git merge-base "$base_commit" "$head_commit")"
 
 diff_file="$(mktemp)"
-trap 'rm -f "$diff_file"' EXIT
+base_diff_file=""
+cleanup() {
+  rm -f "$diff_file"
+  if [[ -n "$base_diff_file" ]]; then
+    rm -f "$base_diff_file"
+  fi
+}
+trap cleanup EXIT
+
 git -c diff.renames=true diff --name-status -z -M "$merge_base" "$head_commit" > "$diff_file"
+
+base_rename_srcs=()
+base_rename_dsts=()
+if [[ "$base_commit" != "$merge_base" ]]; then
+  base_diff_file="$(mktemp)"
+  git -c diff.renames=true diff --name-status -z -M "$merge_base" "$base_commit" > "$base_diff_file"
+  while IFS= read -r -d '' base_status; do
+    case "$base_status" in
+      R*)
+        IFS= read -r -d '' base_old
+        IFS= read -r -d '' base_new
+        base_rename_srcs+=("$base_old")
+        base_rename_dsts+=("$base_new")
+        ;;
+      C*)
+        IFS= read -r -d '' _
+        IFS= read -r -d '' _
+        ;;
+      *)
+        IFS= read -r -d '' _
+        ;;
+    esac
+  done < "$base_diff_file"
+fi
+
+find_flagged_base_rename() {
+  local candidate="$1"
+  [[ -n "$candidate" ]] || return 1
+  local i
+  for ((i = 0; i < ${#base_rename_srcs[@]}; i++)); do
+    if [[ "${base_rename_srcs[i]}" == "$candidate" ]]; then
+      local dest="${base_rename_dsts[i]}"
+      if is_generated_path "$dest" || has_generated_header "$base_commit" "$dest"; then
+        printf '%s' "$dest"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
 
 offending=()
 
@@ -137,6 +185,15 @@ while IFS= read -r -d '' status; do
   elif [[ "$base_commit" != "$merge_base" ]]; then
     if has_generated_header "$base_commit" "$old_path" || has_generated_header "$base_commit" "$new_path"; then
       flagged=true
+    else
+      base_dest="$(find_flagged_base_rename "$old_path" || true)"
+      if [[ -z "$base_dest" && "$new_path" != "$old_path" ]]; then
+        base_dest="$(find_flagged_base_rename "$new_path" || true)"
+      fi
+      if [[ -n "$base_dest" ]]; then
+        flagged=true
+        label="${label} [moved to ${base_dest} on base]"
+      fi
     fi
   fi
 

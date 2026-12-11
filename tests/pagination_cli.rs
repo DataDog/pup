@@ -35,6 +35,66 @@ fn stderr(output: &std::process::Output) -> String {
 }
 
 #[test]
+fn folder_list_reports_more_pages_across_output_modes() {
+    let mut server = Server::new();
+    let first_page = server
+        .mock("GET", "/api/unstable/collections")
+        .match_query(Matcher::AllOf(vec![
+            Matcher::UrlEncoded("page[number]".into(), "1".into()),
+            Matcher::UrlEncoded("page[size]".into(), "25".into()),
+        ]))
+        .with_status(200)
+        .with_body(
+            json!({
+                "data": (1..=25).map(|n| json!({"id": format!("folder-{n}")})).collect::<Vec<_>>(),
+                "meta": {"page": {"total_count": 26}}
+            })
+            .to_string(),
+        )
+        .expect(2)
+        .create();
+    let last_page = server
+        .mock("GET", "/api/unstable/collections")
+        .match_query(Matcher::AllOf(vec![
+            Matcher::UrlEncoded("page[number]".into(), "2".into()),
+            Matcher::UrlEncoded("page[size]".into(), "25".into()),
+        ]))
+        .with_status(200)
+        .with_body(r#"{"data":[{"id":"folder-26"}],"meta":{"page":{"total_count":26}}}"#)
+        .create();
+
+    let body = payload(pup(
+        &server,
+        &["notebooks", "folders", "list", "--jq", ".data"],
+    ));
+    assert_eq!(body["metadata"]["truncated"], true);
+    assert_eq!(body["metadata"]["next_page"], 2);
+    assert_eq!(body["metadata"]["count"], 25);
+
+    let output = pup(
+        &server,
+        &["notebooks", "folders", "list", "--output", "table"],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("truncated=true next_page=2"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(stderr(&output).contains("rerun with --page=2"));
+
+    let body = payload(pup(
+        &server,
+        &["notebooks", "folders", "list", "--page", "2"],
+    ));
+    assert_eq!(body["metadata"]["truncated"], false);
+    assert!(body["metadata"].get("next_page").is_none());
+
+    first_page.assert();
+    last_page.assert();
+}
+
+#[test]
 fn default_envelope_carries_the_cursor_in_metadata() {
     let mut server = Server::new();
     let request = logs_page(&mut server, Some("next-page"));

@@ -941,6 +941,23 @@ pup notebooks get 12345 --output markdown > notebook.md
 pup notebooks get 12345 --output json --jq '.data.attributes'
 ```
 
+### Open or edit interactively
+
+```bash
+# Open in the default browser on the configured Datadog site
+pup notebooks open 12345
+
+# Sync Markdown saves while $EDITOR is open; flush pending changes on exit
+pup notebooks editor 12345
+pup notebooks editor 12345 --section sec_abc --strict
+
+# GUI editors need a command that waits for the file to close
+EDITOR="code --wait" pup notebooks editor 12345
+```
+
+Editor sessions use `vi` by default (`notepad` on Windows). If syncing fails,
+the error reports the local Markdown path so edits can be recovered.
+
 ### Replace, append, or update metadata
 
 ```bash

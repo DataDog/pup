@@ -51,7 +51,7 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | mcp-gateway | tools (list, call) | src/commands/mcp_gateway.rs | ✅ |
 | processes | list | src/commands/processes.rs | ✅ |
 | users | list, get, roles, service-accounts (create, app-keys CRUD) | src/commands/users.rs | ✅ |
-| notebooks | search, create, get, update, replace, edit, append, remove, diff, delete; sections, tasks, widgets, images, annotations | src/commands/notebooks.rs, src/commands/notebook_images.rs, src/commands/annotations.rs | ✅ |
+| notebooks | search, create, get, open, editor, update, replace, edit, append, remove, diff, delete; sections, tasks, widgets, images, annotations | src/commands/notebooks.rs, src/commands/notebook_images.rs, src/commands/annotations.rs | ✅ |
 | security | rules, signals, findings, content-packs, risk-scores | src/commands/security.rs | ✅ |
 | organizations | get, list | src/commands/organizations.rs | ✅ |
 | service-catalog | list, get | src/commands/service_catalog.rs | ✅ |
@@ -379,6 +379,10 @@ steps) bypass `format_and_print` and do not honor `--jq`.
   text replacements.
 - Use `create --title` or a leading H1 instead of `create --name`, and
   `--output markdown` for document exports.
+- `open ID` opens the notebook in the default browser using the configured Datadog site.
+- `editor ID` opens Markdown in `$EDITOR` and syncs saves while the editor runs.
+  Use `--section` to edit a section and its descendants, and a waiting command
+  such as `EDITOR="code --wait"` for GUI editors. Failed sessions retain the local file.
 - `diff ID --file notebook.md` produces a unified Markdown diff and exits 0 when
   equal, 1 when different, and 2 on error. Structured JSON diffs and `--only` /
   `--ignore` filters are removed. Check for exit code 1 before triggering a write.

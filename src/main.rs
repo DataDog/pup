@@ -2411,6 +2411,8 @@ enum Commands {
     ///
     /// SAFE EDITING:
     ///   `update` changes metadata; `replace` replaces notebook or section content.
+    ///   `editor` opens $EDITOR with live saves.
+    ///   `open` opens the notebook in your default browser.
     ///   `edit` replaces exact text with match-count checks; `append` adds content.
     ///   `remove` clears the body or removes a selected section.
     ///   Mutations require confirmation unless --yes is set or an agent is detected.
@@ -2432,6 +2434,8 @@ enum Commands {
     ///   pup notebooks tasks 123 --unchecked
     ///   pup notebooks --yes replace 123 --file notebook.md
     ///   pup notebooks --yes append 123 --file follow-up.md
+    ///   pup notebooks --yes editor 123
+    ///   pup notebooks open 123
     ///   pup notebooks --yes edit 123 -- "teh service" "the service"
     ///   pup notebooks images upload ./screenshot.png
     ///
@@ -15987,6 +15991,11 @@ mod test_agent_schema {
             .find(|argument| argument["name"] == "replacements")
             .unwrap();
         assert_eq!(replacements["requires_double_dash"], true);
+        let editor = filtered(&["notebooks", "editor"]).unwrap();
+        assert_eq!(editor["commands"][0]["read_only"], false);
+        assert_eq!(editor["commands"][0]["returns"]["documented"], true);
+        let open = filtered(&["notebooks", "open"]).unwrap();
+        assert_eq!(open["commands"][0]["read_only"], true);
     }
 
     #[test]
@@ -16466,6 +16475,7 @@ fn classify_write(full_path: &str, leaf: &str, write_commands: &[&str]) -> bool 
             "notebooks tasks check"
                 | "notebooks replace"
                 | "notebooks append"
+                | "notebooks editor"
                 | "inference benchmarks datasets complete"
         )
 }

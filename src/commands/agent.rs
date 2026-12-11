@@ -78,6 +78,14 @@ pub fn returns_for(full_path: &str) -> serde_json::Value {
         "metrics query" | "metrics search" => metrics_query_returns(),
         "security findings schema" => findings_schema_returns(),
         "setup" => setup_returns(),
+        "notebooks editor" | "notebooks open" => serde_json::json!({
+            "documented": true,
+            "data": {"description": "No stdout or structured envelope."},
+            "notes": [
+                "Requires the native Pup CLI. Rejects explicit --jq; ignores inherited PUP_FILTER.",
+                "editor syncs Markdown saves and flushes pending changes on editor exit; open launches the default browser."
+            ]
+        }),
         "notebooks diff" => serde_json::json!({
             "documented": true,
             "data": {"description": "Unified diff on stdout, with no structured envelope."},

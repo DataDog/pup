@@ -1,4 +1,6 @@
 mod document;
+#[cfg(not(target_arch = "wasm32"))]
+mod editor;
 
 use std::io::Write;
 
@@ -45,6 +47,17 @@ pub(crate) enum NotebookActions {
     /// for a Markdown document; --section selects a heading and its descendants.
     #[command(verbatim_doc_comment)]
     Get(GetArgs),
+    /// Open a notebook in your default browser
+    Open(NotebookArg),
+    /// Open a notebook in $EDITOR and sync saves
+    ///
+    /// Opens the fetched Markdown in $EDITOR (default: vi; notepad on Windows). File saves sync while
+    /// the editor runs; exiting the editor flushes pending changes. Use a waiting
+    /// command, such as EDITOR="code --wait", for GUI editors. --section selects
+    /// a section and its descendants. Writes no stdout. Failed sessions retain
+    /// the local Markdown file for recovery. Requires the native Pup CLI.
+    #[command(verbatim_doc_comment)]
+    Editor(EditorArgs),
     /// Update notebook metadata without replacing content
     ///
     /// Use --title or a JSON:API notebook resource in --file. Content changes
@@ -136,10 +149,11 @@ impl NotebookActions {
     pub(crate) fn is_local_discovery(&self) -> bool {
         matches!(
             self,
-            Self::Widgets(WidgetsArgs {
-                command: Some(WidgetCommands::Types | WidgetCommands::Schema { .. }),
-                ..
-            })
+            Self::Open(_)
+                | Self::Widgets(WidgetsArgs {
+                    command: Some(WidgetCommands::Types | WidgetCommands::Schema { .. }),
+                    ..
+                })
         )
     }
 }
@@ -246,6 +260,19 @@ pub(crate) struct GetArgs {
     /// Select fields on included or individually selected sections
     #[arg(long, value_delimiter = ',', value_parser = ["heading", "level", "path", "position", "markdown", "document_revision", "notebook"], conflicts_with = "markdown_output")]
     section_fields: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct EditorArgs {
+    /// Notebook ID
+    #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    notebook_id: String,
+    /// Edit this section and its descendants
+    #[arg(long, value_name = "SECTION_ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    section: Option<String>,
+    /// Reject invalid widget definitions introduced by this write
+    #[arg(long)]
+    strict: bool,
 }
 
 #[derive(Args, Debug)]
@@ -597,6 +624,7 @@ pub(crate) async fn run(
         NotebookActions::Create(args) => args.strict,
         NotebookActions::Replace(args) => args.strict,
         NotebookActions::Edit(args) => args.strict,
+        NotebookActions::Editor(args) => args.strict,
         NotebookActions::Append(args) => args.strict,
         NotebookActions::Remove(args) => args.strict,
         NotebookActions::Widgets(_) => true,
@@ -616,6 +644,16 @@ pub(crate) async fn run(
         NotebookActions::Search(args) => app.discover(args).await,
         NotebookActions::Create(args) => app.create(args).await,
         NotebookActions::Get(args) => app.get(args).await,
+        NotebookActions::Open(args) => app.open(args),
+        NotebookActions::Editor(args) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            return app.edit_in_editor(args).await;
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = args;
+                bail!("editor sessions require the native Pup CLI");
+            }
+        }
         NotebookActions::Update(args) => app.update_metadata(args).await,
         NotebookActions::Replace(args) => app.replace(args).await,
         NotebookActions::Edit(args) => app.edit(args).await,
@@ -645,6 +683,29 @@ pub(crate) async fn run(
 }
 
 impl App<'_> {
+    fn open(&self, args: NotebookArg) -> Result<Outcome> {
+        self.ensure_direct_output("notebooks open")?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Browser navigation needs saved site metadata, but never tokens.
+            let session_site = if self.cfg.site_explicit {
+                None
+            } else if let Some(org) = self.cfg.org.as_deref() {
+                crate::auth::storage::find_session_site(org)
+            } else {
+                crate::auth::storage::find_default_session_site()
+            };
+            let url = notebook_browser_url(self.cfg, session_site.as_deref(), &args.notebook_id)?;
+            open::that(&url).with_context(|| format!("could not open {url} in your browser"))?;
+            Ok(Outcome::Success)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = args;
+            bail!("opening a browser requires the native Pup CLI");
+        }
+    }
+
     async fn discover(&self, args: NotebookDiscoveryArgs) -> Result<Outcome> {
         self.ensure_structured_output()?;
         if !(1..=MAX_NOTEBOOK_RESULTS).contains(&args.limit) {
@@ -1519,6 +1580,22 @@ impl WidgetsArgs {
             })),
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn notebook_browser_url(
+    cfg: &Config,
+    session_site: Option<&str>,
+    notebook_id: &str,
+) -> Result<String> {
+    let session_site = session_site.map(crate::settings::normalize_site);
+    let site = session_site.as_deref().unwrap_or(&cfg.site);
+    crate::settings::validate_site(site)?;
+    Ok(format!(
+        "https://{}/notebook/{}",
+        crate::settings::auth_host_for(site),
+        util_ext::percent_encode(notebook_id)
+    ))
 }
 
 fn notebook_path(notebook_id: &str) -> String {
@@ -2593,6 +2670,58 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn browser_links_use_the_site_ui_host_and_encode_notebook_ids() {
+        for (site, host) in [
+            ("datadoghq.com", "app.datadoghq.com"),
+            ("datadoghq.eu", "app.datadoghq.eu"),
+            ("us3.datadoghq.com", "us3.datadoghq.com"),
+            ("ddog-gov.com", "app.ddog-gov.com"),
+            ("custom.datadoghq.com", "custom.datadoghq.com"),
+        ] {
+            assert_eq!(
+                notebook_browser_url(&test_config_for_browser(site), None, "123").unwrap(),
+                format!("https://{host}/notebook/123")
+            );
+        }
+        assert_eq!(
+            notebook_browser_url(
+                &test_config_for_browser("datadoghq.com"),
+                None,
+                "123?x=y#z/other"
+            )
+            .unwrap(),
+            "https://app.datadoghq.com/notebook/123%3Fx%3Dy%23z%2Fother"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn test_config_for_browser(site: &str) -> Config {
+        Config {
+            site: site.into(),
+            ..crate::test_support::default_test_config()
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn browser_links_normalize_saved_sites_but_preserve_configured_hosts() {
+        let cfg = test_config_for_browser(&crate::settings::normalize_site("app.api.example.com"));
+        assert_eq!(
+            notebook_browser_url(&cfg, None, "123").unwrap(),
+            "https://api.example.com/notebook/123"
+        );
+        assert_eq!(
+            notebook_browser_url(&cfg, Some("app.api.example.com"), "123").unwrap(),
+            "https://api.example.com/notebook/123"
+        );
+        assert!(notebook_browser_url(&cfg, Some("https://invalid/path"), "123").is_err());
+        assert!(
+            notebook_browser_url(&test_config_for_browser("invalid/path"), None, "123").is_err()
+        );
+    }
+
     #[test]
     fn parses_guarded_edits_and_rejects_ambiguous_inputs() {
         for args in [
@@ -2765,6 +2894,17 @@ mod tests {
             vec!["pup", "notebooks", "create", "--private", "--", "# Secret"],
             vec!["pup", "notebooks", "create", "--file-json", "notebook.json"],
             vec!["pup", "notebooks", "get", "123", "--section", "sec_abc"],
+            vec!["pup", "notebooks", "open", "123"],
+            vec!["pup", "notebooks", "editor", "123"],
+            vec![
+                "pup",
+                "notebooks",
+                "editor",
+                "123",
+                "--section",
+                "sec_1",
+                "--strict",
+            ],
             vec!["pup", "notebooks", "update", "123", "--title", "Renamed"],
             vec!["pup", "notebooks", "append", "123", "--", "# More"],
             vec!["pup", "notebooks", "diff", "123", "--file", "doc.md"],

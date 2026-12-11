@@ -282,3 +282,161 @@ fn piped_look_alike_document_is_wrapped_not_unwrapped() {
     let doc: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(doc["data"], foreign, "a foreign document is a payload");
 }
+
+/// A v1 metrics query body, as in issue #1368 (trimmed).
+fn metrics_query_body() -> Value {
+    json!({
+        "status": "ok", "res_type": "time_series", "resp_version": 1,
+        "query": "avg:system.cpu.user{*}", "from_date": 1797015547000_i64, "to_date": 1797015607000_i64,
+        "group_by": [], "times": [], "values": [], "message": "",
+        "series": [{
+            "metric": "system.cpu.user", "display_name": "system.cpu.user",
+            "expression": "avg:system.cpu.user{*}", "scope": "*", "tag_set": [],
+            "pointlist": [[1797015547000.0, 10.0], [1797015548000.0, 30.0]]
+        }]
+    })
+}
+
+fn mock_metrics_query(server: &mut Server, body: Value) -> Mock {
+    server
+        .mock("GET", "/api/v1/query")
+        .match_query(Matcher::Any)
+        .with_header("content-type", "application/json")
+        .with_body(body.to_string())
+        .create()
+}
+
+const METRICS_QUERY: [&str; 4] = [
+    "metrics",
+    "query",
+    "--query=avg:system.cpu.user{*}",
+    "--from=1m",
+];
+
+fn metrics_query_args<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+    METRICS_QUERY
+        .iter()
+        .copied()
+        .chain(extra.iter().copied())
+        .collect()
+}
+
+#[test]
+fn metrics_query_csv_and_tsv_print_one_row_per_point() {
+    let mut server = Server::new();
+    let request = mock_metrics_query(&mut server, metrics_query_body()).expect(2);
+    let (csv, csv_err) = run(&server, &metrics_query_args(&["--output", "csv"]));
+    assert_eq!(
+        csv.trim_end(),
+        "time,value\n1797015547000,10.0\n1797015548000,30.0"
+    );
+    assert!(
+        csv_err.contains(r#"metadata: command="metrics query" count=2 truncated=false"#),
+        "{csv_err}"
+    );
+
+    let (tsv, _) = run(&server, &metrics_query_args(&["--output", "tsv"]));
+    assert_eq!(
+        tsv.trim_end(),
+        "time\tvalue\n1797015547000\t10.0\n1797015548000\t30.0"
+    );
+    request.assert();
+}
+
+#[test]
+fn metrics_query_table_shows_points_not_the_response_fields() {
+    let mut server = Server::new();
+    let request = mock_metrics_query(&mut server, metrics_query_body());
+    let (table, _) = run(&server, &metrics_query_args(&["--output", "table"]));
+    assert_eq!(
+        table.trim_end(),
+        "+---------------+-------+\n\
+         | time          | value |\n\
+         +=======================+\n\
+         | 1797015547000 | 10.0  |\n\
+         |---------------+-------|\n\
+         | 1797015548000 | 30.0  |\n\
+         +---------------+-------+"
+    );
+    for leaked in ["from_date", "res_type", "fields}]"] {
+        assert!(!table.contains(leaked), "{leaked} leaked: {table}");
+    }
+    request.assert();
+}
+
+#[test]
+fn metrics_query_csv_labels_rows_of_each_series() {
+    let mut server = Server::new();
+    let body = json!({
+        "status": "ok", "group_by": ["host"],
+        "series": [
+            {"expression": "avg:system.cpu.user{host:a}", "pointlist": [[1000.0, 1.5]]},
+            {"expression": "avg:system.cpu.user{host:b}", "pointlist": [[1000.0, null]]}
+        ]
+    });
+    let request = mock_metrics_query(&mut server, body);
+    let (csv, _) = run(&server, &metrics_query_args(&["--output", "csv"]));
+    assert_eq!(
+        csv.trim_end(),
+        "series,time,value\navg:system.cpu.user{host:a},1000,1.5\navg:system.cpu.user{host:b},1000,"
+    );
+    request.assert();
+}
+
+#[test]
+fn metrics_query_search_uses_the_same_rows() {
+    let mut server = Server::new();
+    let request = mock_metrics_query(&mut server, metrics_query_body());
+    let (csv, _) = run(
+        &server,
+        &[
+            "metrics",
+            "search",
+            "--query=avg:system.cpu.user{*}",
+            "--output",
+            "csv",
+        ],
+    );
+    assert_eq!(csv.lines().next(), Some("time,value"), "{csv}");
+    assert_eq!(csv.lines().count(), 3, "{csv}");
+    request.assert();
+}
+
+#[test]
+fn metrics_query_without_points_prints_no_rows() {
+    let mut server = Server::new();
+    let body = json!({"status": "ok", "query": "avg:nope{*}", "series": []});
+    let request = mock_metrics_query(&mut server, body).expect(2);
+    let (csv, csv_err) = run(&server, &metrics_query_args(&["--output", "csv"]));
+    assert!(csv.is_empty(), "{csv}");
+    assert!(csv_err.contains("count=0"), "{csv_err}");
+    let (table, _) = run(&server, &metrics_query_args(&["--output", "table"]));
+    assert_eq!(table.trim_end(), "No results found");
+    request.assert();
+}
+
+#[test]
+fn metrics_query_error_keeps_the_reason_in_table_output() {
+    let mut server = Server::new();
+    let body = json!({"status": "error", "error": "Error parsing query: bad", "series": []});
+    let request = mock_metrics_query(&mut server, body);
+    let (table, _) = run(&server, &metrics_query_args(&["--output", "table"]));
+    assert!(table.contains("Error parsing query: bad"), "{table}");
+    request.assert();
+}
+
+#[test]
+fn metrics_query_jq_and_json_keep_the_full_response() {
+    let mut server = Server::new();
+    let request = mock_metrics_query(&mut server, metrics_query_body()).expect(2);
+    let (csv, _) = run(
+        &server,
+        &metrics_query_args(&["--output", "csv", "--jq", "[.series[] | {metric, scope}]"]),
+    );
+    assert_eq!(csv.trim_end(), "metric,scope\nsystem.cpu.user,*");
+
+    let doc = payload(pup(&server, &metrics_query_args(&[])));
+    assert_eq!(doc["data"]["res_type"], "time_series");
+    assert_eq!(doc["data"]["series"][0]["pointlist"][1][1], 30.0);
+    request.assert();
+}

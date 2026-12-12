@@ -32,11 +32,13 @@ fn matches_glob(text: &str, pattern: &str) -> bool {
 use datadog_api_client::datadogV1::api_metrics::{
     ListActiveMetricsOptionalParams, MetricsAPI as MetricsV1API,
 };
-use datadog_api_client::datadogV1::model::MetricMetadata;
+use datadog_api_client::datadogV1::model::{
+    MetricMetadata, MetricsQueryMetadata, MetricsQueryResponse,
+};
 use datadog_api_client::datadogV2::api_metrics::MetricsAPI as MetricsV2API;
 use datadog_api_client::datadogV2::model::MetricPayload;
 
-use crate::config::Config;
+use crate::config::{Config, OutputFormat};
 use crate::formatter;
 use crate::util;
 use crate::util_ext;
@@ -89,7 +91,7 @@ pub async fn search(cfg: &Config, query: String, from: String, to: String) -> Re
         .query_metrics(from_ts, to_ts, query)
         .await
         .map_err(|e| anyhow::anyhow!("failed to query metrics: {e:?}"))?;
-    formatter::output(cfg, &resp)
+    output_query(cfg, &resp)
 }
 
 pub async fn metadata_get(cfg: &Config, metric_name: &str) -> Result<()> {
@@ -111,7 +113,75 @@ pub async fn query(cfg: &Config, query: String, from: String, to: String) -> Res
         .query_metrics(from_ts, to_ts, query)
         .await
         .map_err(|e| anyhow::anyhow!("failed to query metrics: {e:?}"))?;
-    formatter::output(cfg, &resp)
+    output_query(cfg, &resp)
+}
+
+/// Columns of the per-point rows. The formatter drops `series` when no row
+/// has it, so a single-series response prints just `time` and `value`.
+const QUERY_POINT_COLUMNS: &[&str] = &["series", "time", "value"];
+
+/// One `[timestamp_ms, value]` point of a v1 metrics query series.
+#[derive(Debug, PartialEq, serde::Serialize)]
+struct QueryPointRow<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    series: Option<&'a str>,
+    time: i64,
+    value: Option<f64>,
+}
+
+/// Print a v1 metrics query response. Table, CSV, and TSV print one row per
+/// data point; JSON, YAML, `--jq`, and error responses keep the full body.
+fn output_query(cfg: &Config, resp: &MetricsQueryResponse) -> Result<()> {
+    if !renders_query_points(cfg, resp) {
+        return formatter::output(cfg, resp);
+    }
+    let rows = query_point_rows(resp);
+    formatter::output_with_table(
+        cfg,
+        &rows,
+        formatter::TableOptions::new(QUERY_POINT_COLUMNS),
+    )
+}
+
+/// True for row formats without `--jq` (which runs on the full body) and
+/// without a query error (whose reason is only in the full body).
+fn renders_query_points(cfg: &Config, resp: &MetricsQueryResponse) -> bool {
+    let row_format = matches!(
+        cfg.output_format,
+        OutputFormat::Table | OutputFormat::Csv | OutputFormat::Tsv
+    );
+    let failed = resp.error.is_some() || resp.status.as_deref() == Some("error");
+    row_format && cfg.jq.is_none() && !failed
+}
+
+/// Flatten every series' `pointlist` into one row per point. Rows name their
+/// series when the query is grouped or returns more than one series.
+fn query_point_rows(resp: &MetricsQueryResponse) -> Vec<QueryPointRow<'_>> {
+    let series = resp.series.as_deref().unwrap_or_default();
+    let grouped = resp.group_by.as_ref().is_some_and(|tags| !tags.is_empty());
+    let label_series = grouped || series.len() > 1;
+    series
+        .iter()
+        .flat_map(|s| {
+            let label = label_series.then(|| series_label(s));
+            s.pointlist.iter().flatten().filter_map(move |point| {
+                Some(QueryPointRow {
+                    series: label,
+                    time: (*point.first()?)? as i64,
+                    value: point.get(1).copied().flatten(),
+                })
+            })
+        })
+        .collect()
+}
+
+/// `expression` is unique per series (it carries the group's tags).
+fn series_label(series: &MetricsQueryMetadata) -> &str {
+    series
+        .expression
+        .as_deref()
+        .or(series.metric.as_deref())
+        .unwrap_or_default()
 }
 
 pub async fn metadata_update(cfg: &Config, metric_name: &str, file: &str) -> Result<()> {
@@ -174,7 +244,125 @@ pub async fn query_timeseries(cfg: &Config, file: &str) -> Result<()> {
 mod tests {
     use crate::test_support::*;
 
-    use super::matches_glob;
+    use super::{matches_glob, query_point_rows, renders_query_points, QueryPointRow};
+    use crate::config::OutputFormat;
+    use datadog_api_client::datadogV1::model::MetricsQueryResponse;
+
+    fn query_response(body: serde_json::Value) -> MetricsQueryResponse {
+        serde_json::from_value(body).expect("valid metrics query response")
+    }
+
+    fn point(series: Option<&str>, time: i64, value: Option<f64>) -> QueryPointRow<'_> {
+        QueryPointRow {
+            series,
+            time,
+            value,
+        }
+    }
+
+    #[test]
+    fn test_query_point_rows_single_series_has_no_series_label() {
+        let resp = query_response(serde_json::json!({
+            "status": "ok", "group_by": [],
+            "series": [{"expression": "avg:system.cpu.user{*}",
+                "pointlist": [[1797015547000.0, 10.0], [1797015548000.0, 30.0]]}]
+        }));
+        assert_eq!(
+            query_point_rows(&resp),
+            [
+                point(None, 1797015547000, Some(10.0)),
+                point(None, 1797015548000, Some(30.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_query_point_rows_label_each_series_of_a_multi_series_response() {
+        let resp = query_response(serde_json::json!({
+            "status": "ok",
+            "series": [
+                {"expression": "avg:cpu{host:a}", "pointlist": [[1000.0, 1.5]]},
+                {"metric": "cpu", "pointlist": [[1000.0, 2.5]]}
+            ]
+        }));
+        assert_eq!(
+            query_point_rows(&resp),
+            [
+                point(Some("avg:cpu{host:a}"), 1000, Some(1.5)),
+                point(Some("cpu"), 1000, Some(2.5)),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_query_point_rows_label_a_grouped_query_with_one_series() {
+        let resp = query_response(serde_json::json!({
+            "status": "ok", "group_by": ["host"],
+            "series": [{"expression": "avg:cpu{host:a}", "pointlist": [[1000.0, 1.0]]}]
+        }));
+        assert_eq!(
+            query_point_rows(&resp),
+            [point(Some("avg:cpu{host:a}"), 1000, Some(1.0))]
+        );
+    }
+
+    #[test]
+    fn test_query_point_rows_keep_null_values_and_skip_points_without_time() {
+        let resp = query_response(serde_json::json!({
+            "status": "ok",
+            "series": [{"pointlist": [[1000.0, null], [null, 5.0], [], [2000.0]]}]
+        }));
+        assert_eq!(
+            query_point_rows(&resp),
+            [point(None, 1000, None), point(None, 2000, None)]
+        );
+    }
+
+    #[test]
+    fn test_query_point_rows_empty_without_series() {
+        let no_series = query_response(serde_json::json!({"status": "ok"}));
+        assert!(query_point_rows(&no_series).is_empty());
+        let empty = query_response(serde_json::json!({"status": "ok", "series": []}));
+        assert!(query_point_rows(&empty).is_empty());
+    }
+
+    #[test]
+    fn test_query_point_row_serializes_time_as_integer_and_omits_missing_series() {
+        let row = serde_json::to_value(point(None, 1797015547000, None)).unwrap();
+        assert_eq!(
+            row,
+            serde_json::json!({"time": 1797015547000_i64, "value": null})
+        );
+    }
+
+    #[test]
+    fn test_renders_query_points_only_for_row_formats() {
+        let ok = query_response(serde_json::json!({"status": "ok", "series": []}));
+        let mut cfg = default_test_config();
+        for format in [OutputFormat::Table, OutputFormat::Csv, OutputFormat::Tsv] {
+            cfg.output_format = format;
+            assert!(renders_query_points(&cfg, &ok));
+        }
+        for format in [OutputFormat::Json, OutputFormat::Yaml] {
+            cfg.output_format = format;
+            assert!(!renders_query_points(&cfg, &ok));
+        }
+    }
+
+    #[test]
+    fn test_renders_query_points_keeps_full_body_for_jq_and_errors() {
+        let mut cfg = default_test_config();
+        cfg.output_format = OutputFormat::Csv;
+        let ok = query_response(serde_json::json!({"status": "ok", "series": []}));
+        cfg.jq = Some(".series[]".into());
+        assert!(!renders_query_points(&cfg, &ok));
+
+        cfg.jq = None;
+        let error = query_response(serde_json::json!({"status": "error", "error": "bad query"}));
+        assert!(!renders_query_points(&cfg, &error));
+        let status_only = query_response(serde_json::json!({"status": "error"}));
+        assert!(!renders_query_points(&cfg, &status_only));
+    }
 
     #[test]
     fn test_glob_suffix_wildcard() {

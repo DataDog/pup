@@ -21,7 +21,7 @@ pub enum Command {
         scope_type: String,
         /// The identifier of the scope the retention quota configuration applies to.
         /// For the `application` scope, this is the RUM application ID.
-        scope_id: String,
+        scope_id: uuid::Uuid,
     },
     /// Get a RUM retention quota configuration
     ///
@@ -32,7 +32,7 @@ pub enum Command {
         scope_type: String,
         /// The identifier of the scope the retention quota configuration applies to.
         /// For the `application` scope, this is the RUM application ID.
-        scope_id: String,
+        scope_id: uuid::Uuid,
     },
     /// Create or update a RUM retention quota config
     ///
@@ -44,7 +44,7 @@ pub enum Command {
         scope_type: String,
         /// The identifier of the scope the retention quota configuration applies to.
         /// For the `application` scope, this is the RUM application ID.
-        scope_id: String,
+        scope_id: uuid::Uuid,
         #[arg(long = "file")]
         file: String,
     },
@@ -71,7 +71,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 /// Delete a RUM retention quota configuration
 ///
 /// Delete the RUM retention quota configuration for a given scope.
-pub async fn delete(cfg: &Config, scope_type: String, scope_id: String) -> Result<()> {
+pub async fn delete(cfg: &Config, scope_type: String, scope_id: uuid::Uuid) -> Result<()> {
     let resource_label = format!("{scope_type} {scope_id}");
     let scope_type = {
         let v = scope_type;
@@ -87,7 +87,7 @@ pub async fn delete(cfg: &Config, scope_type: String, scope_id: String) -> Resul
 /// Get a RUM retention quota configuration
 ///
 /// Get the RUM retention quota configuration for a given scope.
-pub async fn get(cfg: &Config, scope_type: String, scope_id: String) -> Result<()> {
+pub async fn get(cfg: &Config, scope_type: String, scope_id: uuid::Uuid) -> Result<()> {
     let scope_type = {
         let v = scope_type;
         parse_r_u_m_retention_quota_scope_type(&v)?
@@ -104,7 +104,12 @@ pub async fn get(cfg: &Config, scope_type: String, scope_id: String) -> Result<(
 ///
 /// Create or update the RUM retention quota configuration for a given scope.
 /// Returns the retention quota configuration object when the request is successful.
-pub async fn upsert(cfg: &Config, scope_type: String, scope_id: String, file: &str) -> Result<()> {
+pub async fn upsert(
+    cfg: &Config,
+    scope_type: String,
+    scope_id: uuid::Uuid,
+    file: &str,
+) -> Result<()> {
     let scope_type = {
         let v = scope_type;
         parse_r_u_m_retention_quota_scope_type(&v)?
@@ -135,7 +140,7 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
         let _mock = mock_any(&mut server, "GET", r##"{"data": {"attributes": {"custom": {"daily_reset_time": "08:00", "daily_reset_timezone": "+09:00", "quota_reached_action": "stop", "session_limit": 1000000, "window_type": "daily"}, "mode": "custom", "org_id": 2, "updated_at": "2026-03-04T15:37:54.951447Z", "updated_by": "test@example.com"}, "id": "cd73a516-a481-4af5-8352-9b577465c77b", "type": "rum_quota_config"}}"##).await;
-        let result = super::get(&cfg, "application".to_string(), "test".to_string()).await;
+        let result = super::get(&cfg, "application".to_string(), Default::default()).await;
         assert!(result.is_ok(), "get failed: {:?}", result.err());
         cleanup_env();
     }

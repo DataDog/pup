@@ -340,7 +340,7 @@ pup infrastructure hosts list
 - **reference-tables** - Reference tables for log enrichment (list, get, create, batch-query)
 - **misc** - Miscellaneous (ip-ranges, status)
 - **product-analytics** - Product analytics events (send, query scalar/timeseries)
-- **app-builder** - Low-code app management (list, get, create, update, delete, publish, unpublish)
+- **app-builder** - Manage existing low-code apps (list, get, create, update, delete, publish, unpublish). Build new apps with [Datadog Apps](https://docs.datadoghq.com/actions/datadog_apps/)
 
 ## Global Flags
 

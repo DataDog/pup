@@ -73,6 +73,11 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["execution_groups_write"],
     },
     RequiredPermission {
+        command: "ai-guard evaluate",
+        operator: Some(Operator::And),
+        permissions: &["ai_guard_evaluate"],
+    },
+    RequiredPermission {
         command: "authn-mappings create",
         operator: Some(Operator::Or),
         permissions: &["user_access_manage"],

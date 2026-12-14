@@ -25,10 +25,7 @@ const NODE_DOWNLOAD_URL: &str = "https://nodejs.org/en/download";
 //
 // The key-management scopes (`api_keys_write`, `org_app_keys_read`,
 // `org_app_keys_write`, `user_app_keys`) are what AI Setup's bundled
-// `dd-account-setup` skill needs to create the API and application keys every
-// cloud integration consumes. Without them, preflight stops at "lacks the
-// scopes needed to create keys" — the dominant failure mode in the Dec 11 2026
-// neocloud bug bash (ECI-2789).
+// `dd-account-setup` skill needs to create the API and application keys.
 pub const LOGIN_EXTRA_SCOPES: &str = "api_keys_read,api_keys_write,apm_read,\
     hosts_read,incident_read,integrations_read,logs_read_data,\
     manage_integrations,metrics_read,org_app_keys_read,org_app_keys_write,\

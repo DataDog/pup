@@ -642,7 +642,7 @@ enum Commands {
     ///   • Infrastructure: hosts_read
     ///   • Users: user_access_read, user_self_profile_read
     ///   • Cases: cases_read, cases_write
-    ///   • Events: events_read
+    ///   • Events: events_read, events_write_pipelines
     ///   • Logs: logs_read_data, logs_read_index_data
     ///   • Metrics: metrics_read, timeseries_query
     ///   • Usage: usage_read

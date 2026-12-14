@@ -232,6 +232,7 @@ pub fn default_scopes() -> Vec<&'static str> {
         "error_tracking_read",
         // Events
         "events_read",
+        "events_write_pipelines",
         // Feature Flags
         "feature_flag_config_read",
         "feature_flag_config_write",
@@ -534,6 +535,17 @@ mod tests {
         assert!(read_only.contains(&"apps_datastore_read"));
         assert!(!read_only.contains(&"apps_datastore_manage"));
         assert!(!read_only.contains(&"apps_datastore_write"));
+    }
+
+    #[test]
+    fn test_event_pipeline_scopes() {
+        let scopes = default_scopes();
+        assert!(scopes.contains(&"events_read"));
+        assert!(scopes.contains(&"events_write_pipelines"));
+
+        let read_only = read_only_scopes();
+        assert!(read_only.contains(&"events_read"));
+        assert!(!read_only.contains(&"events_write_pipelines"));
     }
 
     #[test]

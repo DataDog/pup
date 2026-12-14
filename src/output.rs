@@ -236,7 +236,8 @@ const TRUNCATION_POINTERS: &[&str] = &[
 ];
 
 /// `(total, items)` pointer pairs: the result is truncated when the response's
-/// total exceeds the number of items it returned.
+/// total exceeds the items seen so far (`/meta/page/offset` + returned items,
+/// with offset defaulting to 0 when absent).
 const TOTAL_COUNT_POINTERS: &[(&str, &str)] = &[("/meta/page/total_filtered_count", "/data")];
 
 /// `(page, page_count)` pointer pairs for 0-indexed page pagination (e.g.
@@ -420,7 +421,12 @@ fn derive_next_page(raw: &serde_json::Value) -> Option<u64> {
     })
 }
 
+#[cfg(test)]
 fn derive_truncated(raw: &serde_json::Value) -> bool {
+    derive_truncated_with(raw, true)
+}
+
+fn derive_truncated_with(raw: &serde_json::Value, use_total_count: bool) -> bool {
     let flagged = TRUNCATION_POINTERS
         .iter()
         .any(|pointer| raw.pointer(pointer) == Some(&serde_json::Value::Bool(true)));
@@ -431,14 +437,22 @@ fn derive_truncated(raw: &serde_json::Value) -> bool {
         return flagged || has_more;
     }
     flagged
-        || TOTAL_COUNT_POINTERS.iter().any(|(total, items)| {
-            let total = raw.pointer(total).and_then(serde_json::Value::as_u64);
-            let returned = raw
-                .pointer(items)
-                .and_then(serde_json::Value::as_array)
-                .map(|items| items.len() as u64);
-            matches!((total, returned), (Some(total), Some(returned)) if total > returned)
-        })
+        || (use_total_count
+            && TOTAL_COUNT_POINTERS.iter().any(|(total, items)| {
+                let total = raw.pointer(total).and_then(serde_json::Value::as_u64);
+                let returned = raw
+                    .pointer(items)
+                    .and_then(serde_json::Value::as_array)
+                    .map(|items| items.len() as u64);
+                let offset = raw
+                    .pointer("/meta/page/offset")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                matches!(
+                    (total, returned),
+                    (Some(total), Some(returned)) if offset.saturating_add(returned) < total
+                )
+            }))
 }
 
 /// Fill in metadata the caller did not set. `raw` is the response before
@@ -450,6 +464,16 @@ fn resolve_metadata(
     data: &serde_json::Value,
     explicit: Option<&Metadata>,
     filtered: bool,
+) -> Metadata {
+    resolve_metadata_with(raw, data, explicit, filtered, &continuation_flags())
+}
+
+fn resolve_metadata_with(
+    raw: &serde_json::Value,
+    data: &serde_json::Value,
+    explicit: Option<&Metadata>,
+    filtered: bool,
+    flags: &ContinuationFlags,
 ) -> Metadata {
     let mut meta = explicit.cloned().unwrap_or_default();
     if filtered || meta.count.is_none() {
@@ -464,19 +488,26 @@ fn resolve_metadata(
     if meta.next_page.is_none() {
         meta.next_page = derive_next_page(raw);
     }
+    // Numbered-page commands that supply explicit metadata (such as
+    // `downtime list`) already compute `truncated` and `next_page` using the
+    // requested page offset. Skipping the count-only heuristic prevents a
+    // completed final page from being flipped back to `truncated: true` when
+    // `total_filtered_count > data.len()`.
+    let use_total_count = !(explicit.is_some() && flags.page.is_some());
     meta.truncated = meta.truncated
-        || derive_truncated(raw)
+        || derive_truncated_with(raw, use_total_count)
         || meta.next_cursor.is_some()
         || meta.next_offset.is_some()
         || meta.next_page.is_some();
     if meta.next_action.is_none() {
-        meta.next_action = continuation_hint(&meta);
+        meta.next_action = continuation_hint_with(&meta, flags);
     }
     meta
 }
 
 /// How to fetch the next page, when there is one, using the running command's
 /// own cursor or page flag.
+#[cfg(test)]
 pub fn continuation_hint(meta: &Metadata) -> Option<String> {
     continuation_hint_with(meta, &continuation_flags())
 }
@@ -3260,6 +3291,193 @@ mod tests {
             "meta": {"page": {"total_filtered_count": 3}}
         });
         assert!(!derive_truncated(&absent_complete));
+    }
+
+    #[test]
+    fn test_numbered_page_final_page_not_overwritten_as_truncated() {
+        let meta = Metadata {
+            count: Some(1),
+            truncated: false,
+            command: Some("downtime list".into()),
+            next_page: None,
+            ..Default::default()
+        };
+
+        // Partial final page: page 1 with page-size 2 and total_filtered_count 3.
+        let partial_final = serde_json::json!({
+            "data": [{"id": "d3"}],
+            "meta": {"page": {"total_filtered_count": 3}}
+        });
+        let env = build_envelope(partial_final, None, Some(&meta)).unwrap();
+        assert_eq!(env["metadata"]["truncated"], false);
+        assert!(env["metadata"].get("next_page").is_none());
+        assert!(env["metadata"].get("next_action").is_none());
+
+        // Full final page: page 1 with page-size 1 and total_filtered_count 2 (offset + count == total).
+        let full_final = serde_json::json!({
+            "data": [{"id": "d2"}],
+            "meta": {"page": {"total_filtered_count": 2}}
+        });
+        let env = build_envelope(full_final, None, Some(&meta)).unwrap();
+        assert_eq!(env["metadata"]["truncated"], false);
+        assert!(env["metadata"].get("next_page").is_none());
+        assert!(env["metadata"].get("next_action").is_none());
+    }
+
+    #[test]
+    fn test_numbered_page_non_final_page_remains_truncated() {
+        let raw = serde_json::json!({
+            "data": [{"id": "d1"}],
+            "meta": {"page": {"total_filtered_count": 2}}
+        });
+        let meta = Metadata {
+            count: Some(1),
+            truncated: true,
+            command: Some("downtime list".into()),
+            next_page: Some(1),
+            ..Default::default()
+        };
+        let env = build_envelope(raw.clone(), None, Some(&meta)).unwrap();
+        assert_eq!(env["metadata"]["truncated"], true);
+        assert_eq!(env["metadata"]["next_page"], 1);
+        assert!(env["metadata"]["next_action"]
+            .as_str()
+            .unwrap()
+            .contains("--page=1"));
+
+        // Caller that sets next_page without explicitly setting truncated=true.
+        let next_only = Metadata {
+            next_page: Some(1),
+            ..Default::default()
+        };
+        let env = build_envelope(raw, None, Some(&next_only)).unwrap();
+        assert_eq!(env["metadata"]["truncated"], true);
+        assert_eq!(env["metadata"]["next_page"], 1);
+    }
+
+    #[test]
+    fn test_total_filtered_count_respects_response_page_offset() {
+        let partial_final = serde_json::json!({
+            "data": [1],
+            "meta": {"page": {"offset": 2, "total_filtered_count": 3}}
+        });
+        assert!(!derive_truncated(&partial_final));
+        let env = build_envelope(partial_final, None, None).unwrap();
+        assert_eq!(env["metadata"]["truncated"], false);
+
+        let full_final = serde_json::json!({
+            "data": [1, 2],
+            "meta": {"page": {"offset": 2, "total_filtered_count": 4}}
+        });
+        assert!(!derive_truncated(&full_final));
+        let env = build_envelope(full_final, None, None).unwrap();
+        assert_eq!(env["metadata"]["truncated"], false);
+
+        let non_final = serde_json::json!({
+            "data": [1, 2],
+            "meta": {"page": {"offset": 2, "total_filtered_count": 5}}
+        });
+        assert!(derive_truncated(&non_final));
+        let env = build_envelope(non_final, None, None).unwrap();
+        assert_eq!(env["metadata"]["truncated"], true);
+
+        // Non-u64 offsets fall back to offset 0.
+        let bad_offset = serde_json::json!({
+            "data": [1],
+            "meta": {"page": {"offset": -1, "total_filtered_count": 3}}
+        });
+        assert!(derive_truncated(&bad_offset));
+    }
+
+    #[test]
+    fn test_numbered_page_final_page_still_honors_explicit_truncation_signals() {
+        let page_flags = ContinuationFlags {
+            cursor: None,
+            page: Some("--page".into()),
+        };
+        let meta = Metadata {
+            count: Some(1),
+            truncated: false,
+            command: Some("downtime list".into()),
+            next_page: None,
+            ..Default::default()
+        };
+
+        for raw in [
+            serde_json::json!({
+                "truncated": true,
+                "data": [{"id": "d2"}],
+                "meta": {"page": {"total_filtered_count": 2}}
+            }),
+            serde_json::json!({
+                "data": {"attributes": {"is_truncated": true}},
+                "meta": {"page": {"total_filtered_count": 2}}
+            }),
+            serde_json::json!({
+                "data": [{"id": "d2"}],
+                "meta": {"page": {"has_more_results": true, "total_filtered_count": 2}}
+            }),
+            serde_json::json!({
+                "data": [{"id": "d2"}],
+                "meta": {"page": {"after": "cur2", "total_filtered_count": 2}}
+            }),
+            serde_json::json!({
+                "data": [{"id": "d2"}],
+                "metadata": {"page": 0, "page_count": 2}
+            }),
+        ] {
+            let resolved =
+                resolve_metadata_with(&raw, &raw["data"], Some(&meta), false, &page_flags);
+            assert!(resolved.truncated, "expected truncated=true for {raw}");
+        }
+    }
+
+    #[test]
+    fn test_total_filtered_count_heuristic_preserved_without_numbered_page_metadata() {
+        let raw = serde_json::json!({
+            "data": [1, 2],
+            "meta": {"page": {"total_filtered_count": 5}}
+        });
+        let page_flags = ContinuationFlags {
+            cursor: None,
+            page: Some("--page".into()),
+        };
+
+        // Command with --page that does not supply explicit metadata (e.g. users list).
+        let no_explicit = resolve_metadata_with(&raw, &raw["data"], None, false, &page_flags);
+        assert!(no_explicit.truncated);
+
+        // Command without --page that supplies explicit metadata (e.g. authn-mappings list or pup format).
+        let explicit_non_page = Metadata {
+            count: Some(2),
+            command: Some("authn-mappings list".into()),
+            ..Default::default()
+        };
+        let resolved = resolve_metadata_with(
+            &raw,
+            &raw["data"],
+            Some(&explicit_non_page),
+            false,
+            &ContinuationFlags::default(),
+        );
+        assert!(resolved.truncated);
+
+        // Same response on a numbered-page command with explicit final-page metadata.
+        let explicit_final = Metadata {
+            count: Some(2),
+            truncated: false,
+            command: Some("downtime list".into()),
+            next_page: None,
+            ..Default::default()
+        };
+        let resolved = resolve_metadata_with(
+            &raw,
+            &raw["data"],
+            Some(&explicit_final),
+            false,
+            &page_flags,
+        );
+        assert!(!resolved.truncated);
     }
 
     #[test]

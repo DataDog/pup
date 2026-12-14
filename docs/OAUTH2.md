@@ -312,6 +312,7 @@ which can break those commands.
 
 ### Events
 - `events_read` - Read events
+- `events_write_pipelines` - Create, update, delete, and reorder event pipelines
 
 ### Logs
 - `logs_read_data` - Read log data

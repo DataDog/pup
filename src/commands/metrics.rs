@@ -1,4 +1,5 @@
 use anyhow::Result;
+use std::borrow::Cow;
 
 /// Matches a metric name against a glob pattern where `*` is a wildcard.
 /// Falls back to substring match when no `*` is present.
@@ -119,12 +120,15 @@ pub async fn query(cfg: &Config, query: String, from: String, to: String) -> Res
 /// Columns of the per-point rows. The formatter drops `series` when no row
 /// has it, so a single-series response prints just `time` and `value`.
 const QUERY_POINT_COLUMNS: &[&str] = &["series", "time", "value"];
+/// Series labels often differ only in their last tag, so the table must not
+/// shorten them.
+const QUERY_POINT_FULL_WIDTH: &[&str] = &["series"];
 
 /// One `[timestamp_ms, value]` point of a v1 metrics query series.
 #[derive(Debug, PartialEq, serde::Serialize)]
 struct QueryPointRow<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    series: Option<&'a str>,
+    series: Option<Cow<'a, str>>,
     time: i64,
     value: Option<f64>,
 }
@@ -136,11 +140,9 @@ fn output_query(cfg: &Config, resp: &MetricsQueryResponse) -> Result<()> {
         return formatter::output(cfg, resp);
     }
     let rows = query_point_rows(resp);
-    formatter::output_with_table(
-        cfg,
-        &rows,
-        formatter::TableOptions::new(QUERY_POINT_COLUMNS),
-    )
+    let table =
+        formatter::TableOptions::new(QUERY_POINT_COLUMNS).full_width(QUERY_POINT_FULL_WIDTH);
+    formatter::output_with_table(cfg, &rows, table)
 }
 
 /// True for row formats without `--jq` (which runs on the full body) and
@@ -166,7 +168,7 @@ fn query_point_rows(resp: &MetricsQueryResponse) -> Vec<QueryPointRow<'_>> {
             let label = label_series.then(|| series_label(s));
             s.pointlist.iter().flatten().filter_map(move |point| {
                 Some(QueryPointRow {
-                    series: label,
+                    series: label.clone(),
                     time: (*point.first()?)? as i64,
                     value: point.get(1).copied().flatten(),
                 })
@@ -175,13 +177,23 @@ fn query_point_rows(resp: &MetricsQueryResponse) -> Vec<QueryPointRow<'_>> {
         .collect()
 }
 
-/// `expression` is unique per series (it carries the group's tags).
-fn series_label(series: &MetricsQueryMetadata) -> &str {
-    series
-        .expression
-        .as_deref()
-        .or(series.metric.as_deref())
-        .unwrap_or_default()
+/// `expression` is unique per series (it carries the group's tags, as in
+/// `avg:cpu{host:a}`). Without it, build `metric{scope}` so grouped series
+/// keep the tags that tell them apart.
+fn series_label(series: &MetricsQueryMetadata) -> Cow<'_, str> {
+    if let Some(expression) = series.expression.as_deref() {
+        return Cow::Borrowed(expression);
+    }
+    let metric = series.metric.as_deref().unwrap_or_default();
+    let scope = match series.scope.as_deref() {
+        Some(scope) if !scope.is_empty() => Cow::Borrowed(scope),
+        _ => Cow::Owned(series.tag_set.as_deref().unwrap_or_default().join(",")),
+    };
+    if scope.is_empty() {
+        Cow::Borrowed(metric)
+    } else {
+        Cow::Owned(format!("{metric}{{{scope}}}"))
+    }
 }
 
 pub async fn metadata_update(cfg: &Config, metric_name: &str, file: &str) -> Result<()> {
@@ -244,9 +256,12 @@ pub async fn query_timeseries(cfg: &Config, file: &str) -> Result<()> {
 mod tests {
     use crate::test_support::*;
 
-    use super::{matches_glob, query_point_rows, renders_query_points, QueryPointRow};
+    use super::{
+        matches_glob, query_point_rows, renders_query_points, series_label, QueryPointRow,
+    };
     use crate::config::OutputFormat;
-    use datadog_api_client::datadogV1::model::MetricsQueryResponse;
+    use datadog_api_client::datadogV1::model::{MetricsQueryMetadata, MetricsQueryResponse};
+    use std::borrow::Cow;
 
     fn query_response(body: serde_json::Value) -> MetricsQueryResponse {
         serde_json::from_value(body).expect("valid metrics query response")
@@ -254,10 +269,14 @@ mod tests {
 
     fn point(series: Option<&str>, time: i64, value: Option<f64>) -> QueryPointRow<'_> {
         QueryPointRow {
-            series,
+            series: series.map(Cow::Borrowed),
             time,
             value,
         }
+    }
+
+    fn series_meta(body: serde_json::Value) -> MetricsQueryMetadata {
+        serde_json::from_value(body).expect("valid metrics query series")
     }
 
     #[test]
@@ -292,6 +311,59 @@ mod tests {
                 point(Some("cpu"), 1000, Some(2.5)),
             ]
         );
+    }
+
+    #[test]
+    fn test_query_point_rows_keep_scopes_of_grouped_series_without_expression() {
+        // The agent schema's grouped example: metric and scope, no expression.
+        let resp = query_response(serde_json::json!({
+            "status": "ok", "group_by": ["host"],
+            "series": [
+                {"metric": "system.cpu.user", "scope": "env:prod,host:web-1", "pointlist": [[1000.0, 1.0]]},
+                {"metric": "system.cpu.user", "scope": "env:prod,host:web-2", "pointlist": [[1000.0, 2.0]]}
+            ]
+        }));
+        assert_eq!(
+            query_point_rows(&resp),
+            [
+                point(
+                    Some("system.cpu.user{env:prod,host:web-1}"),
+                    1000,
+                    Some(1.0)
+                ),
+                point(
+                    Some("system.cpu.user{env:prod,host:web-2}"),
+                    1000,
+                    Some(2.0)
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_series_label_prefers_expression() {
+        let series = series_meta(serde_json::json!({
+            "expression": "avg:cpu{host:a}", "metric": "cpu", "scope": "host:a"
+        }));
+        assert_eq!(series_label(&series), "avg:cpu{host:a}");
+    }
+
+    #[test]
+    fn test_series_label_falls_back_to_tag_set_when_scope_is_missing_or_empty() {
+        for scope in [serde_json::Value::Null, serde_json::json!("")] {
+            let series = series_meta(serde_json::json!({
+                "metric": "cpu", "scope": scope, "tag_set": ["env:prod", "host:a"]
+            }));
+            assert_eq!(series_label(&series), "cpu{env:prod,host:a}");
+        }
+    }
+
+    #[test]
+    fn test_series_label_without_tags_is_the_metric_or_empty() {
+        let untagged = series_meta(serde_json::json!({"metric": "cpu", "tag_set": []}));
+        assert_eq!(series_label(&untagged), "cpu");
+        let bare = series_meta(serde_json::json!({}));
+        assert_eq!(series_label(&bare), "");
     }
 
     #[test]

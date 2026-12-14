@@ -440,3 +440,29 @@ fn metrics_query_jq_and_json_keep_the_full_response() {
     assert_eq!(doc["data"]["series"][0]["pointlist"][1][1], 30.0);
     request.assert();
 }
+
+#[test]
+fn metrics_query_table_keeps_long_series_labels_whole() {
+    let mut server = Server::new();
+    let web1 = "avg:system.cpu.user{env:production,service:checkout-api,host:web-1}";
+    let web2 = "avg:system.cpu.user{env:production,service:checkout-api,host:web-2}";
+    assert!(
+        web1.len() > 50,
+        "the label must exceed the table's cell limit"
+    );
+    let body = json!({
+        "status": "ok", "group_by": ["env", "service", "host"],
+        "series": [
+            {"expression": web1, "pointlist": [[1000.0, 1.0]]},
+            {"expression": web2, "pointlist": [[1000.0, 2.0]]}
+        ]
+    });
+    let request = mock_metrics_query(&mut server, body);
+    let (table, _) = run(&server, &metrics_query_args(&["--output", "table"]));
+    assert!(
+        table.contains(web1) && table.contains(web2),
+        "both labels in full: {table}"
+    );
+    assert!(!table.contains('…'), "{table}");
+    request.assert();
+}

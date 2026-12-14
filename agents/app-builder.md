@@ -21,7 +21,9 @@ Do not run `pup app-builder create` for these requests, and do not hand-write Ap
    ```bash
    npm create @datadog/apps@latest
    ```
-3. Develop, upload, and publish with the scripts the scaffold generates (`npm run dev`, `npm run upload`).
+3. Preview locally with `npm run dev`. For scaffold-only requests and local prototypes, stop there.
+4. Run `npm run upload` only when the user asks to upload or deploy the app.
+5. Publishing is a separate step after upload. Follow the [publishing steps](https://docs.datadoghq.com/actions/datadog_apps/#publish-and-manage-your-apps) only when the user asks to publish.
 
 Only create a low-code App Builder app when the user names low-code App Builder explicitly. Even then, tell them new apps should be built with Datadog Apps, and create the low-code app only if they confirm.
 

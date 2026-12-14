@@ -6167,8 +6167,11 @@ enum IdpEntitiesActions {
     /// Count matching entities by field, with optional named filtered counts
     ///
     /// Example: pup idp entities aggregate 'kind:service' --group-by lifecycle
-    /// --count 'unowned=_missing_:owner' --order-by unowned:desc
-    /// Every group includes a count metric. This is a read-only operation.
+    /// --count 'unowned=_missing_:owner' --formula 'unowned_pct=unowned * 100 / count'
+    /// --order-by unowned_pct:desc
+    ///
+    /// Every group includes a count metric; formulas are returned as metrics
+    /// too, and division by zero yields 0. This is a read-only operation.
     Aggregate {
         /// Entity graph filter selecting one kind
         query: String,
@@ -6178,7 +6181,11 @@ enum IdpEntitiesActions {
         /// Additional count: <name>=<filter> (repeatable)
         #[arg(long)]
         count: Vec<String>,
-        /// Sort groups by field or metric <name>[:asc|desc]
+        /// Derived metric: <name>=<expression> using + - * /, parentheses,
+        /// numbers, count names, and numeric --group-by fields (repeatable)
+        #[arg(long)]
+        formula: Vec<String>,
+        /// Sort groups by field, metric, or formula <name>[:asc|desc]
         #[arg(long, value_delimiter = ',')]
         order_by: Vec<String>,
         /// Maximum groups in this page (1-100)
@@ -6189,6 +6196,44 @@ enum IdpEntitiesActions {
         /// Include experimental kinds and fields (honored only for Datadog dogfooding orgs)
         #[arg(long)]
         experimental: bool,
+        #[arg(long)]
+        raw: bool,
+    },
+    /// Count entities of several kinds in one request
+    ///
+    /// The optional filter applies to every --kind, so it cannot contain kind:
+    /// or ref:. With --distinct, each count is the number of distinct value
+    /// combinations of those fields, not the number of entities. UEG counts 0
+    /// instead of failing when the filter or --distinct names a field or
+    /// relation that a kind lacks, so pup flags zeros from those requests.
+    ///
+    /// EXAMPLES:
+    ///   pup idp entities count --kind service,team,datastore
+    ///   pup idp entities count 'lifecycle:production' --kind service,datastore
+    ///   pup idp entities count --kind service --distinct owner
+    #[command(verbatim_doc_comment)]
+    Count {
+        /// Entity graph filter applied to every kind (no kind: or ref:)
+        filter: Option<String>,
+        /// Kinds to count (comma-separated or repeated; at most 25)
+        #[arg(long, required = true, value_delimiter = ',')]
+        kind: Vec<String>,
+        /// Count distinct value combinations of these fields instead of entities
+        #[arg(long, value_delimiter = ',')]
+        distinct: Vec<String>,
+        /// Lookback for time-windowed relations and fields (default 1h; accepts 24h or 7d)
+        #[arg(long, conflicts_with = "from")]
+        timeseries_interval: Option<String>,
+        /// Start of a measurement window (RFC3339, Unix timestamp, or relative time)
+        #[arg(long, requires = "to", conflicts_with = "timeseries_interval")]
+        from: Option<String>,
+        /// End of a measurement window; does not reconstruct historical entity state
+        #[arg(long, requires = "from")]
+        to: Option<String>,
+        /// Include experimental kinds and fields (honored only for Datadog dogfooding orgs)
+        #[arg(long)]
+        experimental: bool,
+        /// Return the original JSON:API response instead of normalized output
         #[arg(long)]
         raw: bool,
     },
@@ -18578,6 +18623,7 @@ async fn execute_cli(
                     query,
                     group_by,
                     count,
+                    formula,
                     order_by,
                     limit,
                     cursor,
@@ -18591,9 +18637,36 @@ async fn execute_cli(
                             query,
                             group_by,
                             counts: count,
+                            formulas: formula,
                             order_by,
                             limit,
                             cursor,
+                            experimental,
+                            raw,
+                        },
+                    )
+                    .await?;
+                }
+                IdpEntitiesActions::Count {
+                    filter,
+                    kind,
+                    distinct,
+                    timeseries_interval,
+                    from,
+                    to,
+                    experimental,
+                    raw,
+                } => {
+                    cfg.validate_auth()?;
+                    commands::idp::count(
+                        &cfg,
+                        commands::idp::EntityCountOptions {
+                            filter,
+                            kinds: kind,
+                            distinct,
+                            timeseries_interval,
+                            from,
+                            to,
                             experimental,
                             raw,
                         },

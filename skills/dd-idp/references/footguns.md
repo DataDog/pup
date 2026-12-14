@@ -28,6 +28,16 @@ such as `owner`, `name`, or `lifecycle` for portable grouped counts. For health
 counts, query the required fields with a bounded inventory and disclose any
 truncation, or use the relevant product API. Do not reinterpret the error as zero.
 
+### Zero counts and zero ratios
+
+`idp entities count` returns 0 instead of an error when its filter or
+`--distinct` names a field or relation that a kind lacks. Before reporting a
+zero, confirm the field with `kinds describe <kind>`; pup flags such zeros in
+`warnings`. With `--distinct`, the count is of distinct value combinations, not
+entities, and a missing value counts as one combination. An aggregate
+`--formula` that divides by zero also returns 0, so check its denominator count
+before reporting a 0 ratio.
+
 ### Quoted kind
 
 ```text

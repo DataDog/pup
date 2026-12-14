@@ -103,10 +103,27 @@ impl NormalizedQueryOptions {
 }
 
 #[derive(Debug, Clone)]
-struct QueryTime {
-    past: Option<String>,
-    start: Option<i64>,
-    end: Option<i64>,
+pub(super) struct QueryTime {
+    pub past: Option<String>,
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+}
+
+impl QueryTime {
+    /// UEG's `time[...]` parameters for this window.
+    pub(super) fn params(&self) -> Vec<(String, String)> {
+        let mut params = Vec::new();
+        if let Some(past) = &self.past {
+            params.push(("time[past]".into(), past.clone()));
+        }
+        if let Some(start) = self.start {
+            params.push(("time[start]".into(), start.to_string()));
+        }
+        if let Some(end) = self.end {
+            params.push(("time[end]".into(), end.to_string()));
+        }
+        params
+    }
 }
 
 /// Build a kind-scoped entity query for the list/search convenience commands.
@@ -309,7 +326,11 @@ fn normalize_options(options: EntityQueryOptions) -> Result<NormalizedQueryOptio
     }
     validate_limit("relation-limit", options.relation_limit, MAX_RELATION_LIMIT)?;
 
-    let time = normalize_time(&options)?;
+    let time = normalize_time(
+        options.timeseries_interval.as_deref(),
+        options.from.as_deref(),
+        options.to.as_deref(),
+    )?;
     let scopes = normalize_scopes(options.scopes, &kind)?;
     let free_text_match = normalize_free_text_match(options.free_text_match)?;
 
@@ -367,10 +388,16 @@ fn normalize_options(options: EntityQueryOptions) -> Result<NormalizedQueryOptio
     })
 }
 
-fn normalize_time(options: &EntityQueryOptions) -> Result<QueryTime> {
-    match (&options.from, &options.to) {
+/// Parse `--timeseries-interval` or `--from`/`--to` into a UEG time window,
+/// defaulting to a one-hour lookback.
+pub(super) fn normalize_time(
+    timeseries_interval: Option<&str>,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<QueryTime> {
+    match (from, to) {
         (Some(from), Some(to)) => {
-            if options.timeseries_interval.is_some() {
+            if timeseries_interval.is_some() {
                 bail!("--from/--to cannot be combined with --timeseries-interval");
             }
             let start = crate::util_ext::parse_time_to_datetime(from)?.timestamp_millis();
@@ -385,11 +412,7 @@ fn normalize_time(options: &EntityQueryOptions) -> Result<QueryTime> {
             })
         }
         (None, None) => {
-            let interval = options
-                .timeseries_interval
-                .as_deref()
-                .unwrap_or("1h")
-                .trim();
+            let interval = timeseries_interval.unwrap_or("1h").trim();
             if interval.starts_with(['+', '-']) {
                 bail!("--timeseries-interval must be positive");
             }
@@ -787,15 +810,7 @@ fn entity_query_params(
         ("query".into(), options.query.clone()),
         ("page[limit]".into(), options.limit.to_string()),
     ];
-    if let Some(past) = &options.time.past {
-        params.push(("time[past]".into(), past.clone()));
-    }
-    if let Some(start) = options.time.start {
-        params.push(("time[start]".into(), start.to_string()));
-    }
-    if let Some(end) = options.time.end {
-        params.push(("time[end]".into(), end.to_string()));
-    }
+    params.extend(options.time.params());
     for (name, value) in &options.scopes {
         params.push((
             format!("properties[{}][scope][*][{name}]", options.kind),
@@ -1333,14 +1348,46 @@ fn entity_key(kind: &str, id: &str) -> String {
     format!("{kind}:{id}")
 }
 
+/// Finds the kind that `kind:` or `ref:` selects. Text in a quoted value, such
+/// as `title:"see kind:team"`, does not select a kind.
 pub(super) fn infer_kind(query: &str) -> Option<String> {
-    if let Some(captures) = kind_pattern().captures(query) {
-        return captures.get(1).map(|value| value.as_str().to_string());
+    let quoted = quoted_bytes(query);
+    [kind_pattern(), ref_kind_pattern()]
+        .into_iter()
+        .find_map(|pattern| {
+            pattern.captures_iter(query).find_map(|captures| {
+                let selector = captures.get(0)?;
+                // A match can start with the space or '(' before the key.
+                let key = selector
+                    .as_str()
+                    .trim_start_matches(|c: char| c.is_whitespace() || c == '(');
+                let outside = !quoted[selector.end() - key.len()];
+                outside.then(|| captures.get(1)).flatten()
+            })
+        })
+        .map(|kind| kind.as_str().to_string())
+}
+
+/// Marks each byte of the query that is in a double-quoted value.
+fn quoted_bytes(query: &str) -> Vec<bool> {
+    let mut quoted = Vec::with_capacity(query.len());
+    let mut in_quote = false;
+    let mut escaped = false;
+    for byte in query.bytes() {
+        quoted.push(in_quote);
+        if in_quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_quote = false;
+            }
+        } else if byte == b'"' {
+            in_quote = true;
+        }
     }
-    ref_kind_pattern()
-        .captures(query)
-        .and_then(|captures| captures.get(1))
-        .map(|value| value.as_str().to_string())
+    quoted
 }
 
 fn kind_pattern() -> &'static Regex {
@@ -1776,6 +1823,14 @@ mod tests {
         assert!(error.to_string().contains("quoted kind filters"));
         let normalized = normalize_options(options(r#"ref:"ref:team:idp""#)).unwrap();
         assert_eq!(normalized.kind, "team");
+
+        // A kind named in a quoted value is text, not the query's scope.
+        let error = normalize_options(options(r#"title:"see kind:team""#)).unwrap_err();
+        assert!(error.to_string().contains("must include kind:<kind>"));
+        // An escaped quote does not end the value.
+        let normalized =
+            normalize_options(options(r#"title:"say \"hi (kind:team" AND kind:service"#)).unwrap();
+        assert_eq!(normalized.kind, "service");
     }
 
     #[test]

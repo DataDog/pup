@@ -108,9 +108,10 @@ searchable fields. `--free-text-match` sets how:
 | `semantic` | Meaning, on kinds with a semantic index such as `ai_skill` | Only the closest matches, ranked by relevance |
 
 `_similarity` is a sort key, not a field. It ranks the fuzzy match scores of
-bare terms, so Pup requires `--free-text-match fuzzy` and a bare term such as
-`paymnts`. UEG does not score negated terms or terms with wildcards, and fails
-the request when no scored term remains.
+bare terms and phrases, so Pup requires `--free-text-match fuzzy` and a bare
+term such as `paymnts`. UEG also scores `*paymnts*`, but not field values,
+negated terms, or other wildcards, and fails the request when no scored term
+remains.
 
 Semantic matching returns one page: `--limit` (up to 100) sets how many of the
 closest matches come back, and no cursor follows, so Pup rejects `--cursor`,

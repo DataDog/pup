@@ -602,49 +602,271 @@ fn validate_free_text_mode(
     }
     // UEG fails the request with a 500 when there is nothing to score.
     if ranks_by_similarity && !has_scored_term(query) {
-        bail!("--order-by {SIMILARITY_ORDER_FIELD} needs a bare search term to score, such as 'kind:service AND paymnts'; UEG does not score field filters, negated terms, or terms with wildcards");
+        bail!("--order-by {SIMILARITY_ORDER_FIELD} needs a bare search term to score, such as 'kind:service AND paymnts'; UEG does not score field values, negated terms, or wildcards other than *term*");
     }
     Ok(())
 }
 
-/// Whether the query has a term that UEG scores for fuzzy matching: a bare
-/// term outside `field:value`, with no wildcard, and not negated by a leading
-/// `-` or `NOT`. A term in a negated group counts, because UEG keeps it in
-/// `NOT (term AND field:value)`.
+/// Whether UEG finds free text to score in the query. This follows UEG's
+/// query grammar and fuzzy SQL builder: bare terms, phrases, and `*term*` are
+/// scored; field values (also `field: value` and `field:(a OR b)`), `kind:`
+/// filters, and other wildcards are not. A NOT drops the free text of a clause
+/// with no other condition, so `-paymnts` is not scored, but
+/// `NOT (paymnts AND owner:web)` is.
 fn has_scored_term(query: &str) -> bool {
-    let (mut in_quote, mut escaped, mut unscored, mut negated) = (false, false, false, false);
-    let mut start = 0;
-    for (index, byte) in query.bytes().enumerate() {
-        if escaped {
-            escaped = false;
-        } else if byte == b'\\' {
-            escaped = true;
-        } else if byte == b'"' {
-            in_quote = !in_quote;
-        } else if !in_quote && matches!(byte, b':' | b'*' | b'?') {
-            unscored = true;
-        } else if !in_quote && (byte.is_ascii_whitespace() || matches!(byte, b'(' | b')')) {
-            if is_scored_term(&query[start..index], unscored, &mut negated) {
-                return true;
-            }
-            if !byte.is_ascii_whitespace() {
-                // NOT before a parenthesis negates the group, not one term.
-                negated = false;
-            }
-            (start, unscored) = (index + 1, false);
-        }
+    let tokens = query_tokens(query);
+    let mut position = 0;
+    let mut scored = false;
+    // A stray `)` ends `group_effect` early, so read on to the end.
+    while position < tokens.len() {
+        scored |= group_effect(&tokens, &mut position, None).scored;
     }
-    is_scored_term(&query[start..], unscored, &mut negated)
+    scored
 }
 
-/// Whether one term of `has_scored_term` is scored. `negated` says whether
-/// the previous term was NOT, and is updated for the next term.
-fn is_scored_term(term: &str, unscored: bool, negated: &mut bool) -> bool {
-    if term.is_empty() {
-        return false;
+/// A token of UEG's query grammar, as far as scoring needs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum QueryToken<'a> {
+    Open,
+    Close,
+    Colon,
+    Not,
+    Conjunction,
+    Phrase,
+    /// A term, a prefix such as `paym*`, or a glob such as `*paym?`.
+    Word(&'a str),
+    /// A range or a pipeline.
+    Other,
+}
+
+/// What a clause adds to UEG's SQL: free text to score, and a condition.
+#[derive(Clone, Copy)]
+struct ClauseEffect {
+    scored: bool,
+    filtered: bool,
+}
+
+impl ClauseEffect {
+    const NONE: Self = Self {
+        scored: false,
+        filtered: false,
+    };
+    const SCORED: Self = Self {
+        scored: true,
+        filtered: false,
+    };
+    const FILTERED: Self = Self {
+        scored: false,
+        filtered: true,
+    };
+}
+
+/// Reads clauses up to the `)` that closes the group, or to the end.
+fn group_effect<'a>(
+    tokens: &[QueryToken<'a>],
+    position: &mut usize,
+    field: Option<&'a str>,
+) -> ClauseEffect {
+    let mut effect = ClauseEffect::NONE;
+    while let Some(token) = tokens.get(*position) {
+        match token {
+            QueryToken::Close => {
+                *position += 1;
+                break;
+            }
+            // A `:` with no field name before it is a syntax error for UEG.
+            QueryToken::Conjunction | QueryToken::Colon => *position += 1,
+            _ => {
+                let clause = clause_effect(tokens, position, field);
+                effect.scored |= clause.scored;
+                effect.filtered |= clause.filtered;
+            }
+        }
     }
-    let after_not = std::mem::replace(negated, term == "NOT");
-    !unscored && !after_not && !term.starts_with('-') && !matches!(term, "AND" | "OR" | "NOT")
+    effect
+}
+
+/// Reads one clause: an optional NOT, an optional `field:`, then a value or a
+/// group. The values in `field:(...)` belong to the field.
+fn clause_effect<'a>(
+    tokens: &[QueryToken<'a>],
+    position: &mut usize,
+    field: Option<&'a str>,
+) -> ClauseEffect {
+    // A `)` ends the group, not the clause.
+    let Some(&token) = tokens
+        .get(*position)
+        .filter(|token| **token != QueryToken::Close)
+    else {
+        return ClauseEffect::NONE;
+    };
+    *position += 1;
+    match token {
+        QueryToken::Not => {
+            let inner = clause_effect(tokens, position, field);
+            // UEG drops a negated clause with no SQL condition, free text included.
+            if inner.filtered {
+                inner
+            } else {
+                ClauseEffect::NONE
+            }
+        }
+        QueryToken::Open => group_effect(tokens, position, field),
+        QueryToken::Word(name) if tokens.get(*position) == Some(&QueryToken::Colon) => {
+            *position += 1;
+            // UEG reads `_default_:` values as free text.
+            clause_effect(
+                tokens,
+                position,
+                Some(name).filter(|name| *name != "_default_"),
+            )
+        }
+        value => value_effect(value, field),
+    }
+}
+
+/// What one value adds: without a field, a term or a phrase is free text.
+fn value_effect(value: QueryToken<'_>, field: Option<&str>) -> ClauseEffect {
+    let plain = match value {
+        QueryToken::Phrase => true,
+        QueryToken::Word(word) => !has_wildcard(word),
+        QueryToken::Other => false,
+        _ => return ClauseEffect::NONE,
+    };
+    match (field, value) {
+        // UEG leaves a `kind:` term or phrase out of SQL.
+        (Some("kind"), _) if plain => ClauseEffect::NONE,
+        (Some(_), _) => ClauseEffect::FILTERED,
+        (None, _) if plain => ClauseEffect::SCORED,
+        // `*` alone matches every entity.
+        (None, QueryToken::Word("*")) => ClauseEffect::NONE,
+        // UEG scores the literal of `*term*`.
+        (None, QueryToken::Word(word)) if is_literal_wildcard(word) => ClauseEffect::SCORED,
+        (None, _) => ClauseEffect::FILTERED,
+    }
+}
+
+/// Whether a word has an unescaped `*` or `?`.
+fn has_wildcard(word: &str) -> bool {
+    let mut bytes = word.bytes();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\\' => {
+                bytes.next();
+            }
+            b'*' | b'?' => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether UEG reads a glob as a literal to score. Like UEG, this splits the
+/// glob into parts that each end a literal, and needs exactly two parts that
+/// each follow a `*` and no `?`, such as `*paymnts*`.
+fn is_literal_wildcard(word: &str) -> bool {
+    // Whether a `*`, and whether a `?`, comes before each part's literal.
+    let mut parts = Vec::new();
+    let (mut star, mut question, mut literal) = (false, false, false);
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        if matches!(c, '*' | '?') && literal {
+            parts.push((star, question));
+            (star, question, literal) = (false, false, false);
+        }
+        match c {
+            '*' => star = true,
+            '?' => question = true,
+            '\\' => literal |= chars.next().is_some(),
+            _ => literal = true,
+        }
+    }
+    if star || question || literal {
+        parts.push((star, question));
+    }
+    parts.len() == 2 && parts.iter().all(|&(star, question)| star && !question)
+}
+
+/// Splits a query into the tokens of UEG's query grammar. As in UEG,
+/// whitespace only separates tokens, so `ref: "x"` is still a field value.
+fn query_tokens(query: &str) -> Vec<QueryToken<'_>> {
+    let bytes = query.as_bytes();
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    while start < bytes.len() {
+        let spaced = bytes
+            .get(start + 1)
+            .is_some_and(|byte| is_query_space(*byte));
+        let (token, end) = match bytes[start] {
+            byte if is_query_space(byte) => {
+                start += 1;
+                continue;
+            }
+            b'(' => (QueryToken::Open, start + 1),
+            b')' => (QueryToken::Close, start + 1),
+            b':' => (QueryToken::Colon, start + 1),
+            b'"' => (QueryToken::Phrase, phrase_end(bytes, start)),
+            b'[' | b'{' => (QueryToken::Other, bracket_end(bytes, start)),
+            // A `-` or `!` that whitespace does not follow is a NOT.
+            b'-' | b'!' if !spaced => (QueryToken::Not, start + 1),
+            _ => {
+                let end = word_end(bytes, start);
+                let token = match &query[start..end] {
+                    "AND" | "&&" | "OR" | "||" => QueryToken::Conjunction,
+                    "NOT" => QueryToken::Not,
+                    word => QueryToken::Word(word),
+                };
+                (token, end)
+            }
+        };
+        tokens.push(token);
+        start = end;
+    }
+    tokens
+}
+
+/// Whitespace as UEG's query lexer reads it.
+fn is_query_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// The end of a phrase, after its closing quote.
+fn phrase_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start + 1;
+    while let Some(&byte) = bytes.get(end) {
+        end += if byte == b'\\' { 2 } else { 1 };
+        if byte == b'"' {
+            return end;
+        }
+    }
+    bytes.len()
+}
+
+/// The end of a range or a pipeline: UEG's lexer ends both at the first `]`
+/// or `}`.
+fn bracket_end(bytes: &[u8], start: usize) -> usize {
+    bytes[start..]
+        .iter()
+        .position(|byte| matches!(byte, b']' | b'}'))
+        .map_or(bytes.len(), |offset| start + offset + 1)
+}
+
+/// The end of a term, a prefix, or a glob. An escaped character belongs to it.
+fn word_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while let Some(&byte) = bytes.get(end) {
+        let delimiter = is_query_space(byte)
+            || matches!(
+                byte,
+                b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'"' | b':' | b'!'
+            );
+        if delimiter {
+            break;
+        }
+        end += if byte == b'\\' { 2 } else { 1 };
+    }
+    // A character that cannot start a token, such as `]`, is a word of its own.
+    end.clamp(start + 1, bytes.len())
 }
 
 fn normalize_timestamp_format(value: Option<String>) -> Result<Option<String>> {
@@ -3517,6 +3739,19 @@ mod tests {
             "kind:service AND NOT(paymnts AND owner:web)",
             "kind:service AND -(paymnts AND owner:web)",
             "kind:service AND NOT owner:web paymnts",
+            "kind:service AND !(paymnts AND owner:web)",
+            "kind:service AND NOT (paymnts AND paym*)",
+            "kind:service AND owner: web paymnts",
+            "kind:service AND (paymnts",
+            "kind:service AND ) paymnts",
+            "kind:service AND *paymnts*",
+            r"kind:service AND *pay\*mnts*",
+            "kind:service AND _default_:paymnts",
+            "kind:service AND - paymnts",
+            r"kind:service AND pay\*mnts",
+            "kind:service AND NOT (paymnts) api",
+            "kind:service AND NOT (paymnts AND kind:serv*)",
+            "kind:service AND NOT (owner:) paymnts",
         ] {
             assert!(has_scored_term(query), "{query}");
         }
@@ -3531,9 +3766,73 @@ mod tests {
             "kind:service AND -paymnts",
             r#"kind:service AND -"payments api""#,
             "kind:service AND paym*",
+            r#"kind:service AND ref: "ref:service:checkout""#,
+            "kind:service AND owner : web",
+            "kind:service AND owner:\n(web OR api)",
+            "kind:service AND !paymnts",
+            "kind:service AND NOT (paymnts OR api)",
+            "kind:service AND NOT (paymnts AND kind:service)",
+            "kind:service AND NOT *paymnts*",
+            "kind:service AND *paym",
+            "kind:service AND *pay*mnts*",
+            "kind:service AND *?aymnts*",
+            "kind:service AND pay?mnts",
+            "kind:service AND *",
+            "kind:service AND created:[2024 TO 2025]",
+            "kind:service AND created:{2024 TO 2025}",
+            "kind:service AND (owner:web) NOT",
+            "kind:service && owner:web || owner:api",
+            "kind:service AND NOT (paymnts OR *)",
+            r#"kind:service AND name:"a \" paymnts""#,
+            "kind:service AND [a TO b]",
+            "kind:service AND *:paymnts",
         ] {
             assert!(!has_scored_term(query), "{query}");
         }
+    }
+
+    #[test]
+    fn query_tokens_follow_the_ueg_lexer() {
+        use QueryToken::*;
+        assert_eq!(
+            query_tokens(r#"ref: "a\"b" a\ b -x !y - NOT(c||d)&&e [1 TO 2]f g!h ]"#),
+            [
+                Word("ref"),
+                Colon,
+                Phrase,
+                Word(r"a\ b"),
+                Not,
+                Word("x"),
+                Not,
+                Word("y"),
+                Word("-"),
+                Not,
+                Open,
+                Word("c||d"),
+                Close,
+                Word("&&e"),
+                Other,
+                Word("f"),
+                Word("g"),
+                Not,
+                Word("h"),
+                Word("]"),
+            ]
+        );
+        assert_eq!(
+            query_tokens("a AND b && c OR d || e"),
+            [
+                Word("a"),
+                Conjunction,
+                Word("b"),
+                Conjunction,
+                Word("c"),
+                Conjunction,
+                Word("d"),
+                Conjunction,
+                Word("e"),
+            ]
+        );
     }
 
     #[test]

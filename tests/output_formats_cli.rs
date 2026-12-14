@@ -466,3 +466,26 @@ fn metrics_query_table_keeps_long_series_labels_whole() {
     assert!(!table.contains('…'), "{table}");
     request.assert();
 }
+
+#[test]
+fn metrics_query_csv_keeps_colliding_series_apart() {
+    let mut server = Server::new();
+    let body = json!({
+        "status": "ok",
+        "series": [
+            {"expression": "system.cpu.idle{*}", "aggr": "avg", "metric": "system.cpu.idle", "scope": "*", "pointlist": [[1000.0, 1.0]]},
+            {"aggr": "max", "metric": "system.cpu.idle", "scope": "*", "pointlist": [[1000.0, 2.0]]},
+            {"aggr": null, "metric": "system.cpu.idle", "scope": "*", "pointlist": [[1000.0, 3.0]]}
+        ]
+    });
+    let request = mock_metrics_query(&mut server, body);
+    let (csv, _) = run(&server, &metrics_query_args(&["--output", "csv"]));
+    assert_eq!(
+        csv.trim_end(),
+        "series,time,value\n\
+         system.cpu.idle{*} #1,1000,1.0\n\
+         max:system.cpu.idle{*},1000,2.0\n\
+         system.cpu.idle{*} #3,1000,3.0"
+    );
+    request.assert();
+}

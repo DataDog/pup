@@ -1,5 +1,6 @@
 use anyhow::Result;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 /// Matches a metric name against a glob pattern where `*` is a wildcard.
 /// Falls back to substring match when no `*` is present.
@@ -161,11 +162,15 @@ fn renders_query_points(cfg: &Config, resp: &MetricsQueryResponse) -> bool {
 fn query_point_rows(resp: &MetricsQueryResponse) -> Vec<QueryPointRow<'_>> {
     let series = resp.series.as_deref().unwrap_or_default();
     let grouped = resp.group_by.as_ref().is_some_and(|tags| !tags.is_empty());
-    let label_series = grouped || series.len() > 1;
+    let labels: Vec<Option<Cow<str>>> = if grouped || series.len() > 1 {
+        series_labels(series).into_iter().map(Some).collect()
+    } else {
+        vec![None; series.len()]
+    };
     series
         .iter()
-        .flat_map(|s| {
-            let label = label_series.then(|| series_label(s));
+        .zip(labels)
+        .flat_map(|(s, label)| {
             s.pointlist.iter().flatten().filter_map(move |point| {
                 Some(QueryPointRow {
                     series: label.clone(),
@@ -177,23 +182,46 @@ fn query_point_rows(resp: &MetricsQueryResponse) -> Vec<QueryPointRow<'_>> {
         .collect()
 }
 
-/// `expression` is unique per series (it carries the group's tags, as in
-/// `avg:cpu{host:a}`). Without it, build `metric{scope}` so grouped series
-/// keep the tags that tell them apart.
+/// Label every series. Labels that would still repeat get their 1-based
+/// position in `series` (`label #2`), so each row's series stays distinct.
+fn series_labels(series: &[MetricsQueryMetadata]) -> Vec<Cow<'_, str>> {
+    let labels: Vec<Cow<str>> = series.iter().map(series_label).collect();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for label in &labels {
+        *counts.entry(label.as_ref()).or_default() += 1;
+    }
+    labels
+        .iter()
+        .enumerate()
+        .map(|(index, label)| match counts[label.as_ref()] {
+            1 => label.clone(),
+            _ => Cow::Owned(format!("{label} #{}", index + 1)),
+        })
+        .collect()
+}
+
+/// `expression` names the series (it carries the group's tags, as in
+/// `avg:cpu{host:a}`). Without it, build the same shape, `aggr:metric{scope}`,
+/// so the aggregation and group tags still tell series apart.
 fn series_label(series: &MetricsQueryMetadata) -> Cow<'_, str> {
     if let Some(expression) = series.expression.as_deref() {
         return Cow::Borrowed(expression);
     }
-    let metric = series.metric.as_deref().unwrap_or_default();
+    let mut label = String::new();
+    let aggr = series.aggr.as_ref().and_then(|aggr| aggr.as_deref());
+    if let Some(aggr) = aggr.filter(|aggr| !aggr.is_empty()) {
+        label.push_str(aggr);
+        label.push(':');
+    }
+    label.push_str(series.metric.as_deref().unwrap_or_default());
     let scope = match series.scope.as_deref() {
         Some(scope) if !scope.is_empty() => Cow::Borrowed(scope),
         _ => Cow::Owned(series.tag_set.as_deref().unwrap_or_default().join(",")),
     };
-    if scope.is_empty() {
-        Cow::Borrowed(metric)
-    } else {
-        Cow::Owned(format!("{metric}{{{scope}}}"))
+    if !scope.is_empty() {
+        label.push_str(&format!("{{{scope}}}"));
     }
+    Cow::Owned(label)
 }
 
 pub async fn metadata_update(cfg: &Config, metric_name: &str, file: &str) -> Result<()> {
@@ -257,7 +285,8 @@ mod tests {
     use crate::test_support::*;
 
     use super::{
-        matches_glob, query_point_rows, renders_query_points, series_label, QueryPointRow,
+        matches_glob, query_point_rows, renders_query_points, series_label, series_labels,
+        QueryPointRow,
     };
     use crate::config::OutputFormat;
     use datadog_api_client::datadogV1::model::{MetricsQueryMetadata, MetricsQueryResponse};
@@ -346,6 +375,70 @@ mod tests {
             "expression": "avg:cpu{host:a}", "metric": "cpu", "scope": "host:a"
         }));
         assert_eq!(series_label(&series), "avg:cpu{host:a}");
+    }
+
+    #[test]
+    fn test_series_label_without_expression_includes_the_aggregation() {
+        let series = series_meta(serde_json::json!({
+            "aggr": "max", "metric": "system.cpu.idle", "scope": "*"
+        }));
+        assert_eq!(series_label(&series), "max:system.cpu.idle{*}");
+        for aggr in [serde_json::Value::Null, serde_json::json!("")] {
+            let series = series_meta(serde_json::json!({
+                "aggr": aggr, "metric": "system.cpu.idle", "scope": "*"
+            }));
+            assert_eq!(series_label(&series), "system.cpu.idle{*}");
+        }
+    }
+
+    #[test]
+    fn test_series_labels_keep_two_aggregations_of_one_metric_apart() {
+        // Only one series has an expression; the other must not copy it.
+        let series = [
+            series_meta(serde_json::json!({
+                "expression": "system.cpu.idle{*}", "aggr": "avg",
+                "metric": "system.cpu.idle", "scope": "*"
+            })),
+            series_meta(serde_json::json!({
+                "aggr": "max", "metric": "system.cpu.idle", "scope": "*"
+            })),
+        ];
+        assert_eq!(
+            series_labels(&series),
+            ["system.cpu.idle{*}", "max:system.cpu.idle{*}"]
+        );
+    }
+
+    #[test]
+    fn test_series_labels_number_labels_that_still_collide() {
+        let series = [
+            series_meta(serde_json::json!({"expression": "system.cpu.idle{*}"})),
+            series_meta(serde_json::json!({"metric": "system.cpu.idle", "scope": "*"})),
+            series_meta(serde_json::json!({"expression": "avg:cpu{host:a}"})),
+            series_meta(serde_json::json!({"expression": "system.cpu.idle{*}"})),
+        ];
+        assert_eq!(
+            series_labels(&series),
+            [
+                "system.cpu.idle{*} #1",
+                "system.cpu.idle{*} #2",
+                "avg:cpu{host:a}",
+                "system.cpu.idle{*} #4",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_series_labels_leave_unique_labels_unchanged() {
+        let series = [
+            series_meta(serde_json::json!({"expression": "avg:cpu{host:a}"})),
+            series_meta(serde_json::json!({"expression": "avg:cpu{host:b}"})),
+        ];
+        assert_eq!(
+            series_labels(&series),
+            ["avg:cpu{host:a}", "avg:cpu{host:b}"]
+        );
+        assert!(series_labels(&[]).is_empty());
     }
 
     #[test]

@@ -459,9 +459,9 @@ enum Commands {
         #[command(subcommand)]
         action: ApmActions,
     },
-    /// Manage existing low-code App Builder apps (new apps: use Datadog Apps)
+    /// Manage existing low-code or classic App Builder apps (new apps: use Datadog Apps)
     ///
-    /// Manage existing apps built with Datadog's low-code App Builder.
+    /// Manage existing apps built with Datadog's low-code or classic App Builder.
     ///
     /// BUILDING A NEW APP:
     ///   Do not use this command group. Build new Datadog apps as code with
@@ -472,7 +472,7 @@ enum Commands {
     ///   Docs: https://docs.datadoghq.com/actions/datadog_apps/
     ///
     ///   Run `pup app-builder create` only when the user explicitly asks for
-    ///   a low-code App Builder app.
+    ///   a low-code or classic App Builder app.
     ///
     /// CAPABILITIES:
     ///   • List, get, create, update, and delete apps
@@ -8117,7 +8117,7 @@ enum AppBuilderActions {
         #[arg(name = "app-id")]
         app_id: String,
     },
-    /// Create a low-code App Builder app (new apps: use Datadog Apps)
+    /// Create a low-code or classic App Builder app (new apps: use Datadog Apps)
     ///
     /// Do not use this command to build a new Datadog app. Build new apps as
     /// code with Datadog Apps instead:
@@ -8126,8 +8126,8 @@ enum AppBuilderActions {
     ///   npx skills add datadog-labs/agent-skills --skill datadog-app --full-depth -y
     /// Docs: https://docs.datadoghq.com/actions/datadog_apps/
     ///
-    /// Run this command only when the user explicitly asks for a low-code
-    /// App Builder app.
+    /// Run this command only when the user explicitly asks for a low-code or
+    /// classic App Builder app.
     #[command(verbatim_doc_comment)]
     Create {
         #[arg(long, help = "JSON file with app data (required)")]

@@ -177,6 +177,7 @@ fn semantic_search_sends_one_ranked_request_and_says_so() {
     let result = payload(pup(&server, &args));
     assert_eq!(result["count"], 1);
     assert!(result["next_request"].is_null());
+    assert_eq!(result["page"]["stop_reason"], "ranked_results");
     assert!(result["warnings"]
         .as_array()
         .unwrap()

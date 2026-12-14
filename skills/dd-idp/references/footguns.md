@@ -86,9 +86,10 @@ and verify empty fuzzy results before concluding that no entity exists.
 ### Semantic results are not exhaustive
 
 `--free-text-match semantic` returns only the closest matches, at most
-`--limit` of them, with no next page. An entity missing from those results can
-still match. Never count semantic results or present them as an inventory; use
-`partial` or `fuzzy` with pagination to enumerate.
+`--limit` of them, with no next page; `page.stop_reason` is `ranked_results`.
+An entity missing from those results can still match. Never count semantic
+results or present them as an inventory; use `partial` or `fuzzy` with
+pagination to enumerate.
 
 ### Unsupported absence and advanced operators
 

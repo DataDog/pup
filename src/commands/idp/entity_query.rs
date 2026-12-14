@@ -184,6 +184,8 @@ pub async fn query_entities(cfg: &Config, options: EntityQueryOptions) -> Result
         );
     }
     if options.free_text_match.as_deref() == Some("semantic") {
+        // UEG returns one page of the closest matches, never every match.
+        normalized.page.stop_reason = "ranked_results";
         normalized.warnings.push(if normalized.count == 0 {
             "No semantic matches were returned: nothing scored as a close match. Verify with --free-text-match fuzzy or partial, or an explicit name filter, before concluding that the entity is absent.".into()
         } else {
@@ -360,6 +362,7 @@ fn normalize_options(options: EntityQueryOptions) -> Result<NormalizedQueryOptio
     let order_by = normalize_order_by(options.order_by)?;
     let cursor = options.cursor.filter(|cursor| !cursor.trim().is_empty());
     validate_free_text_mode(
+        &query,
         free_text_match.as_deref(),
         &order_by,
         cursor.is_some() || options.max_results.is_some(),
@@ -572,6 +575,7 @@ fn normalize_free_text_match(value: Option<String>) -> Result<Option<String>> {
 
 /// Reject options UEG cannot combine with the requested free-text mode.
 fn validate_free_text_mode(
+    query: &str,
     free_text_match: Option<&str>,
     order_by: &[String],
     pages: bool,
@@ -596,7 +600,51 @@ fn validate_free_text_mode(
     if ranks_by_similarity && free_text_match != Some("fuzzy") {
         bail!("--order-by {SIMILARITY_ORDER_FIELD} ranks fuzzy match scores; add --free-text-match fuzzy and a bare search term such as 'kind:service AND paymnts'");
     }
+    // UEG fails the request with a 500 when there is nothing to score.
+    if ranks_by_similarity && !has_scored_term(query) {
+        bail!("--order-by {SIMILARITY_ORDER_FIELD} needs a bare search term to score, such as 'kind:service AND paymnts'; UEG does not score field filters, negated terms, or terms with wildcards");
+    }
     Ok(())
+}
+
+/// Whether the query has a term that UEG scores for fuzzy matching: a bare
+/// term outside `field:value`, with no wildcard, and not negated by a leading
+/// `-` or `NOT`. A term in a negated group counts, because UEG keeps it in
+/// `NOT (term AND field:value)`.
+fn has_scored_term(query: &str) -> bool {
+    let (mut in_quote, mut escaped, mut unscored, mut negated) = (false, false, false, false);
+    let mut start = 0;
+    for (index, byte) in query.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            in_quote = !in_quote;
+        } else if !in_quote && matches!(byte, b':' | b'*' | b'?') {
+            unscored = true;
+        } else if !in_quote && (byte.is_ascii_whitespace() || matches!(byte, b'(' | b')')) {
+            if is_scored_term(&query[start..index], unscored, &mut negated) {
+                return true;
+            }
+            if !byte.is_ascii_whitespace() {
+                // NOT before a parenthesis negates the group, not one term.
+                negated = false;
+            }
+            (start, unscored) = (index + 1, false);
+        }
+    }
+    is_scored_term(&query[start..], unscored, &mut negated)
+}
+
+/// Whether one term of `has_scored_term` is scored. `negated` says whether
+/// the previous term was NOT, and is updated for the next term.
+fn is_scored_term(term: &str, unscored: bool, negated: &mut bool) -> bool {
+    if term.is_empty() {
+        return false;
+    }
+    let after_not = std::mem::replace(negated, term == "NOT");
+    !unscored && !after_not && !term.starts_with('-') && !matches!(term, "AND" | "OR" | "NOT")
 }
 
 fn normalize_timestamp_format(value: Option<String>) -> Result<Option<String>> {
@@ -753,18 +801,29 @@ async fn prepare_query(
     {
         return Ok(Vec::new());
     }
-    let Ok(schema) = fetch_kind(cfg, &options.kind, options.experimental).await else {
-        warnings.push(format!(
-            "Live schema for {:?} was unavailable; fields, relations, and scopes could not be validated.",
-            options.kind
-        ));
-        let hops = first_hops(options);
-        validate_edge_field_paths(options, &hops)?;
-        return Ok(hops);
+    let schema = match fetch_kind(cfg, &options.kind, options.experimental).await {
+        Ok(schema) => schema,
+        // UEG returns no rows, not an error, when a filter names a field the
+        // kind lacks, so the team scope needs the schema to confirm `owner`.
+        Err(error) if options.owned_by_my_teams => {
+            return Err(kind_request_error(
+                error,
+                "failed to check the owner field for --owned-by-my-teams",
+                &options.kind,
+                options.experimental,
+            ));
+        }
+        Err(_) => {
+            warnings.push(format!(
+                "Live schema for {:?} was unavailable; fields, relations, and scopes could not be validated.",
+                options.kind
+            ));
+            let hops = first_hops(options);
+            validate_edge_field_paths(options, &hops)?;
+            return Ok(hops);
+        }
     };
-    let attributes = &schema.attributes.attribute_types;
-    // UEG returns no rows, not an error, when a filter names a field the kind lacks.
-    if options.owned_by_my_teams && !attributes.is_empty() && !attributes.contains_key("owner") {
+    if options.owned_by_my_teams && !schema.attributes.attribute_types.contains_key("owner") {
         bail!(
             "kind {:?} has no owner field, so --owned-by-my-teams would match nothing; inspect `pup idp kinds describe {}`",
             options.kind,
@@ -3428,9 +3487,53 @@ mod tests {
             assert!(error.contains("add --free-text-match fuzzy"), "{error}");
         }
         input.free_text_match = Some("fuzzy".into());
+        for query in [
+            "kind:service AND owner:payments",
+            "kind:service AND -paymnts",
+            "kind:service AND paym*",
+        ] {
+            let mut input = input.clone();
+            input.query = query.into();
+            let error = normalize_options(input).unwrap_err().to_string();
+            assert!(
+                error.contains("needs a bare search term"),
+                "{query}: {error}"
+            );
+        }
         let params = entity_query_params(&normalize_options(input).unwrap(), &[]);
         assert!(params.contains(&("order_by".into(), "_similarity:desc".into())));
         assert!(params.contains(&("free_text_match".into(), "fuzzy".into())));
+    }
+
+    #[test]
+    fn scored_terms_exclude_fields_negations_and_wildcards() {
+        for query in [
+            "kind:service AND paymnts",
+            r#"kind:service AND "payments api""#,
+            r"kind:service AND foo\:bar",
+            "kind:service AND (owner:web OR paymnts)",
+            r#"kind:service AND name:"a b" AND paymnts"#,
+            "kind:service AND NOT (paymnts AND owner:web)",
+            "kind:service AND NOT(paymnts AND owner:web)",
+            "kind:service AND -(paymnts AND owner:web)",
+            "kind:service AND NOT owner:web paymnts",
+        ] {
+            assert!(has_scored_term(query), "{query}");
+        }
+        for query in [
+            "kind:service",
+            "kind:service AND owner:payments",
+            r#"kind:service AND name:"payments api""#,
+            "kind:service AND (owner:web OR owner:api)",
+            "kind:service AND (NOT owner:web)",
+            "kind:service AND NOT paymnts",
+            r#"kind:service AND NOT  "payments api""#,
+            "kind:service AND -paymnts",
+            r#"kind:service AND -"payments api""#,
+            "kind:service AND paym*",
+        ] {
+            assert!(!has_scored_term(query), "{query}");
+        }
     }
 
     #[test]
@@ -3543,34 +3646,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn owned_by_my_teams_requires_an_owner_field() {
+    async fn owned_by_my_teams_requires_a_schema_with_an_owner_field() {
         let _guard = crate::test_support::lock_env().await;
-        let mut server = mockito::Server::new_async().await;
-        let schema = mock_kind(
-            &mut server,
-            "team",
-            serde_json::json!({"name": {"dataType": "string"}, "handle": {"dataType": "string"}}),
-            serde_json::json!({}),
-        )
-        .await;
-        let teams = server
-            .mock("GET", TEAMS_PATH)
-            .match_query(Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
-        let cfg = crate::test_support::test_config(&server.url());
-        let mut input = options("kind:team");
-        input.owned_by_my_teams = true;
+        let none = serde_json::json!({});
+        let named =
+            serde_json::json!({"name": {"dataType": "string"}, "handle": {"dataType": "string"}});
+        let cases = [
+            (
+                200,
+                kind_schema("team", named, none.clone()),
+                "has no owner field",
+            ),
+            (
+                200,
+                kind_schema("team", none.clone(), none),
+                "has no owner field",
+            ),
+            (
+                500,
+                r#"{"errors":["Internal Server Error"]}"#.to_string(),
+                "failed to check the owner field",
+            ),
+            (
+                404,
+                r#"{"errors":[{"detail":"kind not supported: team"}]}"#.to_string(),
+                "is not available",
+            ),
+        ];
+        for (status, body, message) in cases {
+            let mut server = mockito::Server::new_async().await;
+            let schema = server
+                .mock("GET", "/api/v2/idp/entity_graph/kinds/team")
+                .with_status(status)
+                .with_header("content-type", "application/json")
+                .with_body(body)
+                .create_async()
+                .await;
+            let teams = server
+                .mock("GET", TEAMS_PATH)
+                .match_query(Matcher::Any)
+                .expect(0)
+                .create_async()
+                .await;
+            let entities = server
+                .mock("GET", ENTITIES_PATH)
+                .match_query(Matcher::Any)
+                .expect(0)
+                .create_async()
+                .await;
+            let cfg = crate::test_support::test_config(&server.url());
+            let mut input = options("kind:team");
+            input.owned_by_my_teams = true;
 
-        let error = query_entities(&cfg, input).await.unwrap_err();
+            let error = query_entities(&cfg, input).await.unwrap_err();
 
-        assert!(
-            error.to_string().contains("has no owner field"),
-            "{error:#}"
-        );
-        schema.assert_async().await;
-        teams.assert_async().await;
+            assert!(
+                format!("{error:#}").contains(message),
+                "{status}: {error:#}"
+            );
+            schema.assert_async().await;
+            teams.assert_async().await;
+            entities.assert_async().await;
+        }
         crate::test_support::cleanup_env();
     }
 

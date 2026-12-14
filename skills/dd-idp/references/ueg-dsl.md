@@ -50,8 +50,9 @@ pup --read-only idp entities list --filter-kind service --owned-by-my-teams \
 `query.owner_teams` lists the handles used, and `next_request.args` carries the
 expanded filter, so every page covers the same teams. It matches the `owner`
 field only, not `team` or `additional_owners`. Pup stops with an error instead
-of returning an empty result when the user belongs to no teams or the kind has
-no `owner` field. The team lookup needs the `teams_read` permission.
+of returning an empty result when the user belongs to no teams, the kind has no
+`owner` field, or the kind's schema cannot be loaded to check for one. The team
+lookup needs the `teams_read` permission.
 
 ## Relation filters and traversal
 
@@ -106,8 +107,10 @@ searchable fields. `--free-text-match` sets how:
 | `fuzzy` | Close spellings, tolerating typos | Every match, pageable; `--order-by _similarity:desc` puts the closest first |
 | `semantic` | Meaning, on kinds with a semantic index such as `ai_skill` | Only the closest matches, ranked by relevance |
 
-`_similarity` is a sort key, not a field. It ranks fuzzy match scores, so Pup
-requires `--free-text-match fuzzy` and a bare term with it.
+`_similarity` is a sort key, not a field. It ranks the fuzzy match scores of
+bare terms, so Pup requires `--free-text-match fuzzy` and a bare term such as
+`paymnts`. UEG does not score negated terms or terms with wildcards, and fails
+the request when no scored term remains.
 
 Semantic matching returns one page: `--limit` (up to 100) sets how many of the
 closest matches come back, and no cursor follows, so Pup rejects `--cursor`,
@@ -185,7 +188,9 @@ credentials are never embedded in the arguments. The query echo records absolute
 times as Unix milliseconds.
 
 Entity query output also reports `page.pages_fetched` and `page.stop_reason`:
-`end_of_results`, `page_limit` (manual mode), or `result_limit` (automatic mode).
+`end_of_results`, `page_limit` (manual mode), `result_limit` (automatic mode),
+or `ranked_results` (semantic matching: the closest matches only, never a
+complete inventory).
 `--max-results` bounds entities across requests; `--limit` remains the maximum
 size of each request. Pup reduces the last page size to fit the remaining budget
 without discarding rows. A final empty page is valid. Repeated cursors, empty

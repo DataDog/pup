@@ -215,7 +215,12 @@ const PERMISSION_DENIED_TEXT: &str = "failed permission authorization checks";
 
 /// Hint appended to permission 403 failures. Without it the failure looks like
 /// an authentication problem, while `pup auth status` reports valid credentials.
-const PERMISSION_DENIED_HINT: &str = "Hint: authentication succeeded, but these credentials lack the permission this API requires. With DD_API_KEY + DD_APP_KEY, add the required scope to the application key (or remove its scope restriction) and check that the key owner's role has the permission. With OAuth, run 'pup auth login' again after the permission is granted.";
+const PERMISSION_DENIED_HINT: &str = "Hint: authentication succeeded, but these credentials lack the permission this API requires. With DD_API_KEY + DD_APP_KEY, add the required scope to the application key (keeping its other scope restrictions) and check that the key owner's role has the permission. With OAuth, ask for the permission on your role and log in again requesting the scope: 'pup auth login --extra-scopes <scope>'.";
+
+/// Status shapes an HTTP 403 takes in the error text: the SDK
+/// `ResponseError` Debug output and `HttpError`'s Display. A bare "403" is not
+/// enough, because non-HTTP errors (e.g. a file path) may contain it.
+const HTTP_403_TEXT_SHAPES: [&str; 2] = ["status: 403, content:", "(http 403)"];
 
 /// Returns true when `err` is an HTTP 403 caused by missing permissions.
 /// SDK-backed commands surface `ResponseError` whose typed form is lost by the
@@ -230,7 +235,8 @@ pub fn is_permission_denied(err: &anyhow::Error) -> bool {
     }
 
     let msg = format!("{err:#}").to_ascii_lowercase();
-    msg.contains("403") && msg.contains(PERMISSION_DENIED_TEXT)
+    HTTP_403_TEXT_SHAPES.iter().any(|shape| msg.contains(shape))
+        && msg.contains(PERMISSION_DENIED_TEXT)
 }
 
 /// Format a CLI error and choose an exit code (429 for rate limits, 403 for
@@ -497,6 +503,16 @@ mod tests {
         });
         assert!(!is_permission_denied(&err));
         assert!(!is_permission_denied(&org_gate_http_error()));
+    }
+
+    #[test]
+    fn test_is_permission_denied_false_for_non_http_error_with_same_text() {
+        // A local error (e.g. an unreadable file) whose text happens to contain
+        // "403" and the phrase was never an HTTP response.
+        let err = anyhow::anyhow!(
+            "failed to read file 403-Failed permission authorization checks.json: No such file or directory"
+        );
+        assert!(!is_permission_denied(&err));
     }
 
     #[test]

@@ -140,8 +140,8 @@ Hint: authentication succeeded, but these credentials lack the permission this A
 `pup auth status` reports valid credentials and other commands (for example `pup logs list`) work, but one product returns 403.
 
 **Solutions:**
-- **API keys**: in Organization Settings > Application Keys, add the scope the command needs (for example RUM or Error Tracking read) to `DD_APP_KEY`, or remove the key's scope restriction. A key without scopes inherits its owner's role, so check that the role has the permission.
-- **OAuth**: ask an admin to grant the permission to your role, then run `pup auth login` again.
+- **API keys**: in Organization Settings > Application Keys, add the scope the command needs (for example RUM or Error Tracking read) to `DD_APP_KEY`, keeping its other scope restrictions. Also check that the key owner's role has the permission.
+- **OAuth**: ask an admin to grant the permission to your role, then log in again requesting the scope the command needs: `pup auth login --extra-scopes <scope>`. The default login does not request every scope (for example `user_access_manage`).
 
 ### API Key Authentication Fails
 

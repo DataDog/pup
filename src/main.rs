@@ -1304,6 +1304,7 @@ enum Commands {
     ///   # Create a log probe
     ///   pup debugger probes create --service my-svc --env staging --probe-location com.example.MyClass:myMethod
     ///   pup debugger probes create --service my-svc --env staging --probe-location "com.example.MyClass:myMethod(int,String)"
+    ///   pup debugger probes create --service my-svc --env staging --probe-location server.js:10
     ///
     ///   # Create a log probe with custom budget and TTL
     ///   pup debugger probes create --service my-svc --env staging --probe-location com.example.MyClass:myMethod --budget 500 --ttl 2h
@@ -2411,6 +2412,8 @@ enum Commands {
     ///
     /// SAFE EDITING:
     ///   `update` changes metadata; `replace` replaces notebook or section content.
+    ///   `editor` opens $EDITOR with live saves.
+    ///   `open` opens the notebook in your default browser.
     ///   `edit` replaces exact text with match-count checks; `append` adds content.
     ///   `remove` clears the body or removes a selected section.
     ///   Mutations require confirmation unless --yes is set or an agent is detected.
@@ -2434,6 +2437,8 @@ enum Commands {
     ///   pup notebooks folders move 123 123e4567-e89b-12d3-a456-426614174000
     ///   pup notebooks --yes replace 123 --file notebook.md
     ///   pup notebooks --yes append 123 --file follow-up.md
+    ///   pup notebooks --yes editor 123
+    ///   pup notebooks open 123
     ///   pup notebooks --yes edit 123 -- "teh service" "the service"
     ///   pup notebooks images upload ./screenshot.png
     ///
@@ -4065,7 +4070,10 @@ enum DebuggerProbeActions {
         service: String,
         #[arg(long, help = "Environment")]
         env: String,
-        #[arg(long, help = "Probe location as TYPE:METHOD or TYPE:METHOD(arg_types)")]
+        #[arg(
+            long,
+            help = "Probe location as TYPE:METHOD, TYPE:METHOD(arg_types), or FILE:LINE"
+        )]
         probe_location: String,
         #[arg(long, help = "Tracer language (auto-detected from symdb if omitted)")]
         language: Option<String>,
@@ -6060,10 +6068,13 @@ struct IdpEntityRequestOptions {
     /// Fields for a kind: <kind>=<field>,<field> (repeatable; shared by all entities of that kind)
     #[arg(long)]
     fields: Vec<String>,
-    /// Edge measurements: <included-relation>=<field>,<field> (repeatable)
+    /// Fields pup chose for a kind on an earlier page: <kind>=<field>,<field> (repeatable; set by next_request; not validated)
+    #[arg(long, hide = true)]
+    generated_fields: Vec<String>,
+    /// Edge measurements: <include-path>=<field>,<field> (repeatable)
     #[arg(long)]
     edge_fields: Vec<String>,
-    /// Relations to expand (comma-separated or repeated)
+    /// Relations to expand; dotted paths such as owner_teams.users follow further hops (comma-separated or repeated)
     #[arg(long, value_delimiter = ',')]
     include: Vec<String>,
     /// Sort expression <field>[:asc|desc] (comma-separated or repeated)
@@ -6096,7 +6107,7 @@ struct IdpEntityRequestOptions {
     /// Property scope <name>=<value> (repeatable; does not scope all relations)
     #[arg(long)]
     scope: Vec<String>,
-    /// Maximum related entities displayed per relation (1-100; does not limit server work)
+    /// Maximum related entities displayed per relation (1-500; does not limit server work)
     #[arg(long, default_value_t = 25)]
     relation_limit: usize,
     /// Include experimental kinds, fields, and relations (honored only for Datadog dogfooding orgs)
@@ -6113,6 +6124,7 @@ impl IdpEntityRequestOptions {
             query,
             fields: self.field,
             fields_by_kind: self.fields,
+            generated_fields: self.generated_fields,
             edge_fields: self.edge_fields,
             include: self.include,
             order_by: self.order_by,
@@ -6158,8 +6170,11 @@ enum IdpEntitiesActions {
     /// Count matching entities by field, with optional named filtered counts
     ///
     /// Example: pup idp entities aggregate 'kind:service' --group-by lifecycle
-    /// --count 'unowned=_missing_:owner' --order-by unowned:desc
-    /// Every group includes a count metric. This is a read-only operation.
+    /// --count 'unowned=_missing_:owner' --formula 'unowned_pct=unowned * 100 / count'
+    /// --order-by unowned_pct:desc
+    ///
+    /// Every group includes a count metric; formulas are returned as metrics
+    /// too, and division by zero yields 0. This is a read-only operation.
     Aggregate {
         /// Entity graph filter selecting one kind
         query: String,
@@ -6169,7 +6184,11 @@ enum IdpEntitiesActions {
         /// Additional count: <name>=<filter> (repeatable)
         #[arg(long)]
         count: Vec<String>,
-        /// Sort groups by field or metric <name>[:asc|desc]
+        /// Derived metric: <name>=<expression> using + - * /, parentheses,
+        /// numbers, count names, and numeric --group-by fields (repeatable)
+        #[arg(long)]
+        formula: Vec<String>,
+        /// Sort groups by field, metric, or formula <name>[:asc|desc]
         #[arg(long, value_delimiter = ',')]
         order_by: Vec<String>,
         /// Maximum groups in this page (1-100)
@@ -6183,6 +6202,44 @@ enum IdpEntitiesActions {
         #[arg(long)]
         raw: bool,
     },
+    /// Count entities of several kinds in one request
+    ///
+    /// The optional filter applies to every --kind, so it cannot contain kind:
+    /// or ref:. With --distinct, each count is the number of distinct value
+    /// combinations of those fields, not the number of entities. UEG counts 0
+    /// instead of failing when the filter or --distinct names a field or
+    /// relation that a kind lacks, so pup flags zeros from those requests.
+    ///
+    /// EXAMPLES:
+    ///   pup idp entities count --kind service,team,datastore
+    ///   pup idp entities count 'lifecycle:production' --kind service,datastore
+    ///   pup idp entities count --kind service --distinct owner
+    #[command(verbatim_doc_comment)]
+    Count {
+        /// Entity graph filter applied to every kind (no kind: or ref:)
+        filter: Option<String>,
+        /// Kinds to count (comma-separated or repeated; at most 25)
+        #[arg(long, required = true, value_delimiter = ',')]
+        kind: Vec<String>,
+        /// Count distinct value combinations of these fields instead of entities
+        #[arg(long, value_delimiter = ',')]
+        distinct: Vec<String>,
+        /// Lookback for time-windowed relations and fields (default 1h; accepts 24h or 7d)
+        #[arg(long, conflicts_with = "from")]
+        timeseries_interval: Option<String>,
+        /// Start of a measurement window (RFC3339, Unix timestamp, or relative time)
+        #[arg(long, requires = "to", conflicts_with = "timeseries_interval")]
+        from: Option<String>,
+        /// End of a measurement window; does not reconstruct historical entity state
+        #[arg(long, requires = "from")]
+        to: Option<String>,
+        /// Include experimental kinds and fields (honored only for Datadog dogfooding orgs)
+        #[arg(long)]
+        experimental: bool,
+        /// Return the original JSON:API response instead of normalized output
+        #[arg(long)]
+        raw: bool,
+    },
     /// Query entities using the Datadog entity graph DSL
     ///
     /// The query must select exactly one top-level kind with kind:<kind> or a
@@ -6190,7 +6247,9 @@ enum IdpEntitiesActions {
     /// kind, for example: kind:service AND (owner:idp OR team:idp).
     ///
     /// Use --field for returned attributes and --include only for relations.
-    /// Discover valid names with `pup idp kinds describe <kind>`.
+    /// A dotted include path follows further hops: owner_teams.users expands each
+    /// owner team and then its users. Discover valid names with
+    /// `pup idp kinds describe <kind>`.
     /// Results are normalized for agents by default; use --raw for the original
     /// JSON:API response. Continue manually with --cursor, or use --max-results
     /// to fetch a bounded inventory across pages.
@@ -6199,6 +6258,8 @@ enum IdpEntitiesActions {
     ///   pup idp entities query 'kind:service AND owner:payments'
     ///   pup idp entities query 'kind:service AND name:*catalog*' --field name,owner,contacts
     ///   pup idp entities query 'kind:team AND name:idp' --include users,owned_services
+    ///   pup idp entities query 'kind:service AND name:checkout' \
+    ///     --include runtime_downstream_services.owner_teams --relation-limit 10
     ///   pup idp entities query 'kind:incident AND state:active' --timeseries-interval 24h
     #[command(verbatim_doc_comment)]
     Query {
@@ -16000,6 +16061,11 @@ mod test_agent_schema {
             .find(|argument| argument["name"] == "replacements")
             .unwrap();
         assert_eq!(replacements["requires_double_dash"], true);
+        let editor = filtered(&["notebooks", "editor"]).unwrap();
+        assert_eq!(editor["commands"][0]["read_only"], false);
+        assert_eq!(editor["commands"][0]["returns"]["documented"], true);
+        let open = filtered(&["notebooks", "open"]).unwrap();
+        assert_eq!(open["commands"][0]["read_only"], true);
     }
 
     #[test]
@@ -16479,6 +16545,7 @@ fn classify_write(full_path: &str, leaf: &str, write_commands: &[&str]) -> bool 
             "notebooks tasks check"
                 | "notebooks replace"
                 | "notebooks append"
+                | "notebooks editor"
                 | "inference benchmarks datasets complete"
         )
 }
@@ -18573,6 +18640,7 @@ async fn execute_cli(
                     query,
                     group_by,
                     count,
+                    formula,
                     order_by,
                     limit,
                     cursor,
@@ -18586,9 +18654,36 @@ async fn execute_cli(
                             query,
                             group_by,
                             counts: count,
+                            formulas: formula,
                             order_by,
                             limit,
                             cursor,
+                            experimental,
+                            raw,
+                        },
+                    )
+                    .await?;
+                }
+                IdpEntitiesActions::Count {
+                    filter,
+                    kind,
+                    distinct,
+                    timeseries_interval,
+                    from,
+                    to,
+                    experimental,
+                    raw,
+                } => {
+                    cfg.validate_auth()?;
+                    commands::idp::count(
+                        &cfg,
+                        commands::idp::EntityCountOptions {
+                            filter,
+                            kinds: kind,
+                            distinct,
+                            timeseries_interval,
+                            from,
+                            to,
                             experimental,
                             raw,
                         },

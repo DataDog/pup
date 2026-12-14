@@ -48,6 +48,31 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         ],
     },
     RequiredPermission {
+        command: "action execution-policies create",
+        operator: Some(Operator::Or),
+        permissions: &["execution_groups_write"],
+    },
+    RequiredPermission {
+        command: "action execution-policies delete",
+        operator: Some(Operator::Or),
+        permissions: &["execution_groups_write"],
+    },
+    RequiredPermission {
+        command: "action execution-policies get",
+        operator: Some(Operator::Or),
+        permissions: &["execution_groups_read"],
+    },
+    RequiredPermission {
+        command: "action execution-policies list",
+        operator: Some(Operator::Or),
+        permissions: &["execution_groups_read"],
+    },
+    RequiredPermission {
+        command: "action execution-policies update",
+        operator: Some(Operator::Or),
+        permissions: &["execution_groups_write"],
+    },
+    RequiredPermission {
         command: "authn-mappings create",
         operator: Some(Operator::Or),
         permissions: &["user_access_manage"],
@@ -226,12 +251,12 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
     RequiredPermission {
         command: "rum operation-links create",
         operator: Some(Operator::Or),
-        permissions: &["rum_apps_write"],
+        permissions: &["dem_journey_write", "rum_apps_write"],
     },
     RequiredPermission {
         command: "rum operation-links delete",
         operator: Some(Operator::Or),
-        permissions: &["rum_apps_write"],
+        permissions: &["dem_journey_write", "rum_apps_write"],
     },
     RequiredPermission {
         command: "rum operation-links list",
@@ -241,7 +266,7 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
     RequiredPermission {
         command: "rum operation-links update",
         operator: Some(Operator::Or),
-        permissions: &["rum_apps_write"],
+        permissions: &["dem_journey_write", "rum_apps_write"],
     },
     RequiredPermission {
         command: "rum operations create",
@@ -376,6 +401,31 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["rum_retention_filters_write"],
     },
     RequiredPermission {
+        command: "rum sourcemaps delete",
+        operator: Some(Operator::Or),
+        permissions: &["rum_delete_data"],
+    },
+    RequiredPermission {
+        command: "rum sourcemaps get",
+        operator: Some(Operator::Or),
+        permissions: &["rum_apps_read"],
+    },
+    RequiredPermission {
+        command: "rum sourcemaps list",
+        operator: Some(Operator::Or),
+        permissions: &["rum_apps_read"],
+    },
+    RequiredPermission {
+        command: "rum sourcemaps repository-info",
+        operator: Some(Operator::Or),
+        permissions: &["rum_apps_read"],
+    },
+    RequiredPermission {
+        command: "rum sourcemaps restore",
+        operator: Some(Operator::Or),
+        permissions: &["rum_delete_data"],
+    },
+    RequiredPermission {
         command: "rum teams-ownership batch",
         operator: Some(Operator::Or),
         permissions: &["rum_apps_write"],
@@ -418,32 +468,32 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
     RequiredPermission {
         command: "security dynamic-severity affecting",
         operator: Some(Operator::Or),
-        permissions: &["security_monitoring_critical_assets_read"],
+        permissions: &["security_monitoring_rules_read"],
     },
     RequiredPermission {
         command: "security dynamic-severity create",
         operator: Some(Operator::Or),
-        permissions: &["security_monitoring_critical_assets_write"],
+        permissions: &["security_monitoring_rules_write"],
     },
     RequiredPermission {
         command: "security dynamic-severity delete",
         operator: Some(Operator::Or),
-        permissions: &["security_monitoring_critical_assets_write"],
+        permissions: &["security_monitoring_rules_write"],
     },
     RequiredPermission {
         command: "security dynamic-severity get",
         operator: Some(Operator::Or),
-        permissions: &["security_monitoring_critical_assets_read"],
+        permissions: &["security_monitoring_rules_read"],
     },
     RequiredPermission {
         command: "security dynamic-severity list",
         operator: Some(Operator::Or),
-        permissions: &["security_monitoring_critical_assets_read"],
+        permissions: &["security_monitoring_rules_read"],
     },
     RequiredPermission {
         command: "security dynamic-severity update",
         operator: Some(Operator::Or),
-        permissions: &["security_monitoring_critical_assets_write"],
+        permissions: &["security_monitoring_rules_write"],
     },
     RequiredPermission {
         command: "security findings assign",

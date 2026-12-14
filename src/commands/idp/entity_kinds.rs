@@ -275,12 +275,38 @@ pub(super) fn kind_request_error(
     if http_status(&error) != Some(404) {
         return error.context(action.to_string());
     }
-    let guidance = unknown_kind_suggestion(kind).unwrap_or(if experimental {
+    let guidance =
+        unknown_kind_suggestion(kind).unwrap_or_else(|| hidden_kind_guidance(experimental));
+    anyhow::anyhow!("{action}: {error:#}. Kind {kind:?} is not available. {guidance}")
+}
+
+/// Like `kind_request_error`, for a request that names several kinds. UEG
+/// fails the whole request when it cannot see one of them.
+pub(super) fn kinds_request_error(
+    error: anyhow::Error,
+    action: &str,
+    kinds: &[String],
+    experimental: bool,
+) -> anyhow::Error {
+    if let [kind] = kinds {
+        return kind_request_error(error, action, kind, experimental);
+    }
+    if http_status(&error) != Some(404) {
+        return error.context(action.to_string());
+    }
+    let guidance = kinds
+        .iter()
+        .find_map(|kind| unknown_kind_suggestion(kind))
+        .unwrap_or_else(|| hidden_kind_guidance(experimental));
+    anyhow::anyhow!("{action}: {error:#}. One of the kinds {kinds:?} is not available. {guidance}")
+}
+
+fn hidden_kind_guidance(experimental: bool) -> &'static str {
+    if experimental {
         "Passing --experimental did not make it visible to this organization. List available kinds with: pup idp kinds list --all --experimental"
     } else {
         "UEG hides experimental kinds, fields, and relations unless a request passes --experimental, which UEG honors only for Datadog dogfooding organizations. List available kinds with: pup idp kinds list --all"
-    });
-    anyhow::anyhow!("{action}: {error:#}. Kind {kind:?} is not available. {guidance}")
+    }
 }
 
 pub(super) fn validate_kind_name(kind: &str) -> Result<()> {
@@ -302,27 +328,39 @@ fn http_status(error: &anyhow::Error) -> Option<u16> {
         .map(|error| error.status)
 }
 
-pub(super) fn validate_includes_against_kind(
+/// Resolve one hop of the `--include` path `path`: `relation` must be declared
+/// by `kind`, whose schema is `schema`.
+pub(super) fn include_relation<'a>(
+    path: &str,
     kind: &str,
-    includes: &[String],
-    schema: &KindResource,
-) -> Result<()> {
-    for include in includes {
-        if schema.attributes.relations.contains_key(include) {
-            continue;
-        }
-        if schema.attributes.attribute_types.contains_key(include) {
+    relation: &str,
+    schema: &'a KindResource,
+) -> Result<&'a KindRelation> {
+    if let Some(declared) = schema.attributes.relations.get(relation) {
+        return Ok(declared);
+    }
+    let is_attribute = schema.attributes.attribute_types.contains_key(relation);
+    if path != relation {
+        if is_attribute {
             bail!(
-                "invalid --include {include:?} for kind {kind:?}: {include:?} is an attribute, not a relation.{}",
-                include_attribute_suggestion(kind, include)
+                "invalid --include {path:?}: {relation:?} is an attribute of kind {kind:?}, not a relation. Every hop of an include path must be a relation; return the attribute with --fields {kind}={relation}."
             );
         }
         bail!(
-            "invalid --include {include:?} for kind {kind:?}: --include only accepts relation names.{}",
+            "invalid --include {path:?}: kind {kind:?} has no relation {relation:?}.{}",
             valid_relation_suggestion(&schema.attributes.relations)
         );
     }
-    Ok(())
+    if is_attribute {
+        bail!(
+            "invalid --include {path:?} for kind {kind:?}: {path:?} is an attribute, not a relation.{}",
+            include_attribute_suggestion(kind, path)
+        );
+    }
+    bail!(
+        "invalid --include {path:?} for kind {kind:?}: --include only accepts relation names.{}",
+        valid_relation_suggestion(&schema.attributes.relations)
+    );
 }
 
 fn include_attribute_suggestion(kind: &str, include: &str) -> String {
@@ -1152,17 +1190,31 @@ mod tests {
 
     #[test]
     fn include_validation_distinguishes_attributes_and_relations() {
-        assert!(
-            validate_includes_against_kind("service", &["owner_teams".into()], &schema()).is_ok()
-        );
-        let error =
-            validate_includes_against_kind("service", &["owner".into()], &schema()).unwrap_err();
+        let schema = schema();
+        let relation = include_relation("owner_teams", "service", "owner_teams", &schema).unwrap();
+        assert_eq!(relation.target_kind, "team");
+        let error = include_relation("owner", "service", "owner", &schema).unwrap_err();
         assert!(error.to_string().contains("attribute, not a relation"));
-        let error =
-            validate_includes_against_kind("service", &["unknown".into()], &schema()).unwrap_err();
+        let error = include_relation("unknown", "service", "unknown", &schema).unwrap_err();
         assert!(error
             .to_string()
             .contains("Valid relations include: owner_teams"));
+    }
+
+    #[test]
+    fn include_validation_names_the_hop_of_a_dotted_path() {
+        let schema = schema();
+        let error = include_relation("owner_teams.owner", "team", "owner", &schema)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(r#"invalid --include "owner_teams.owner""#));
+        assert!(error.contains(r#""owner" is an attribute of kind "team""#));
+        assert!(error.contains("--fields team=owner"));
+        let error = include_relation("owner_teams.unknown", "team", "unknown", &schema)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(r#"kind "team" has no relation "unknown""#));
+        assert!(error.contains("Valid relations include: owner_teams"));
     }
 
     #[test]
@@ -1379,6 +1431,82 @@ mod tests {
         }
         .into();
         let error = kind_request_error(server_error, "failed to query", "service", false);
+        assert_eq!(http_status(&error), Some(500));
+        assert!(!format!("{error:#}").contains("--experimental"));
+    }
+
+    #[test]
+    fn unavailable_kind_errors_cover_requests_for_several_kinds() {
+        let error = |status: u16| -> anyhow::Error {
+            raw_client::HttpError {
+                status,
+                method: "GET".into(),
+                url: "https://api.datadoghq.com/api/v2/idp/entity_graph/kind_counts".into(),
+                body:
+                    r#"{"errors":[{"status":"404","title":"kind not supported: code_violation"}]}"#
+                        .into(),
+                rate_limit: None,
+            }
+            .into()
+        };
+        let kinds =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|name| name.to_string()).collect() };
+
+        let message = kinds_request_error(
+            error(404),
+            "failed",
+            &kinds(&["service", "code_violation"]),
+            false,
+        )
+        .to_string();
+        assert!(message.contains("kind not supported"), "{message}");
+        assert!(
+            message.contains(r#"One of the kinds ["service", "code_violation"] is not available"#),
+            "{message}"
+        );
+        assert!(message.contains("passes --experimental"), "{message}");
+
+        let message = kinds_request_error(
+            error(404),
+            "failed",
+            &kinds(&["service", "code_violation"]),
+            true,
+        )
+        .to_string();
+        assert!(
+            message.contains("Passing --experimental did not make it visible"),
+            "{message}"
+        );
+
+        // A known stale name among the kinds points to its replacement.
+        let message = kinds_request_error(
+            error(404),
+            "failed",
+            &kinds(&["service", "scorecard"]),
+            false,
+        )
+        .to_string();
+        assert!(
+            message.contains("highest_completed_scorecard_level"),
+            "{message}"
+        );
+        assert!(!message.contains("--experimental"), "{message}");
+
+        // One kind gets the kind-specific message.
+        let message = kinds_request_error(error(404), "failed", &kinds(&["code_violation"]), false)
+            .to_string();
+        assert!(
+            message.contains("Kind \"code_violation\" is not available"),
+            "{message}"
+        );
+
+        // Other failures keep their typed error and gain only the action.
+        let error = kinds_request_error(
+            error(500),
+            "failed to count",
+            &kinds(&["service", "team"]),
+            false,
+        );
         assert_eq!(http_status(&error), Some(500));
         assert!(!format!("{error:#}").contains("--experimental"));
     }

@@ -86,12 +86,67 @@ pub struct ProbeCreateParams<'a> {
     pub fields: Option<&'a str>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeLocation<'a> {
+    Method {
+        type_name: &'a str,
+        method_name: &'a str,
+        signature: Option<&'a str>,
+    },
+    Line {
+        source_file: &'a str,
+        line: u32,
+    },
+}
+
+fn parse_probe_location(probe_location: &str) -> Result<ProbeLocation<'_>> {
+    let (lhs, rhs) = probe_location
+        .rsplit_once(':')
+        .filter(|(l, r)| !l.is_empty() && !r.is_empty())
+        .ok_or_else(|| {
+            anyhow::anyhow!("probe_location must be in format TYPE:METHOD or FILE:LINE")
+        })?;
+
+    if rhs.bytes().all(|b| b.is_ascii_digit()) {
+        let line: u32 = rhs
+            .parse()
+            .map_err(|_| anyhow::anyhow!("invalid line number in probe_location: {rhs}"))?;
+        if line == 0 {
+            anyhow::bail!("probe_location line number must be >= 1, got 0");
+        }
+        return Ok(ProbeLocation::Line {
+            source_file: lhs,
+            line,
+        });
+    }
+
+    if rhs
+        .strip_prefix('-')
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    {
+        anyhow::bail!("probe_location line number must be >= 1, got {rhs}");
+    }
+
+    // Split optional signature: "myMethod(int,int)" → method="myMethod", sig="(int,int)"
+    let (method_name, signature) = match rhs.find('(') {
+        Some(i) => (&rhs[..i], Some(&rhs[i..])),
+        None => (rhs, None),
+    };
+    if method_name.is_empty() {
+        anyhow::bail!("probe_location must be in format TYPE:METHOD or FILE:LINE");
+    }
+
+    Ok(ProbeLocation::Method {
+        type_name: lhs,
+        method_name,
+        signature,
+    })
+}
+
 struct ResolvedProbe<'a> {
     service: &'a str,
     env: &'a str,
-    type_name: &'a str,
-    method_name: &'a str,
-    signature: Option<&'a str>,
+    location: ProbeLocation<'a>,
     language: &'a str,
     template_str: String,
     segments: serde_json::Value,
@@ -104,14 +159,29 @@ struct ResolvedProbe<'a> {
     depth: u32,
 }
 
-fn default_template(type_name: &str, method_name: &str) -> (String, serde_json::Value) {
-    let tmpl = format!("Executed {type_name}.{method_name}, it took {{@duration}}ms");
-    let segs = serde_json::json!([
-        { "str": format!("Executed {type_name}.{method_name}, it took ") },
-        { "dsl": "@duration", "json": { "ref": "@duration" } },
-        { "str": "ms" }
-    ]);
-    (tmpl, segs)
+fn default_template(location: &ProbeLocation<'_>) -> (String, serde_json::Value) {
+    match location {
+        ProbeLocation::Method {
+            type_name,
+            method_name,
+            ..
+        } => {
+            let tmpl = format!("Executed {type_name}.{method_name}, it took {{@duration}}ms");
+            let segs = serde_json::json!([
+                { "str": format!("Executed {type_name}.{method_name}, it took ") },
+                { "dsl": "@duration", "json": { "ref": "@duration" } },
+                { "str": "ms" }
+            ]);
+            (tmpl, segs)
+        }
+        ProbeLocation::Line { source_file, line } => {
+            let tmpl = format!("Executed {source_file}:{line}");
+            let segs = serde_json::json!([
+                { "str": tmpl }
+            ]);
+            (tmpl, segs)
+        }
+    }
 }
 
 fn capture_expr_name(dsl: &str) -> String {
@@ -199,6 +269,27 @@ async fn parse_capture_expressions(
 }
 
 fn build_probe_payload(p: &ResolvedProbe<'_>) -> serde_json::Value {
+    let where_block = match &p.location {
+        ProbeLocation::Method {
+            type_name,
+            method_name,
+            signature,
+        } => {
+            let mut w = serde_json::json!({
+                "type_name": type_name,
+                "method_name": method_name,
+            });
+            if let Some(sig) = signature {
+                w["signature"] = serde_json::json!(sig);
+            }
+            w
+        }
+        ProbeLocation::Line { source_file, line } => serde_json::json!({
+            "source_file": source_file,
+            "lines": [line.to_string()],
+        }),
+    };
+
     let mut probe = serde_json::json!({
         "capture": { "max_reference_depth": p.depth },
         "capture_snapshot": p.snapshot,
@@ -206,18 +297,11 @@ fn build_probe_payload(p: &ResolvedProbe<'_>) -> serde_json::Value {
         "segments": p.segments,
         "sampling": { "snapshots_per_second": p.rate },
         "language": p.language,
-        "where": {
-            "type_name": p.type_name,
-            "method_name": p.method_name,
-        },
+        "where": where_block,
         "evaluate_at": "EXIT",
         "tags": [],
         "version": 0
     });
-
-    if let Some(sig) = p.signature {
-        probe["where"]["signature"] = serde_json::json!(sig);
-    }
 
     if let Some(w) = &p.when {
         probe["when"] = w.clone();
@@ -291,15 +375,7 @@ pub async fn probes_create(cfg: &Config, params: ProbeCreateParams<'_>) -> Resul
         None
     };
 
-    let (type_name, method_part) = probe_location
-        .rsplit_once(':')
-        .ok_or_else(|| anyhow::anyhow!("probe_location must be in format TYPE:METHOD"))?;
-
-    // Split optional signature: "myMethod(int,int)" → method="myMethod", sig="(int,int)"
-    let (method_name, signature) = match method_part.find('(') {
-        Some(i) => (&method_part[..i], Some(&method_part[i..])),
-        None => (method_part, None),
-    };
+    let location = parse_probe_location(probe_location)?;
 
     // Parse condition if provided
     let when = if let Some(cond) = condition {
@@ -343,15 +419,13 @@ pub async fn probes_create(cfg: &Config, params: ProbeCreateParams<'_>) -> Resul
         let segs = resp["data"]["attributes"]["segments"].clone();
         (tmpl.to_string(), segs)
     } else {
-        default_template(type_name, method_name)
+        default_template(&location)
     };
 
     let payload = build_probe_payload(&ResolvedProbe {
         service,
         env,
-        type_name,
-        method_name,
-        signature,
+        location,
         language,
         template_str,
         segments,
@@ -404,6 +478,21 @@ fn extract_create_fields(resp: &serde_json::Value, field_list: &str) -> serde_js
                     obj.insert(
                         "location".to_string(),
                         serde_json::json!(format!("{t}:{m}")),
+                    );
+                } else if let (Some(f), Some(l)) = (
+                    probe["source_file"].as_str(),
+                    probe["lines"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .and_then(|v| {
+                            v.as_str()
+                                .map(str::to_string)
+                                .or_else(|| v.as_u64().map(|n| n.to_string()))
+                        }),
+                ) {
+                    obj.insert(
+                        "location".to_string(),
+                        serde_json::json!(format!("{f}:{l}")),
                     );
                 }
             }
@@ -707,13 +796,16 @@ mod tests {
     }
 
     fn test_resolved_probe(overrides: impl FnOnce(&mut ResolvedProbe<'_>)) -> serde_json::Value {
-        let (template_str, segments) = default_template("com.example.MyClass", "myMethod");
-        let mut rp = ResolvedProbe {
-            service: "my-service",
-            env: "staging",
+        let location = ProbeLocation::Method {
             type_name: "com.example.MyClass",
             method_name: "myMethod",
             signature: None,
+        };
+        let (template_str, segments) = default_template(&location);
+        let mut rp = ResolvedProbe {
+            service: "my-service",
+            env: "staging",
+            location,
             language: "java",
             template_str,
             segments,
@@ -731,7 +823,12 @@ mod tests {
 
     #[test]
     fn test_default_template() {
-        let (tmpl, segs) = default_template("com.example.MyClass", "doStuff");
+        let loc = ProbeLocation::Method {
+            type_name: "com.example.MyClass",
+            method_name: "doStuff",
+            signature: None,
+        };
+        let (tmpl, segs) = default_template(&loc);
         assert_eq!(
             tmpl,
             "Executed com.example.MyClass.doStuff, it took {@duration}ms"
@@ -742,6 +839,20 @@ mod tests {
         );
         assert_eq!(segs[1]["dsl"], "@duration");
         assert_eq!(segs[2]["str"], "ms");
+    }
+
+    #[test]
+    fn test_default_template_line_probe() {
+        let loc = ProbeLocation::Line {
+            source_file: "server.js",
+            line: 10,
+        };
+        let (tmpl, segs) = default_template(&loc);
+        assert_eq!(tmpl, "Executed server.js:10");
+        assert_eq!(
+            segs,
+            serde_json::json!([{ "str": "Executed server.js:10" }])
+        );
     }
 
     #[test]
@@ -981,40 +1092,116 @@ mod tests {
     }
 
     #[test]
+    fn test_extract_create_fields_line_probe_location() {
+        let resp = serde_json::json!({
+            "data": {
+                "id": "line-probe-1",
+                "type": "di_log_probe",
+                "attributes": {
+                    "probe": {
+                        "template": "Executed server.js:10",
+                        "where": {
+                            "source_file": "server.js",
+                            "lines": ["10"]
+                        }
+                    }
+                }
+            }
+        });
+        let out = extract_create_fields(&resp, "id,location");
+        assert_eq!(out["id"], "line-probe-1");
+        assert_eq!(out["location"], "server.js:10");
+    }
+
+    #[test]
     fn test_probe_location_parsing_plain() {
-        let loc = "com.example.MyClass:myMethod";
-        let (_, method_part) = loc.rsplit_once(':').unwrap();
-        let (method_name, signature) = match method_part.find('(') {
-            Some(i) => (&method_part[..i], Some(&method_part[i..])),
-            None => (method_part, None),
-        };
-        assert_eq!(method_name, "myMethod");
-        assert_eq!(signature, None);
+        assert_eq!(
+            parse_probe_location("com.example.MyClass:myMethod").unwrap(),
+            ProbeLocation::Method {
+                type_name: "com.example.MyClass",
+                method_name: "myMethod",
+                signature: None,
+            }
+        );
     }
 
     #[test]
     fn test_probe_location_parsing_with_signature() {
-        let loc = "com.example.MyClass:myMethod(int,java.lang.String)";
-        let (type_name, method_part) = loc.rsplit_once(':').unwrap();
-        let (method_name, signature) = match method_part.find('(') {
-            Some(i) => (&method_part[..i], Some(&method_part[i..])),
-            None => (method_part, None),
-        };
-        assert_eq!(type_name, "com.example.MyClass");
-        assert_eq!(method_name, "myMethod");
-        assert_eq!(signature, Some("(int,java.lang.String)"));
+        assert_eq!(
+            parse_probe_location("com.example.MyClass:myMethod(int,java.lang.String)").unwrap(),
+            ProbeLocation::Method {
+                type_name: "com.example.MyClass",
+                method_name: "myMethod",
+                signature: Some("(int,java.lang.String)"),
+            }
+        );
     }
 
     #[test]
     fn test_probe_location_parsing_empty_args() {
-        let loc = "com.example.MyClass:myMethod()";
-        let (_, method_part) = loc.rsplit_once(':').unwrap();
-        let (method_name, signature) = match method_part.find('(') {
-            Some(i) => (&method_part[..i], Some(&method_part[i..])),
-            None => (method_part, None),
-        };
-        assert_eq!(method_name, "myMethod");
-        assert_eq!(signature, Some("()"));
+        assert_eq!(
+            parse_probe_location("com.example.MyClass:myMethod()").unwrap(),
+            ProbeLocation::Method {
+                type_name: "com.example.MyClass",
+                method_name: "myMethod",
+                signature: Some("()"),
+            }
+        );
+    }
+
+    #[test]
+    fn test_probe_location_parsing_line_probe() {
+        assert_eq!(
+            parse_probe_location("server.js:10").unwrap(),
+            ProbeLocation::Line {
+                source_file: "server.js",
+                line: 10,
+            }
+        );
+        assert_eq!(
+            parse_probe_location("src/routes/server.js:42").unwrap(),
+            ProbeLocation::Line {
+                source_file: "src/routes/server.js",
+                line: 42,
+            }
+        );
+        assert_eq!(
+            parse_probe_location(r"C:\app\server.js:10").unwrap(),
+            ProbeLocation::Line {
+                source_file: r"C:\app\server.js",
+                line: 10,
+            }
+        );
+    }
+
+    #[test]
+    fn test_probe_location_parsing_method_with_digits() {
+        assert_eq!(
+            parse_probe_location("com.example.MyClass:method10").unwrap(),
+            ProbeLocation::Method {
+                type_name: "com.example.MyClass",
+                method_name: "method10",
+                signature: None,
+            }
+        );
+    }
+
+    #[test]
+    fn test_probe_location_parsing_errors() {
+        for bad in [
+            "server.js",
+            ":10",
+            "server.js:",
+            "MyClass:(int)",
+            "server.js:0",
+            "server.js:-5",
+            "server.js:99999999999999999999",
+        ] {
+            assert!(
+                parse_probe_location(bad).is_err(),
+                "expected error for probe_location '{bad}'"
+            );
+        }
     }
 
     #[test]
@@ -1027,12 +1214,42 @@ mod tests {
     #[test]
     fn test_build_probe_payload_with_signature() {
         let payload = test_resolved_probe(|rp| {
-            rp.signature = Some("(int,java.lang.String)");
+            rp.location = ProbeLocation::Method {
+                type_name: "com.example.MyClass",
+                method_name: "myMethod",
+                signature: Some("(int,java.lang.String)"),
+            };
         });
         let where_block = &payload["data"]["attributes"]["probe"]["where"];
         assert_eq!(where_block["type_name"], "com.example.MyClass");
         assert_eq!(where_block["method_name"], "myMethod");
         assert_eq!(where_block["signature"], "(int,java.lang.String)");
+    }
+
+    #[test]
+    fn test_build_probe_payload_line_probe() {
+        let payload = test_resolved_probe(|rp| {
+            rp.language = "javascript";
+            rp.location = ProbeLocation::Line {
+                source_file: "server.js",
+                line: 10,
+            };
+            let (tmpl, segs) = default_template(&rp.location);
+            rp.template_str = tmpl;
+            rp.segments = segs;
+        });
+        let probe = &payload["data"]["attributes"]["probe"];
+        let where_block = &probe["where"];
+        assert_eq!(where_block["source_file"], "server.js");
+        assert_eq!(where_block["lines"], serde_json::json!(["10"]));
+        assert!(where_block.get("type_name").is_none());
+        assert!(where_block.get("method_name").is_none());
+        assert!(where_block.get("signature").is_none());
+        assert_eq!(probe["template"], "Executed server.js:10");
+        assert_eq!(
+            probe["segments"],
+            serde_json::json!([{ "str": "Executed server.js:10" }])
+        );
     }
 
     fn sample_context_response() -> serde_json::Value {
@@ -1139,6 +1356,18 @@ mod tests {
         let cfg = test_config(&s.url());
         let mock = s
             .mock("POST", "/api/ui/debugger/live-debugger/probes/log/")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "data": {
+                    "attributes": {
+                        "probe": {
+                            "where": {
+                                "type_name": "com.example.MyClass",
+                                "method_name": "myMethod"
+                            }
+                        }
+                    }
+                }
+            })))
             .with_status(202)
             .with_body(r#"{"data": {"id": "probe-new"}}"#)
             .create_async()
@@ -1162,6 +1391,77 @@ mod tests {
         cleanup_env();
         result.unwrap();
         mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_debugger_probes_create_line_probe() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let mock = s
+            .mock("POST", "/api/ui/debugger/live-debugger/probes/log/")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
+                "data": {
+                    "attributes": {
+                        "probe": {
+                            "language": "javascript",
+                            "template": "Executed server.js:10",
+                            "where": {
+                                "source_file": "server.js",
+                                "lines": ["10"]
+                            }
+                        }
+                    }
+                }
+            })))
+            .with_status(202)
+            .with_body(r#"{"data": {"id": "probe-line-1"}}"#)
+            .create_async()
+            .await;
+        let params = super::ProbeCreateParams {
+            service: "my-node-service",
+            env: "staging",
+            probe_location: "server.js:10",
+            language: "javascript",
+            template: None,
+            condition: None,
+            snapshot: true,
+            capture_expressions: vec![],
+            rate: 1,
+            budget: 1000,
+            ttl: Some("1h"),
+            depth: 3,
+            fields: None,
+        };
+        let result = super::probes_create(&cfg, params).await;
+        cleanup_env();
+        result.unwrap();
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_debugger_probes_create_invalid_line_number() {
+        let _lock = lock_env().await;
+        let s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let params = super::ProbeCreateParams {
+            service: "my-node-service",
+            env: "staging",
+            probe_location: "server.js:0",
+            language: "javascript",
+            template: None,
+            condition: None,
+            snapshot: true,
+            capture_expressions: vec![],
+            rate: 1,
+            budget: 1000,
+            ttl: Some("1h"),
+            depth: 3,
+            fields: None,
+        };
+        let result = super::probes_create(&cfg, params).await;
+        cleanup_env();
+        assert!(result.is_err());
     }
 
     #[tokio::test]

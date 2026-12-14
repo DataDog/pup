@@ -9,9 +9,11 @@ Use `pup notebooks`. Its help is the current command contract.
 Choose by intent:
 
 - Find, read, or compare notebooks: `search`, `get`, `diff`
+- Open a notebook in the default browser: `open`
 - Create notebooks: `create`
 - Change notebook metadata: `update`
 - Replace notebook or section content: `replace`
+- Edit interactively with live saves in `$EDITOR`: `editor`, optionally `--section`
 - Replace exact prose with match-count checks: `edit`
 - Add Markdown to the end of a notebook or section: `append`, optionally `--section`
 - Inspect or change document resources by ID: `sections`, `tasks`, `widgets`
@@ -32,6 +34,11 @@ sections,tasks,widgets` includes related resources in one JSON read. Select
 structured output for metadata updates, resource collections, or filtering.
 JSON uses Pup's default envelope; use `get --output markdown` to save a document and `--no-envelope` to save a raw JSON:API resource.
 `document_revision` is optional advisory UUID context; writes apply to HEAD.
+
+`editor ID` fetches Markdown and opens `$EDITOR` (default: `vi`, or `notepad` on Windows). File saves sync
+while the editor runs, and editor exit flushes pending changes. GUI editors need
+a waiting command, for example `EDITOR="code --wait"`. Editor sessions write no
+stdout and retain the local Markdown path on failure for recovery.
 
 Match notebook metadata to the user's request. A title, timeframe, and content
 are sufficient for creation; add tags, templates, or access restrictions when

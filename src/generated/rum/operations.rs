@@ -71,8 +71,9 @@ pub enum Command {
     },
     /// Update a RUM operation
     ///
-    /// Update an existing RUM operation. Fields omitted from the request body keep their existing value,
-    /// with the exception of `journey_rum`, which is required and fully replaced on every update.
+    /// Update an existing RUM operation. The `name`, `tags`, and `journey_rum` fields are required, and
+    /// `journey_rum` is fully replaced on every update. When omitted, `display_name`, `category`,
+    /// `application_id`, and `feature_ids` keep their existing value, and `description` is cleared.
     Update {
         /// The unique identifier of the RUM operation to update.
         #[arg(id = "id", value_name = "ID")]
@@ -230,8 +231,9 @@ pub async fn list(
 
 /// Update a RUM operation
 ///
-/// Update an existing RUM operation. Fields omitted from the request body keep their existing value,
-/// with the exception of `journey_rum`, which is required and fully replaced on every update.
+/// Update an existing RUM operation. The `name`, `tags`, and `journey_rum` fields are required, and
+/// `journey_rum` is fully replaced on every update. When omitted, `display_name`, `category`,
+/// `application_id`, and `feature_ids` keep their existing value, and `description` is cleared.
 pub async fn update(cfg: &Config, rum_operation_id: String, file: &str) -> Result<()> {
     let body: RUMOperationUpdateRequest = util::read_json_file(file)?;
     let api = crate::make_api!(RUMOperationsAPI, cfg);
@@ -251,7 +253,7 @@ mod tests {
         let _lock = lock_env().await;
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
-        let _mock = mock_any(&mut server, "GET", r##"{"data": {"attributes": {"application_id": "abc12345-1234-5678-abcd-ef1234567890", "category": "conversion", "created_at": "2024-01-15T10:30:00Z", "created_by": {"email": "jane.doe@example.com", "handle": "jane.doe", "name": "Jane Doe", "uuid": "abc12345-1234-5678-abcd-ef1234567890"}, "description": "Tracks users completing the checkout flow.", "display_name": "Checkout completed", "feature_ids": ["journey-123"], "journey_rum": {"rum_steps": [{"nodes": [{"id": "node-1", "query": "@type:action @action.type:click @action.target.name:\"Checkout\""}], "type": "start"}, {"nodes": [{"id": "node-2", "query": "@type:action @action.type:click @action.target.name:\"Confirm order\""}], "type": "stop"}]}, "name": "checkout_completed", "org_id": 123456, "tags": ["team:checkout"], "updated_at": null, "updated_by": null}, "id": "abc12345-1234-5678-abcd-ef1234567890", "type": "operations"}}"##).await;
+        let _mock = mock_any(&mut server, "GET", r##"{"data": {"attributes": {"application_id": "abc12345-1234-5678-abcd-ef1234567890", "category": "conversion", "created_at": "2024-01-15T10:30:00Z", "created_by": {"email": "jane.doe@example.com", "handle": "jane.doe", "name": "Jane Doe", "uuid": "abc12345-1234-5678-abcd-ef1234567890"}, "description": "Tracks users completing the checkout flow.", "display_name": "Checkout completed", "feature_ids": ["journey-123"], "journey_rum": {"rum_steps": [{"nodes": [{"id": "node-1", "query": "@type:action @action.type:click @action.target.name:\"Checkout\""}], "type": "start"}, {"nodes": [{"id": "node-2", "query": "@type:action @action.type:click @action.target.name:\"Confirm order\""}], "type": "stop"}]}, "name": "checkout_completed", "org_id": 123456, "tags": ["team:checkout"]}, "id": "abc12345-1234-5678-abcd-ef1234567890", "type": "operations"}}"##).await;
         let result = super::get(&cfg, "test".to_string()).await;
         assert!(result.is_ok(), "get failed: {:?}", result.err());
         cleanup_env();
@@ -262,7 +264,7 @@ mod tests {
         let _lock = lock_env().await;
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
-        let _mock = mock_any(&mut server, "GET", r##"{"data": {"attributes": {"application_id": "abc12345-1234-5678-abcd-ef1234567890", "category": "conversion", "created_at": "2024-01-15T10:30:00Z", "created_by": {"email": "jane.doe@example.com", "handle": "jane.doe", "name": "Jane Doe", "uuid": "abc12345-1234-5678-abcd-ef1234567890"}, "description": "Tracks users completing the checkout flow.", "display_name": "Checkout completed", "feature_ids": ["journey-123"], "journey_rum": {"rum_steps": [{"nodes": [{"id": "node-1", "query": "@type:action @action.type:click @action.target.name:\"Checkout\""}], "type": "start"}, {"nodes": [{"id": "node-2", "query": "@type:action @action.type:click @action.target.name:\"Confirm order\""}], "type": "stop"}]}, "name": "checkout_completed", "org_id": 123456, "tags": ["team:checkout"], "updated_at": null, "updated_by": null}, "id": "abc12345-1234-5678-abcd-ef1234567890", "type": "operations"}}"##).await;
+        let _mock = mock_any(&mut server, "GET", r##"{"data": {"attributes": {"application_id": "abc12345-1234-5678-abcd-ef1234567890", "category": "conversion", "created_at": "2024-01-15T10:30:00Z", "created_by": {"email": "jane.doe@example.com", "handle": "jane.doe", "name": "Jane Doe", "uuid": "abc12345-1234-5678-abcd-ef1234567890"}, "description": "Tracks users completing the checkout flow.", "display_name": "Checkout completed", "feature_ids": ["journey-123"], "journey_rum": {"rum_steps": [{"nodes": [{"id": "node-1", "query": "@type:action @action.type:click @action.target.name:\"Checkout\""}], "type": "start"}, {"nodes": [{"id": "node-2", "query": "@type:action @action.type:click @action.target.name:\"Confirm order\""}], "type": "stop"}]}, "name": "checkout_completed", "org_id": 123456, "tags": ["team:checkout"]}, "id": "abc12345-1234-5678-abcd-ef1234567890", "type": "operations"}}"##).await;
         let result = super::get_by_name(&cfg, "test".to_string()).await;
         assert!(result.is_ok(), "get_by_name failed: {:?}", result.err());
         cleanup_env();
@@ -273,7 +275,7 @@ mod tests {
         let _lock = lock_env().await;
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
-        let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"application_id": "abc12345-1234-5678-abcd-ef1234567890", "category": "conversion", "created_at": "2024-01-15T10:30:00Z", "created_by": {"email": "jane.doe@example.com", "handle": "jane.doe", "name": "Jane Doe", "uuid": "abc12345-1234-5678-abcd-ef1234567890"}, "description": "Tracks users completing the checkout flow.", "display_name": "Checkout completed", "feature_ids": ["journey-123"], "journey_rum": {"rum_steps": [{"nodes": [{"id": "node-1", "query": "@type:action @action.type:click @action.target.name:\"Checkout\""}], "type": "start"}, {"nodes": [{"id": "node-2", "query": "@type:action @action.type:click @action.target.name:\"Confirm order\""}], "type": "stop"}]}, "name": "checkout_completed", "org_id": 123456, "tags": ["team:checkout"], "updated_at": null, "updated_by": null}, "id": "abc12345-1234-5678-abcd-ef1234567890", "type": "operations"}], "meta": {"page": {"first_offset": 0, "last_offset": 0, "limit": 50, "next_offset": null, "offset": 0, "prev_offset": null, "total": 1, "type": "offset"}}}"##).await;
+        let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"application_id": "abc12345-1234-5678-abcd-ef1234567890", "category": "conversion", "created_at": "2024-01-15T10:30:00Z", "created_by": {"email": "jane.doe@example.com", "handle": "jane.doe", "name": "Jane Doe", "uuid": "abc12345-1234-5678-abcd-ef1234567890"}, "description": "Tracks users completing the checkout flow.", "display_name": "Checkout completed", "feature_ids": ["journey-123"], "journey_rum": {"rum_steps": [{"nodes": [{"id": "node-1", "query": "@type:action @action.type:click @action.target.name:\"Checkout\""}], "type": "start"}, {"nodes": [{"id": "node-2", "query": "@type:action @action.type:click @action.target.name:\"Confirm order\""}], "type": "stop"}]}, "name": "checkout_completed", "org_id": 123456, "tags": ["team:checkout"]}, "id": "abc12345-1234-5678-abcd-ef1234567890", "type": "operations"}], "meta": {"page": {"first_offset": 0, "last_offset": 0, "limit": 50, "next_offset": null, "offset": 0, "prev_offset": null, "total": 1, "type": "offset"}}}"##).await;
         let result = super::list(&cfg, None, None, None, None, None, None, None).await;
         assert!(result.is_ok(), "list failed: {:?}", result.err());
         cleanup_env();

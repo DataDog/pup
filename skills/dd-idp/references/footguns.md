@@ -28,6 +28,16 @@ such as `owner`, `name`, or `lifecycle` for portable grouped counts. For health
 counts, query the required fields with a bounded inventory and disclose any
 truncation, or use the relevant product API. Do not reinterpret the error as zero.
 
+### Zero counts and zero ratios
+
+`idp entities count` returns 0 instead of an error when its filter or
+`--distinct` names a field or relation that a kind lacks. Before reporting a
+zero, confirm the field with `kinds describe <kind>`; pup flags such zeros in
+`warnings`. With `--distinct`, the count is of distinct value combinations, not
+entities, and a missing value counts as one combination. An aggregate
+`--formula` that divides by zero also returns 0, so check its denominator count
+before reporting a 0 ratio.
+
 ### Quoted kind
 
 ```text
@@ -82,6 +92,8 @@ Do not rely on `_missing_:owner_teams`, `-owner_teams.ref:*`, `NOT *`, CIDR expr
 ### Relation samples are not inventories
 
 An include may represent thousands of entities but return only a sample. Respect its `count` and `truncated` fields. Query the related kind directly rather than repeatedly raising `--relation-limit` for high-cardinality relations.
+
+Multi-hop samples multiply: every sampled entity carries its own nested sample, so output grows with `--relation-limit` at each hop. Keep the limit small for dotted includes. A nested sample covers only the sampled parents, and UEG traverses later hops from a bounded number of entities, so a missing nested relationship is unknown, not empty.
 
 For team portfolios, query services directly with `kind:service AND owner:<team>` instead of expanding every `owned_services`, `users`, parent, and child relation together.
 

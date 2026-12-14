@@ -5,6 +5,10 @@ use std::process::{Command, Stdio};
 use mockito::Matcher;
 use serde_json::{json, Value};
 
+#[cfg(unix)]
+#[path = "notebooks_contract/editor.rs"]
+mod editor;
+
 fn local_pup_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pup"));
     command

@@ -11,20 +11,20 @@ use datadog_api_client::datadogV2::api_rum::{GetRUMApplicationsOptionalParams, R
     generated_op = "rum.metrics.update",
     generated_op = "rum.metrics.delete"
 )))]
-use datadog_api_client::datadogV2::api_rum_metrics::RumMetricsAPI;
+use datadog_api_client::datadogV2::api_rum_metrics::RUMMetricsAPI;
 use datadog_api_client::datadogV2::api_rum_replay_heatmaps::{
-    ListReplayHeatmapSnapshotsOptionalParams, RumReplayHeatmapsAPI,
+    ListReplayHeatmapSnapshotsOptionalParams, RUMReplayHeatmapsAPI,
 };
 use datadog_api_client::datadogV2::api_rum_replay_playlists::{
-    AddRumReplaySessionToPlaylistOptionalParams, ListRumReplayPlaylistSessionsOptionalParams,
-    ListRumReplayPlaylistsOptionalParams, RumReplayPlaylistsAPI,
+    AddRUMReplaySessionToPlaylistOptionalParams, ListRUMReplayPlaylistSessionsOptionalParams,
+    ListRUMReplayPlaylistsOptionalParams, RUMReplayPlaylistsAPI,
 };
 use datadog_api_client::datadogV2::api_rum_replay_sessions::{
-    GetSegmentsOptionalParams, RumReplaySessionsAPI,
+    GetSegmentsOptionalParams, RUMReplaySessionsAPI,
 };
 use datadog_api_client::datadogV2::api_rum_replay_viewership::{
-    ListRumReplaySessionWatchersOptionalParams,
-    ListRumReplayViewershipHistorySessionsOptionalParams, RumReplayViewershipAPI,
+    ListRUMReplaySessionWatchersOptionalParams,
+    ListRUMReplayViewershipHistorySessionsOptionalParams, RUMReplayViewershipAPI,
 };
 #[cfg(not(all(
     generated_op = "rum.retention-filters.list",
@@ -33,15 +33,15 @@ use datadog_api_client::datadogV2::api_rum_replay_viewership::{
     generated_op = "rum.retention-filters.update",
     generated_op = "rum.retention-filters.delete",
 )))]
-use datadog_api_client::datadogV2::api_rum_retention_filters::RumRetentionFiltersAPI;
+use datadog_api_client::datadogV2::api_rum_retention_filters::RUMRetentionFiltersAPI;
 #[cfg(not(generated_op = "rum.metrics.create"))]
-use datadog_api_client::datadogV2::model::RumMetricCreateRequest;
+use datadog_api_client::datadogV2::model::RUMMetricCreateRequest;
 #[cfg(not(generated_op = "rum.metrics.update"))]
-use datadog_api_client::datadogV2::model::RumMetricUpdateRequest;
+use datadog_api_client::datadogV2::model::RUMMetricUpdateRequest;
 #[cfg(not(generated_op = "rum.retention-filters.create"))]
-use datadog_api_client::datadogV2::model::RumRetentionFilterCreateRequest;
+use datadog_api_client::datadogV2::model::RUMRetentionFilterCreateRequest;
 #[cfg(not(generated_op = "rum.retention-filters.update"))]
-use datadog_api_client::datadogV2::model::RumRetentionFilterUpdateRequest;
+use datadog_api_client::datadogV2::model::RUMRetentionFilterUpdateRequest;
 use datadog_api_client::datadogV2::model::{
     Playlist, RUMApplicationCreate, RUMApplicationCreateAttributes, RUMApplicationCreateRequest,
     RUMApplicationCreateType, RUMApplicationPlatformType, RUMApplicationUpdateRequest,
@@ -65,9 +65,10 @@ pub async fn apps_list(cfg: &Config) -> Result<()> {
 }
 
 pub async fn apps_get(cfg: &Config, app_id: &str) -> Result<()> {
+    let app_uuid = util_ext::parse_uuid(app_id, "RUM application")?;
     let api = crate::make_api!(RUMAPI, cfg);
     let resp = api
-        .get_rum_application(app_id.to_string())
+        .get_rum_application(app_uuid)
         .await
         .map_err(|e| anyhow::anyhow!("failed to get RUM app: {e:?}"))?;
     formatter::output(cfg, &resp)
@@ -92,8 +93,9 @@ pub async fn apps_create(cfg: &Config, name: &str, app_type: Option<String>) -> 
 }
 
 pub async fn apps_delete(cfg: &Config, app_id: &str) -> Result<()> {
+    let app_uuid = util_ext::parse_uuid(app_id, "RUM application")?;
     let api = crate::make_api!(RUMAPI, cfg);
-    api.delete_rum_application(app_id.to_string())
+    api.delete_rum_application(app_uuid)
         .await
         .map_err(|e| anyhow::anyhow!("failed to delete RUM app: {e:?}"))?;
     println!("Successfully deleted RUM application {app_id}");
@@ -164,10 +166,11 @@ pub async fn sessions_search(
 }
 
 pub async fn apps_update(cfg: &Config, app_id: &str, file: &str) -> Result<()> {
+    let app_uuid = util_ext::parse_uuid(app_id, "RUM application")?;
     let api = crate::make_api!(RUMAPI, cfg);
     let body: RUMApplicationUpdateRequest = crate::util::read_json_file(file)?;
     let resp = api
-        .update_rum_application(app_id.to_string(), body)
+        .update_rum_application(app_uuid, body)
         .await
         .map_err(|e| anyhow::anyhow!("failed to update RUM app: {e:?}"))?;
     formatter::output(cfg, &resp)
@@ -177,7 +180,7 @@ pub async fn apps_update(cfg: &Config, app_id: &str, file: &str) -> Result<()> {
 
 #[cfg(not(generated_op = "rum.metrics.list"))]
 pub async fn metrics_list(cfg: &Config) -> Result<()> {
-    let api = crate::make_api!(RumMetricsAPI, cfg);
+    let api = crate::make_api!(RUMMetricsAPI, cfg);
     let resp = api
         .list_rum_metrics()
         .await
@@ -187,7 +190,7 @@ pub async fn metrics_list(cfg: &Config) -> Result<()> {
 
 #[cfg(not(generated_op = "rum.metrics.get"))]
 pub async fn metrics_get(cfg: &Config, metric_id: &str) -> Result<()> {
-    let api = crate::make_api!(RumMetricsAPI, cfg);
+    let api = crate::make_api!(RUMMetricsAPI, cfg);
     let resp = api
         .get_rum_metric(metric_id.to_string())
         .await
@@ -197,8 +200,8 @@ pub async fn metrics_get(cfg: &Config, metric_id: &str) -> Result<()> {
 
 #[cfg(not(generated_op = "rum.metrics.create"))]
 pub async fn metrics_create(cfg: &Config, file: &str) -> Result<()> {
-    let api = crate::make_api!(RumMetricsAPI, cfg);
-    let body: RumMetricCreateRequest = crate::util::read_json_file(file)?;
+    let api = crate::make_api!(RUMMetricsAPI, cfg);
+    let body: RUMMetricCreateRequest = crate::util::read_json_file(file)?;
     let resp = api
         .create_rum_metric(body)
         .await
@@ -208,8 +211,8 @@ pub async fn metrics_create(cfg: &Config, file: &str) -> Result<()> {
 
 #[cfg(not(generated_op = "rum.metrics.update"))]
 pub async fn metrics_update(cfg: &Config, metric_id: &str, file: &str) -> Result<()> {
-    let api = crate::make_api!(RumMetricsAPI, cfg);
-    let body: RumMetricUpdateRequest = crate::util::read_json_file(file)?;
+    let api = crate::make_api!(RUMMetricsAPI, cfg);
+    let body: RUMMetricUpdateRequest = crate::util::read_json_file(file)?;
     let resp = api
         .update_rum_metric(metric_id.to_string(), body)
         .await
@@ -219,7 +222,7 @@ pub async fn metrics_update(cfg: &Config, metric_id: &str, file: &str) -> Result
 
 #[cfg(not(generated_op = "rum.metrics.delete"))]
 pub async fn metrics_delete(cfg: &Config, metric_id: &str) -> Result<()> {
-    let api = crate::make_api!(RumMetricsAPI, cfg);
+    let api = crate::make_api!(RUMMetricsAPI, cfg);
     api.delete_rum_metric(metric_id.to_string())
         .await
         .map_err(|e| anyhow::anyhow!("failed to delete RUM metric: {e:?}"))?;
@@ -231,7 +234,7 @@ pub async fn metrics_delete(cfg: &Config, metric_id: &str) -> Result<()> {
 
 #[cfg(not(generated_op = "rum.retention-filters.list"))]
 pub async fn retention_filters_list(cfg: &Config, app_id: &str) -> Result<()> {
-    let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
+    let api = crate::make_api!(RUMRetentionFiltersAPI, cfg);
     let resp = api
         .list_retention_filters(app_id.to_string())
         .await
@@ -241,7 +244,7 @@ pub async fn retention_filters_list(cfg: &Config, app_id: &str) -> Result<()> {
 
 #[cfg(not(generated_op = "rum.retention-filters.get"))]
 pub async fn retention_filters_get(cfg: &Config, app_id: &str, filter_id: &str) -> Result<()> {
-    let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
+    let api = crate::make_api!(RUMRetentionFiltersAPI, cfg);
     let resp = api
         .get_retention_filter(app_id.to_string(), filter_id.to_string())
         .await
@@ -251,8 +254,8 @@ pub async fn retention_filters_get(cfg: &Config, app_id: &str, filter_id: &str) 
 
 #[cfg(not(generated_op = "rum.retention-filters.create"))]
 pub async fn retention_filters_create(cfg: &Config, app_id: &str, file: &str) -> Result<()> {
-    let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
-    let body: RumRetentionFilterCreateRequest = crate::util::read_json_file(file)?;
+    let api = crate::make_api!(RUMRetentionFiltersAPI, cfg);
+    let body: RUMRetentionFilterCreateRequest = crate::util::read_json_file(file)?;
     let resp = api
         .create_retention_filter(app_id.to_string(), body)
         .await
@@ -267,8 +270,8 @@ pub async fn retention_filters_update(
     filter_id: &str,
     file: &str,
 ) -> Result<()> {
-    let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
-    let body: RumRetentionFilterUpdateRequest = crate::util::read_json_file(file)?;
+    let api = crate::make_api!(RUMRetentionFiltersAPI, cfg);
+    let body: RUMRetentionFilterUpdateRequest = crate::util::read_json_file(file)?;
     let resp = api
         .update_retention_filter(app_id.to_string(), filter_id.to_string(), body)
         .await
@@ -278,7 +281,7 @@ pub async fn retention_filters_update(
 
 #[cfg(not(generated_op = "rum.retention-filters.delete"))]
 pub async fn retention_filters_delete(cfg: &Config, app_id: &str, filter_id: &str) -> Result<()> {
-    let api = crate::make_api!(RumRetentionFiltersAPI, cfg);
+    let api = crate::make_api!(RUMRetentionFiltersAPI, cfg);
     api.delete_retention_filter(app_id.to_string(), filter_id.to_string())
         .await
         .map_err(|e| anyhow::anyhow!("failed to delete RUM retention filter: {e:?}"))?;
@@ -320,16 +323,16 @@ pub async fn sessions_list(cfg: &Config, from: String, to: String, limit: i32) -
 // ---- RUM Playlists ----
 
 pub async fn playlists_list(cfg: &Config) -> Result<()> {
-    let api = crate::make_api!(RumReplayPlaylistsAPI, cfg);
+    let api = crate::make_api!(RUMReplayPlaylistsAPI, cfg);
     let resp = api
-        .list_rum_replay_playlists(ListRumReplayPlaylistsOptionalParams::default())
+        .list_rum_replay_playlists(ListRUMReplayPlaylistsOptionalParams::default())
         .await
         .map_err(|e| anyhow::anyhow!("failed to list RUM playlists: {e:?}"))?;
     formatter::output(cfg, &resp)
 }
 
 pub async fn playlists_get(cfg: &Config, playlist_id: i32) -> Result<()> {
-    let api = crate::make_api!(RumReplayPlaylistsAPI, cfg);
+    let api = crate::make_api!(RUMReplayPlaylistsAPI, cfg);
     let resp = api
         .get_rum_replay_playlist(playlist_id as i64)
         .await
@@ -338,7 +341,7 @@ pub async fn playlists_get(cfg: &Config, playlist_id: i32) -> Result<()> {
 }
 
 pub async fn playlists_create(cfg: &Config, file: &str) -> Result<()> {
-    let api = crate::make_api!(RumReplayPlaylistsAPI, cfg);
+    let api = crate::make_api!(RUMReplayPlaylistsAPI, cfg);
     let body: Playlist = crate::util::read_json_file(file)?;
     let resp = api
         .create_rum_replay_playlist(body)
@@ -348,7 +351,7 @@ pub async fn playlists_create(cfg: &Config, file: &str) -> Result<()> {
 }
 
 pub async fn playlists_update(cfg: &Config, playlist_id: i32, file: &str) -> Result<()> {
-    let api = crate::make_api!(RumReplayPlaylistsAPI, cfg);
+    let api = crate::make_api!(RUMReplayPlaylistsAPI, cfg);
     let body: Playlist = crate::util::read_json_file(file)?;
     let resp = api
         .update_rum_replay_playlist(playlist_id as i64, body)
@@ -358,7 +361,7 @@ pub async fn playlists_update(cfg: &Config, playlist_id: i32, file: &str) -> Res
 }
 
 pub async fn playlists_delete(cfg: &Config, playlist_id: i32) -> Result<()> {
-    let api = crate::make_api!(RumReplayPlaylistsAPI, cfg);
+    let api = crate::make_api!(RUMReplayPlaylistsAPI, cfg);
     api.delete_rum_replay_playlist(playlist_id as i64)
         .await
         .map_err(|e| anyhow::anyhow!("failed to delete RUM playlist: {e:?}"))?;
@@ -372,8 +375,8 @@ pub async fn playlists_sessions_list(
     page_number: Option<i64>,
     page_size: i64,
 ) -> Result<()> {
-    let api = crate::make_api!(RumReplayPlaylistsAPI, cfg);
-    let mut params = ListRumReplayPlaylistSessionsOptionalParams::default().page_size(page_size);
+    let api = crate::make_api!(RUMReplayPlaylistsAPI, cfg);
+    let mut params = ListRUMReplayPlaylistSessionsOptionalParams::default().page_size(page_size);
     if let Some(page_number) = page_number {
         params = params.page_number(page_number);
     }
@@ -391,9 +394,9 @@ pub async fn playlists_sessions_add(
     ts: Option<i64>,
     data_source: Option<String>,
 ) -> Result<()> {
-    let api = crate::make_api!(RumReplayPlaylistsAPI, cfg);
+    let api = crate::make_api!(RUMReplayPlaylistsAPI, cfg);
     let ts = ts.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
-    let mut params = AddRumReplaySessionToPlaylistOptionalParams::default();
+    let mut params = AddRUMReplaySessionToPlaylistOptionalParams::default();
     if let Some(data_source) = data_source {
         params = params.data_source(data_source);
     }
@@ -409,7 +412,7 @@ pub async fn playlists_sessions_remove(
     playlist_id: i32,
     session_id: String,
 ) -> Result<()> {
-    let api = crate::make_api!(RumReplayPlaylistsAPI, cfg);
+    let api = crate::make_api!(RUMReplayPlaylistsAPI, cfg);
     api.remove_rum_replay_session_from_playlist(playlist_id as i64, session_id)
         .await
         .map_err(|e| anyhow::anyhow!("failed to remove session from RUM playlist: {e:?}"))?;
@@ -422,7 +425,7 @@ pub async fn playlists_sessions_bulk_remove(
     playlist_id: i32,
     file: &str,
 ) -> Result<()> {
-    let api = crate::make_api!(RumReplayPlaylistsAPI, cfg);
+    let api = crate::make_api!(RUMReplayPlaylistsAPI, cfg);
     let body: SessionIdArray = crate::util::read_json_file(file)?;
     api.bulk_remove_rum_replay_playlist_sessions(playlist_id as i64, body)
         .await
@@ -453,7 +456,7 @@ fn output_response_content(cfg: &Config, content: &str) -> Result<()> {
 }
 
 pub async fn replay_segments_get(cfg: &Config, args: ReplaySegmentsGetArgs) -> Result<()> {
-    let api = crate::make_api!(RumReplaySessionsAPI, cfg);
+    let api = crate::make_api!(RUMReplaySessionsAPI, cfg);
     let ReplaySegmentsGetArgs {
         session_id,
         view_id,
@@ -497,7 +500,7 @@ pub struct ViewershipHistoryListArgs {
 }
 
 pub async fn viewership_history_list(cfg: &Config, args: ViewershipHistoryListArgs) -> Result<()> {
-    let api = crate::make_api!(RumReplayViewershipAPI, cfg);
+    let api = crate::make_api!(RUMReplayViewershipAPI, cfg);
     let ViewershipHistoryListArgs {
         from,
         to,
@@ -510,7 +513,7 @@ pub async fn viewership_history_list(cfg: &Config, args: ViewershipHistoryListAr
     let from_ms = util_ext::parse_time_to_unix_millis(&from)?;
     let to_ms = util_ext::parse_time_to_unix_millis(&to)?;
 
-    let mut params = ListRumReplayViewershipHistorySessionsOptionalParams::default()
+    let mut params = ListRUMReplayViewershipHistorySessionsOptionalParams::default()
         .filter_watched_at_start(from_ms)
         .filter_watched_at_end(to_ms)
         .page_size(page_size);
@@ -521,7 +524,8 @@ pub async fn viewership_history_list(cfg: &Config, args: ViewershipHistoryListAr
         params = params.filter_session_ids(session_ids);
     }
     if let Some(application_id) = application_id {
-        params = params.filter_application_id(application_id);
+        let app_uuid = util_ext::parse_uuid(&application_id, "RUM application")?;
+        params = params.filter_application_id(app_uuid);
     }
     if let Some(created_by) = created_by {
         params = params.filter_created_by(created_by);
@@ -539,7 +543,7 @@ pub async fn viewership_watch_create(
     session_id: String,
     file: Option<String>,
 ) -> Result<()> {
-    let api = crate::make_api!(RumReplayViewershipAPI, cfg);
+    let api = crate::make_api!(RUMReplayViewershipAPI, cfg);
     let body: Watch = if let Some(file) = file {
         crate::util::read_json_file(&file)?
     } else {
@@ -553,7 +557,7 @@ pub async fn viewership_watch_create(
 }
 
 pub async fn viewership_watch_delete(cfg: &Config, session_id: String) -> Result<()> {
-    let api = crate::make_api!(RumReplayViewershipAPI, cfg);
+    let api = crate::make_api!(RUMReplayViewershipAPI, cfg);
     api.delete_rum_replay_session_watch(session_id)
         .await
         .map_err(|e| anyhow::anyhow!("failed to delete RUM replay watch: {e:?}"))?;
@@ -567,8 +571,8 @@ pub async fn viewership_watchers_list(
     page_number: Option<i64>,
     page_size: i64,
 ) -> Result<()> {
-    let api = crate::make_api!(RumReplayViewershipAPI, cfg);
-    let mut params = ListRumReplaySessionWatchersOptionalParams::default().page_size(page_size);
+    let api = crate::make_api!(RUMReplayViewershipAPI, cfg);
+    let mut params = ListRUMReplaySessionWatchersOptionalParams::default().page_size(page_size);
     if let Some(page_number) = page_number {
         params = params.page_number(page_number);
     }
@@ -582,7 +586,7 @@ pub async fn viewership_watchers_list(
 // ---- RUM Heatmaps ----
 
 pub async fn heatmaps_query(cfg: &Config, view_name: &str) -> Result<()> {
-    let api = crate::make_api!(RumReplayHeatmapsAPI, cfg);
+    let api = crate::make_api!(RUMReplayHeatmapsAPI, cfg);
     let resp = api
         .list_replay_heatmap_snapshots(
             view_name.to_string(),
@@ -747,6 +751,8 @@ mod tests {
 
     use crate::test_support::*;
 
+    const TEST_APP_UUID: &str = "11111111-2222-3333-4444-555555555555";
+
     #[tokio::test]
     async fn test_rum_apps_list() {
         let _lock = lock_env().await;
@@ -762,8 +768,38 @@ mod tests {
         let _lock = lock_env().await;
         let mut s = mockito::Server::new_async().await;
         let cfg = test_config(&s.url());
-        mock_all(&mut s, r#"{"data": {"id": "abc", "type": "rum_browser"}}"#).await;
-        let _ = super::apps_get(&cfg, "abc").await;
+        let m = s
+            .mock(
+                "GET",
+                format!("/api/v2/rum/applications/{TEST_APP_UUID}").as_str(),
+            )
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .create_async()
+            .await;
+        let r = super::apps_get(&cfg, TEST_APP_UUID).await;
+        assert!(r.is_ok(), "{:?}", r.err());
+        m.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_rum_apps_get_rejects_invalid_uuid() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let m = s
+            .mock("GET", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let err = super::apps_get(&cfg, "not-a-uuid")
+            .await
+            .expect_err("expected UUID validation error")
+            .to_string();
+        assert!(err.contains("invalid RUM application UUID"), "{err}");
+        m.assert_async().await;
         cleanup_env();
     }
 
@@ -772,8 +808,86 @@ mod tests {
         let _lock = lock_env().await;
         let mut s = mockito::Server::new_async().await;
         let cfg = test_config(&s.url());
-        mock_all(&mut s, r#"{}"#).await;
-        let _ = super::apps_delete(&cfg, "abc").await;
+        let m = s
+            .mock(
+                "DELETE",
+                format!("/api/v2/rum/applications/{TEST_APP_UUID}").as_str(),
+            )
+            .with_status(204)
+            .create_async()
+            .await;
+        let r = super::apps_delete(&cfg, TEST_APP_UUID).await;
+        assert!(r.is_ok(), "{:?}", r.err());
+        m.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_rum_apps_delete_rejects_invalid_uuid() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let m = s
+            .mock("DELETE", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let err = super::apps_delete(&cfg, "not-a-uuid")
+            .await
+            .expect_err("expected UUID validation error")
+            .to_string();
+        assert!(err.contains("invalid RUM application UUID"), "{err}");
+        m.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_rum_apps_update() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let m = s
+            .mock(
+                "PATCH",
+                format!("/api/v2/rum/applications/{TEST_APP_UUID}").as_str(),
+            )
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("{}")
+            .create_async()
+            .await;
+        let path =
+            std::env::temp_dir().join(format!("pup-rum-app-update-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"data":{{"id":"{TEST_APP_UUID}","type":"rum_application_update","attributes":{{"name":"updated"}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let r = super::apps_update(&cfg, TEST_APP_UUID, path.to_str().unwrap()).await;
+        let _ = std::fs::remove_file(path);
+        assert!(r.is_ok(), "{:?}", r.err());
+        m.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_rum_apps_update_rejects_invalid_uuid() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let m = s
+            .mock("PATCH", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let err = super::apps_update(&cfg, "not-a-uuid", "/nonexistent/rum-app.json")
+            .await
+            .expect_err("expected UUID validation error")
+            .to_string();
+        assert!(err.contains("invalid RUM application UUID"), "{err}");
+        m.assert_async().await;
         cleanup_env();
     }
 
@@ -1039,6 +1153,79 @@ mod tests {
             },
         )
         .await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_rum_viewership_history_list_with_application_id() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let m = s
+            .mock("GET", "/api/v2/rum/replay/viewership-history/sessions")
+            .match_query(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::UrlEncoded(
+                    "filter[watched_at][start]".into(),
+                    "1704067200000".into(),
+                ),
+                mockito::Matcher::UrlEncoded(
+                    "filter[watched_at][end]".into(),
+                    "1704070800000".into(),
+                ),
+                mockito::Matcher::UrlEncoded("page[size]".into(), "100".into()),
+                mockito::Matcher::UrlEncoded("filter[application_id]".into(), TEST_APP_UUID.into()),
+            ]))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"data": []}"#)
+            .create_async()
+            .await;
+        let r = super::viewership_history_list(
+            &cfg,
+            super::ViewershipHistoryListArgs {
+                from: "2024-01-01T00:00:00Z".into(),
+                to: "2024-01-01T01:00:00Z".into(),
+                page_number: None,
+                page_size: 100,
+                session_ids: None,
+                application_id: Some(TEST_APP_UUID.into()),
+                created_by: None,
+            },
+        )
+        .await;
+        assert!(r.is_ok(), "{:?}", r.err());
+        m.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_rum_viewership_history_list_rejects_invalid_application_id() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let m = s
+            .mock("GET", mockito::Matcher::Any)
+            .match_query(mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let err = super::viewership_history_list(
+            &cfg,
+            super::ViewershipHistoryListArgs {
+                from: "1h".into(),
+                to: "now".into(),
+                page_number: None,
+                page_size: 100,
+                session_ids: None,
+                application_id: Some("not-a-uuid".into()),
+                created_by: None,
+            },
+        )
+        .await
+        .expect_err("expected UUID validation error")
+        .to_string();
+        assert!(err.contains("invalid RUM application UUID"), "{err}");
+        m.assert_async().await;
         cleanup_env();
     }
 

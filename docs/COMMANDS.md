@@ -51,11 +51,11 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | mcp-gateway | tools (list, call) | src/commands/mcp_gateway.rs | ✅ |
 | processes | list | src/commands/processes.rs | ✅ |
 | users | list, get, roles, service-accounts (create, app-keys CRUD) | src/commands/users.rs | ✅ |
-| notebooks | search, create, get, update, replace, edit, append, remove, diff, delete; sections, tasks, widgets, images, annotations; folders (list, get, create, move) | src/commands/notebooks.rs, src/commands/notebook_folders.rs, src/commands/notebook_images.rs, src/commands/annotations.rs | ✅ |
+| notebooks | search, create, get, open, editor, update, replace, edit, append, remove, diff, delete; sections, tasks, widgets, images, annotations; folders (list, get, create, move) | src/commands/notebooks.rs, src/commands/notebook_folders.rs, src/commands/notebook_images.rs, src/commands/annotations.rs | ✅ |
 | security | rules, signals, findings, content-packs, risk-scores | src/commands/security.rs | ✅ |
 | organizations | get, list | src/commands/organizations.rs | ✅ |
 | service-catalog | list, get | src/commands/service_catalog.rs | ✅ |
-| idp | kinds (list, describe), entities (query), assist, find, owner, deps, register, migrate-schema | src/commands/idp/ | ✅ |
+| idp | kinds (list, describe), entities (query, list, search, facets, aggregate, count), assist, find, owner, deps, register, migrate-schema | src/commands/idp/ | ✅ |
 | error-tracking | issues (search, get) | src/commands/error_tracking.rs | ✅ |
 | scorecards | rules (list, create, update, delete), outcomes (list, batch-create) | src/commands/scorecards.rs | ✅ |
 | usage | summary, hourly, monthly-resources | src/commands/usage.rs | ✅ |
@@ -172,6 +172,10 @@ pup idp entities query 'kind:service AND owner:payments' \
   --field name,owner,contacts,service_health_status \
   --include owner_teams,systems
 
+# Follow further hops with a dotted include path.
+pup idp entities query 'kind:service AND name:checkout' \
+  --include runtime_downstream_services.owner_teams --relation-limit 10
+
 # Use scoped convenience wrappers when the kind is already known.
 pup idp entities list --filter-kind=service \
   --field name,owner,contacts
@@ -180,6 +184,12 @@ pup idp entities search --filter-kind=service \
 
 # Continue an explicitly paginated query.
 pup idp entities query 'kind:service' --cursor '<next_cursor>'
+
+# Summarize without paging an inventory.
+pup idp entities aggregate 'kind:service' --group-by lifecycle \
+  --count 'unowned=_missing_:owner' \
+  --formula 'unowned_pct=unowned * 100 / count' --order-by unowned_pct:desc
+pup idp entities count --kind service,datastore,queue
 ```
 
 Every query must contain one unquoted `kind:<kind>` filter or a concrete
@@ -188,11 +198,21 @@ alternatives below a shared kind instead, for example
 `kind:service AND (owner:idp OR team:idp)`. The scoped `list` and `search`
 commands build that kind scope from `--filter-kind`; `search` wraps `--query`
 in parentheses so `OR` alternatives cannot escape the kind. `--field` selects
-attributes and `--include` expands relations. Output is normalized and bounded
-for agents by default; pass `--raw` for the original JSON:API response.
+attributes and `--include` expands relations; a dotted path such as
+`owner_teams.users` follows further hops (UEG traverses up to three for most
+kinds), with nested samples under `sample[].relationships`. Output is
+normalized and bounded for agents by default; pass `--raw` for the original
+JSON:API response.
 UEG hides kinds, fields, and relations it marks experimental; the `kinds` and
 `entities` commands send UEG's opt-in with `--experimental`, which UEG honors
 only for Datadog dogfooding organizations.
+
+`entities aggregate` counts one kind by group; `--formula` derives metrics from
+its counts with `+ - * /`, and a division by zero returns 0. `entities count`
+counts several kinds with one filter that has no `kind:`; `--distinct` counts
+distinct value combinations instead of entities. UEG counts 0 when a filter
+names a field a kind lacks, so `count` warns about zero counts from filtered
+requests.
 
 ### Pagination
 
@@ -379,6 +399,10 @@ steps) bypass `format_and_print` and do not honor `--jq`.
   text replacements.
 - Use `create --title` or a leading H1 instead of `create --name`, and
   `--output markdown` for document exports.
+- `open ID` opens the notebook in the default browser using the configured Datadog site.
+- `editor ID` opens Markdown in `$EDITOR` and syncs saves while the editor runs.
+  Use `--section` to edit a section and its descendants, and a waiting command
+  such as `EDITOR="code --wait"` for GUI editors. Failed sessions retain the local file.
 - `diff ID --file notebook.md` produces a unified Markdown diff and exits 0 when
   equal, 1 when different, and 2 on error. Structured JSON diffs and `--only` /
   `--ignore` filters are removed. Check for exit code 1 before triggering a write.

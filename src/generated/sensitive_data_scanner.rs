@@ -11,7 +11,7 @@ use crate::formatter;
 pub enum Command {
     /// Get Target Scanning Group
     ///
-    /// Get an Agent Observability or AI Guard scanning group, with its rules included.
+    /// Get an Agent Observability, AI Guard, or Code Security scanning group, with its rules included.
     /// Scanning groups of logs, RUM, events, and APM are reported as not found.
     Get {
         /// The ID of a group of rules.
@@ -19,8 +19,8 @@ pub enum Command {
     },
     /// List Target Scanning Groups
     ///
-    /// List the scanning groups of a target, such as Agent Observability or AI Guard, with their rules included.
-    /// The list always includes the default scanning group of the target.
+    /// List the scanning groups of a target, such as Agent Observability, AI Guard, or Code Security, with their rules included.
+    /// The list always includes the default scanning groups of the target.
     /// Scanning groups of logs, RUM, events, and APM are listed by the List Scanning Groups endpoint.
     List {
         /// Target whose scanning groups are listed.
@@ -38,7 +38,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 
 /// Get Target Scanning Group
 ///
-/// Get an Agent Observability or AI Guard scanning group, with its rules included.
+/// Get an Agent Observability, AI Guard, or Code Security scanning group, with its rules included.
 /// Scanning groups of logs, RUM, events, and APM are reported as not found.
 pub async fn get(cfg: &Config, group_id: String) -> Result<()> {
     let api = crate::make_api!(SensitiveDataScannerAPI, cfg);
@@ -51,8 +51,8 @@ pub async fn get(cfg: &Config, group_id: String) -> Result<()> {
 
 /// List Target Scanning Groups
 ///
-/// List the scanning groups of a target, such as Agent Observability or AI Guard, with their rules included.
-/// The list always includes the default scanning group of the target.
+/// List the scanning groups of a target, such as Agent Observability, AI Guard, or Code Security, with their rules included.
+/// The list always includes the default scanning groups of the target.
 /// Scanning groups of logs, RUM, events, and APM are listed by the List Scanning Groups endpoint.
 pub async fn list(cfg: &Config, filter_target: String) -> Result<()> {
     let filter_target = {
@@ -79,7 +79,8 @@ fn parse_sensitive_data_scanner_group_target_type(
     Ok(match s {
         "llm_observability" => SensitiveDataScannerGroupTargetType::LLM_OBSERVABILITY,
         "ai_guard" => SensitiveDataScannerGroupTargetType::AI_GUARD,
-        _ => anyhow::bail!("invalid value {s:?}, valid values: llm_observability, ai_guard"),
+        "code" => SensitiveDataScannerGroupTargetType::CODE,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: llm_observability, ai_guard, code"),
     })
 }
 

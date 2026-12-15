@@ -129,6 +129,20 @@ Warning: keychain access denied, using file storage
    - Check: `~/.config/pup/tokens_<site>.json`
    - File permissions should be `0600`
 
+### Permission Denied (403) With Valid Credentials
+
+**Symptoms:**
+```
+Error: failed to list RUM events: ... status: 403, content: "{\"errors\":[\"Forbidden\",\"Failed permission authorization checks\"]}" ...
+Hint: authentication succeeded, but these credentials lack the permission this API requires. ...
+```
+
+`pup auth status` reports valid credentials and other commands (for example `pup logs list`) work, but one product returns 403.
+
+**Solutions:**
+- **API keys**: in Organization Settings > Application Keys, add the scope the command needs (for example RUM or Error Tracking read) to `DD_APP_KEY`, keeping its other scope restrictions. Also check that the key owner's role has the permission.
+- **OAuth**: ask an admin to grant the permission to your role, then log in again requesting the scope the command needs: `pup auth login --extra-scopes <scope>`. The default login does not request every scope (for example `user_access_manage`).
+
 ### API Key Authentication Fails
 
 **Symptoms:**

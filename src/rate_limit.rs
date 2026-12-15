@@ -207,6 +207,38 @@ pub fn is_org_gated(err: &anyhow::Error) -> bool {
     msg.contains("http 403") && msg.contains(ORG_GATE_CODE_MEMBER)
 }
 
+/// Text Datadog puts in 403 bodies when the credentials are valid but lack the
+/// permission the endpoint requires (an application key scope or a role
+/// permission). Matched instead of the bare status because other 403s (org
+/// gating, invalid keys) need different advice.
+const PERMISSION_DENIED_TEXT: &str = "failed permission authorization checks";
+
+/// Hint appended to permission 403 failures. Without it the failure looks like
+/// an authentication problem, while `pup auth status` reports valid credentials.
+const PERMISSION_DENIED_HINT: &str = "Hint: authentication succeeded, but these credentials lack the permission this API requires. With DD_API_KEY + DD_APP_KEY, add the required scope to the application key (keeping its other scope restrictions) and check that the key owner's role has the permission. With OAuth, ask for the permission on your role and log in again requesting the scope: 'pup auth login --extra-scopes <scope>'.";
+
+/// Status shapes an HTTP 403 takes in the error text: the SDK
+/// `ResponseError` Debug output and `HttpError`'s Display. A bare "403" is not
+/// enough, because non-HTTP errors (e.g. a file path) may contain it.
+const HTTP_403_TEXT_SHAPES: [&str; 2] = ["status: 403, content:", "(http 403)"];
+
+/// Returns true when `err` is an HTTP 403 caused by missing permissions.
+/// SDK-backed commands surface `ResponseError` whose typed form is lost by the
+/// time it reaches here, so the full error chain is matched as text.
+pub fn is_permission_denied(err: &anyhow::Error) -> bool {
+    if let Some(http_err) = err.downcast_ref::<crate::raw_client::HttpError>() {
+        return http_err.status == 403
+            && http_err
+                .body
+                .to_ascii_lowercase()
+                .contains(PERMISSION_DENIED_TEXT);
+    }
+
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    HTTP_403_TEXT_SHAPES.iter().any(|shape| msg.contains(shape))
+        && msg.contains(PERMISSION_DENIED_TEXT)
+}
+
 /// Format a CLI error and choose an exit code (429 for rate limits, 403 for
 /// org gating, 1 otherwise).
 pub fn cli_error(err: &anyhow::Error) -> (String, i32) {
@@ -229,6 +261,12 @@ pub fn cli_error(err: &anyhow::Error) -> (String, i32) {
         msg.push('\n');
         msg.push_str(ORG_GATE_HINT);
         return (msg, EXIT_FORBIDDEN);
+    }
+
+    if is_permission_denied(err) {
+        msg.push('\n');
+        msg.push_str(PERMISSION_DENIED_HINT);
+        return (msg, 1);
     }
 
     if is_rate_limited(err) {
@@ -426,6 +464,86 @@ mod tests {
             rate_limit: None,
         });
         assert!(!is_org_gated(&err));
+    }
+
+    const PERMISSION_DENIED_BODY: &str =
+        r#"{"errors":["Forbidden","Failed permission authorization checks"]}"#;
+
+    #[test]
+    fn test_is_permission_denied_http_error() {
+        let err = anyhow::Error::from(crate::raw_client::HttpError {
+            status: 403,
+            method: "POST".into(),
+            url: "https://api.datadoghq.com/api/v2/rum/events/search".into(),
+            body: PERMISSION_DENIED_BODY.into(),
+            rate_limit: None,
+        })
+        .context("failed to search RUM events");
+        assert!(is_permission_denied(&err));
+    }
+
+    #[test]
+    fn test_is_permission_denied_sdk_response_error_text() {
+        // Shape of the SDK ResponseError Display that reaches cli_error.
+        let err = anyhow::anyhow!(
+            "failed to list RUM events: ResponseError(ResponseContent {{ status: 403, content: \"{}\" }})",
+            PERMISSION_DENIED_BODY.replace('"', "\\\"")
+        );
+        assert!(is_permission_denied(&err));
+    }
+
+    #[test]
+    fn test_is_permission_denied_false_for_other_403() {
+        let err = anyhow::Error::from(crate::raw_client::HttpError {
+            status: 403,
+            method: "GET".into(),
+            url: "https://api.datadoghq.com/api/v1/monitor".into(),
+            body: "Forbidden".into(),
+            rate_limit: None,
+        });
+        assert!(!is_permission_denied(&err));
+        assert!(!is_permission_denied(&org_gate_http_error()));
+    }
+
+    #[test]
+    fn test_is_permission_denied_false_for_non_http_error_with_same_text() {
+        // A local error (e.g. an unreadable file) whose text happens to contain
+        // "403" and the phrase was never an HTTP response.
+        let err = anyhow::anyhow!(
+            "failed to read file 403-Failed permission authorization checks.json: No such file or directory"
+        );
+        assert!(!is_permission_denied(&err));
+    }
+
+    #[test]
+    fn test_is_permission_denied_false_for_other_status() {
+        let err = anyhow::Error::from(crate::raw_client::HttpError {
+            status: 500,
+            method: "GET".into(),
+            url: "https://api.datadoghq.com/api/v2/rum/events".into(),
+            body: PERMISSION_DENIED_BODY.into(),
+            rate_limit: None,
+        });
+        assert!(!is_permission_denied(&err));
+    }
+
+    #[test]
+    fn test_cli_error_permission_denied_adds_hint() {
+        let err = anyhow::anyhow!(
+            "failed to list RUM events: ResponseError(ResponseContent {{ status: 403, content: {} }})",
+            PERMISSION_DENIED_BODY
+        );
+        let (msg, code) = cli_error(&err);
+        assert_eq!(code, 1);
+        assert!(msg.contains("lack the permission"));
+        assert!(!msg.contains("design-partner"));
+    }
+
+    #[test]
+    fn test_cli_error_org_gate_takes_precedence_over_permission_hint() {
+        let (msg, code) = cli_error(&org_gate_http_error());
+        assert_eq!(code, EXIT_FORBIDDEN);
+        assert!(!msg.contains("lack the permission"));
     }
 
     #[test]

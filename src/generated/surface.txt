@@ -40,6 +40,8 @@ rum.exclusion-filters.delete
 rum.exclusion-filters.get
 rum.exclusion-filters.list
 rum.exclusion-filters.update
+rum.geoip-processing.get
+rum.geoip-processing.update
 rum.managed-archives.delete
 rum.managed-archives.get
 rum.managed-archives.list
@@ -91,6 +93,7 @@ rum.teams-ownership.list-rules
 rum.timeseries.aggregate
 rum.timeseries.query
 rum/exclusion-filters
+rum/geoip-processing
 rum/managed-archives
 rum/metrics
 rum/operation-links

@@ -2760,3 +2760,25 @@ fn test_rum_gated_verbs_reject_missing_args_and_unknown_verbs() {
         );
     }
 }
+
+#[test]
+fn test_error_tracking_issues_get_parses_whether_hand_written_or_generated() {
+    let args = ["pup", "error-tracking", "issues", "get", "issue-id"];
+    assert!(
+        crate::Cli::try_parse_from(args).is_ok(),
+        "expected {args:?} to parse"
+    );
+}
+
+#[test]
+fn test_error_tracking_issues_rejects_missing_id_and_unknown_verbs() {
+    for args in [
+        &["pup", "error-tracking", "issues", "get"][..],
+        &["pup", "error-tracking", "issues", "purge"],
+    ] {
+        assert!(
+            crate::Cli::try_parse_from(args).is_err(),
+            "expected {args:?} to be rejected"
+        );
+    }
+}

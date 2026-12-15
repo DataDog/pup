@@ -1,6 +1,8 @@
 use anyhow::Result;
+#[cfg(not(generated_op = "error-tracking.issues.get"))]
+use datadog_api_client::datadogV2::api_error_tracking::GetIssueOptionalParams;
 use datadog_api_client::datadogV2::api_error_tracking::{
-    ErrorTrackingAPI, GetIssueOptionalParams, SearchIssuesOptionalParams,
+    ErrorTrackingAPI, SearchIssuesOptionalParams,
 };
 use datadog_api_client::datadogV2::model::{
     IssueState, IssuesSearchRequest, IssuesSearchRequestData, IssuesSearchRequestDataAttributes,
@@ -117,6 +119,7 @@ pub async fn issues_search(
     formatter::output(cfg, &resp)
 }
 
+#[cfg(not(generated_op = "error-tracking.issues.get"))]
 pub async fn issues_get(cfg: &Config, issue_id: &str) -> Result<()> {
     let api = crate::make_api!(ErrorTrackingAPI, cfg);
     let resp = api

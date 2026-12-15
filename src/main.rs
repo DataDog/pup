@@ -171,6 +171,16 @@ pub(crate) fn cli_command() -> clap::Command {
             c.mut_subcommand("retention-filters", sort_subcommands_by_name)
         });
     }
+    #[cfg(generated_tag = "error-tracking")]
+    {
+        cmd = cmd.mut_subcommand("error-tracking", sort_subcommands_by_name);
+    }
+    #[cfg(generated_subtag = "error-tracking/issues")]
+    {
+        cmd = cmd.mut_subcommand("error-tracking", |c| {
+            c.mut_subcommand("issues", sort_subcommands_by_name)
+        });
+    }
     cmd
 }
 
@@ -9565,12 +9575,17 @@ enum DeploymentGatesRuleActions {
 
 // ---- Error Tracking ----
 #[derive(Subcommand)]
+// The spec generates no tag-level verbs, so the flattened generated enum is empty.
+#[cfg_attr(generated_tag = "error-tracking", allow(clippy::large_enum_variant))]
 enum ErrorTrackingActions {
     /// Manage error issues
     Issues {
         #[command(subcommand)]
         action: ErrorTrackingIssueActions,
     },
+    #[cfg(generated_tag = "error-tracking")]
+    #[command(flatten)]
+    Generated(crate::generated::error_tracking::Command),
 }
 
 #[derive(Subcommand)]
@@ -9620,7 +9635,11 @@ enum ErrorTrackingIssueActions {
         assignee: Option<String>,
     },
     /// Get issue details
+    #[cfg(not(generated_op = "error-tracking.issues.get"))]
     Get { issue_id: String },
+    #[cfg(generated_subtag = "error-tracking/issues")]
+    #[command(flatten)]
+    Generated(crate::generated::error_tracking::issues::Command),
 }
 
 // ---- Code Coverage ----
@@ -20590,10 +20609,19 @@ async fn execute_cli(
                         )
                         .await?;
                     }
+                    #[cfg(not(generated_op = "error-tracking.issues.get"))]
                     ErrorTrackingIssueActions::Get { issue_id } => {
                         commands::error_tracking::issues_get(&cfg, &issue_id).await?;
                     }
+                    #[cfg(generated_subtag = "error-tracking/issues")]
+                    ErrorTrackingIssueActions::Generated(action) => {
+                        crate::generated::error_tracking::issues::run(&cfg, action).await?
+                    }
                 },
+                #[cfg(generated_tag = "error-tracking")]
+                ErrorTrackingActions::Generated(action) => {
+                    crate::generated::error_tracking::run(&cfg, action).await?
+                }
             }
         }
         // --- Code Coverage ---

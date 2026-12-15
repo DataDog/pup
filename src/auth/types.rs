@@ -232,6 +232,7 @@ pub fn default_scopes() -> Vec<&'static str> {
         "dbm_read",
         // Error Tracking
         "error_tracking_read",
+        "error_tracking_write",
         // Events
         "events_read",
         "events_write_pipelines",
@@ -720,6 +721,13 @@ mod tests {
         assert!(default_scopes().contains(&"ai_guard_evaluate"));
         // Not a *_read scope: it stays out of the read-only profile (opt in with --extra-scopes).
         assert!(!read_only_scopes().contains(&"ai_guard_evaluate"));
+    }
+
+    #[test]
+    fn test_error_tracking_write_scope() {
+        // Error Tracking issue writes (update state, assign, unassign) require error_tracking_write.
+        assert!(default_scopes().contains(&"error_tracking_write"));
+        assert!(!read_only_scopes().contains(&"error_tracking_write"));
     }
 
     #[test]

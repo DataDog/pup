@@ -22,7 +22,6 @@ pub const WRITE_COMMANDS: &[&str] = &[
     "rum exclusion-filters create",
     "rum exclusion-filters delete",
     "rum exclusion-filters update",
-    "rum geoip-processing update",
     "rum managed-archives delete",
     "rum managed-archives update",
     "rum metrics create",

@@ -204,16 +204,6 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["rum_retention_filters_write"],
     },
     RequiredPermission {
-        command: "rum geoip-processing get",
-        operator: Some(Operator::Or),
-        permissions: &["rum_apps_read"],
-    },
-    RequiredPermission {
-        command: "rum geoip-processing update",
-        operator: Some(Operator::Or),
-        permissions: &["rum_apps_write"],
-    },
-    RequiredPermission {
         command: "rum managed-archives delete",
         operator: Some(Operator::Or),
         permissions: &["rum_rehydration_filter_write"],

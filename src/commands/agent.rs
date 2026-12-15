@@ -346,7 +346,8 @@ fn metrics_query_returns() -> serde_json::Value {
         "jq_root": ".series[]",
         "notes": [
             "The v1 body has no top-level `data`, so it becomes envelope data: the envelope path is .data.series[] while --jq uses .series[].",
-            "An invalid query exits 0 with data.status == \"error\" and the reason in data.error; check data.status."
+            "An invalid query exits 0 with data.status == \"error\" and the reason in data.error; check data.status.",
+            "--output table, csv, or tsv without --jq prints one row per point: time (ms since epoch) and value, plus series when the query is grouped or returns several series."
         ],
         "example": {
             "invocation": "pup metrics query --query='avg:system.cpu.user{env:prod} by {host}' --from=1h",

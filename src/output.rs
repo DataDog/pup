@@ -25,6 +25,7 @@ pub struct TableOptions<'a> {
     rows_at: Option<&'a str>,
     row_at: Option<&'a str>,
     columns: &'a [&'a str],
+    full_width: &'a [&'a str],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +65,15 @@ impl<'a> TableOptions<'a> {
             rows_at: None,
             row_at: None,
             columns,
+            full_width: &[],
         }
+    }
+
+    /// Print these requested columns in full. Other table cells shorten long
+    /// text; use this for a column whose tail tells rows apart.
+    pub const fn full_width(mut self, columns: &'a [&'a str]) -> Self {
+        self.full_width = columns;
+        self
     }
 
     pub const fn rows_at(mut self, pointer: &'a str) -> Self {
@@ -1214,16 +1223,14 @@ fn format_horizontal_table(
         return Ok(NO_RESULTS.to_string());
     }
 
-    let requested_columns = table_input
-        .options()
-        .map(|options| options.columns)
-        .unwrap_or_default();
-    if !requested_columns.is_empty() {
-        let headers = select_requested_headers(&selected_rows, requested_columns)?;
+    let options = table_input.options().unwrap_or_default();
+    if !options.columns.is_empty() {
+        let headers = select_requested_headers(&selected_rows, options.columns)?;
         return Ok(render_horizontal_rows(
             &selected_rows,
             &headers,
             flattened_value,
+            options.full_width,
             capabilities,
         ));
     }
@@ -1244,6 +1251,7 @@ fn format_horizontal_table(
         &rows,
         &final_headers,
         object_value,
+        &[],
         capabilities,
     ))
 }
@@ -1252,6 +1260,7 @@ fn render_horizontal_rows(
     rows: &[&serde_json::Value],
     headers: &[String],
     value_at: for<'a> fn(&'a serde_json::Value, &str) -> Option<&'a serde_json::Value>,
+    full_width: &[&str],
     capabilities: TerminalCapabilities,
 ) -> String {
     let mut table = comfy_table::Table::new();
@@ -1265,7 +1274,15 @@ fn render_horizontal_rows(
     for row in rows {
         let cells: Vec<comfy_table::Cell> = headers
             .iter()
-            .map(|header| table_cell(value_at(row, header), header, capabilities))
+            .map(|header| {
+                let value = value_at(row, header);
+                let display = if full_width.contains(&header.as_str()) {
+                    format_full_cell(value)
+                } else {
+                    format_cell(value)
+                };
+                table_cell_with_display(value, display, header, capabilities)
+            })
             .collect();
         table.add_row(cells);
     }
@@ -1464,7 +1481,15 @@ fn table_cell(
     header: &str,
     capabilities: TerminalCapabilities,
 ) -> comfy_table::Cell {
-    let display = format_cell(value);
+    table_cell_with_display(value, format_cell(value), header, capabilities)
+}
+
+fn table_cell_with_display(
+    value: Option<&serde_json::Value>,
+    display: String,
+    header: &str,
+    capabilities: TerminalCapabilities,
+) -> comfy_table::Cell {
     #[cfg(feature = "native")]
     let tone = capabilities
         .colors
@@ -1874,6 +1899,14 @@ fn format_cell(value: Option<&serde_json::Value>) -> String {
             truncate_ellipsis(&result, 50)
         }
         Some(serde_json::Value::Object(map)) => field_count(map.len()),
+    }
+}
+
+/// Like `format_cell`, but keeps text whole.
+fn format_full_cell(value: Option<&serde_json::Value>) -> String {
+    match value {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        _ => format_cell(value),
     }
 }
 
@@ -2315,6 +2348,31 @@ mod tests {
         assert!(!rendered.contains("overall_state"), "{rendered}");
         assert!(!rendered.contains("query"), "{rendered}");
         assert!(rendered.contains("API latency"), "{rendered}");
+    }
+
+    #[test]
+    fn test_command_table_options_full_width_keeps_long_text_whole() {
+        let long = format!("{}{}", "x".repeat(60), "-tail");
+        let data = serde_json::json!([{"label": long, "other": long}]);
+        let table = TableOptions::new(&["label", "other"]).full_width(&["label"]);
+        let rendered =
+            format_table_to_string_with_options(&data, OutputOrder::Default, table.into()).unwrap();
+
+        assert!(rendered.contains(&long), "full-width column: {rendered}");
+        assert!(
+            rendered.contains(&format!("{}…", "x".repeat(49))),
+            "other columns still shorten: {rendered}"
+        );
+        assert_eq!(rendered.matches("-tail").count(), 1, "{rendered}");
+    }
+
+    #[test]
+    fn test_format_full_cell_only_changes_text() {
+        let long = "y".repeat(80);
+        assert_eq!(format_full_cell(Some(&serde_json::json!(long))), long);
+        assert_eq!(format_full_cell(Some(&serde_json::json!(1.5))), "1.5");
+        assert_eq!(format_full_cell(Some(&serde_json::Value::Null)), "—");
+        assert_eq!(format_full_cell(None), "");
     }
 
     #[test]

@@ -66,6 +66,9 @@ pup metrics query --query="avg:system.cpu.user{*}" --from="1h" --to="now"
 
 # Query with aggregation
 pup metrics query --query="sum:app.requests{env:prod} by {service}" --from="4h"
+
+# One row per data point (time in ms, value); grouped queries add a series column
+pup metrics query --query="avg:system.cpu.user{*}" --from="1h" --output=csv
 ```
 
 ## Monitors

@@ -28,6 +28,16 @@ such as `owner`, `name`, or `lifecycle` for portable grouped counts. For health
 counts, query the required fields with a bounded inventory and disclose any
 truncation, or use the relevant product API. Do not reinterpret the error as zero.
 
+### Zero counts and zero ratios
+
+`idp entities count` returns 0 instead of an error when its filter or
+`--distinct` names a field or relation that a kind lacks. Before reporting a
+zero, confirm the field with `kinds describe <kind>`; pup flags such zeros in
+`warnings`. With `--distinct`, the count is of distinct value combinations, not
+entities, and a missing value counts as one combination. An aggregate
+`--formula` that divides by zero also returns 0, so check its denominator count
+before reporting a 0 ratio.
+
 ### Quoted kind
 
 ```text
@@ -64,7 +74,7 @@ kind:service AND owner_teams.name:idp
 
 ### Free-text pseudo-field
 
-`free_text` is not a field. `--free-text-match partial|fuzzy` applies to bare
+`free_text` is not a field. `--free-text-match partial|fuzzy|semantic` applies to bare
 terms, for example `kind:service AND owner:payments AND catalog`. It does not
 change field-filter semantics: `name:catalog` remains an exact field filter;
 use `name:*catalog*` for a substring in that field.
@@ -72,6 +82,14 @@ use `name:*catalog*` for a substring in that field.
 Some deployments return false-empty fuzzy results when additional filters are
 present, even for known names. Prefer partial matching for filtered searches
 and verify empty fuzzy results before concluding that no entity exists.
+
+### Semantic results are not exhaustive
+
+`--free-text-match semantic` returns only the closest matches, at most
+`--limit` of them, with no next page; `page.stop_reason` is `ranked_results`.
+An entity missing from those results can still match. Never count semantic
+results or present them as an inventory; use `partial` or `fuzzy` with
+pagination to enumerate.
 
 ### Unsupported absence and advanced operators
 

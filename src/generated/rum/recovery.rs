@@ -5,8 +5,8 @@ use datadog_api_client::datadogV2::api_rum_recovery::{
     ListRUMRecoveryBatchRequestsOptionalParams, RUMRecoveryAPI,
 };
 use datadog_api_client::datadogV2::model::{
-    RumArchiveSessionsSearchRequest, RumRecoveryBatchRequestType, RumRecoveryCancelRequest,
-    RumRecoveryCountRequest, RumRecoveryCreateRequest,
+    RUMArchiveSessionsSearchRequest, RUMRecoveryBatchRequestType, RUMRecoveryCancelRequest,
+    RUMRecoveryCountRequest, RUMRecoveryCreateRequest,
 };
 
 use crate::config::Config;
@@ -104,7 +104,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 ///
 /// Creation is not idempotent. After an uncertain response, check session search or batch listing before retrying.
 pub async fn create(cfg: &Config, file: &str) -> Result<()> {
-    let body: RumRecoveryCreateRequest = util::read_json_file(file)?;
+    let body: RUMRecoveryCreateRequest = util::read_json_file(file)?;
     let api = crate::make_api!(RUMRecoveryAPI, cfg);
     let resp = api
         .create_rum_recovery_request(body)
@@ -129,7 +129,7 @@ pub async fn get(cfg: &Config, request_id: uuid::Uuid) -> Result<()> {
 ///
 /// Return the full estimated number of recoverable sessions and the configured maximum per batch. The estimate is not capped at that maximum. This endpoint does not create a recovery request. Narrow the query or time range if the estimate exceeds max_recoverable_sessions. Creation checks a fresh estimate and returns 400 if it exceeds the configured maximum.
 pub async fn count(cfg: &Config, file: &str) -> Result<()> {
-    let body: RumRecoveryCountRequest = util::read_json_file(file)?;
+    let body: RUMRecoveryCountRequest = util::read_json_file(file)?;
     let api = crate::make_api!(RUMRecoveryAPI, cfg);
     let resp = api
         .get_rum_recovery_session_count(body)
@@ -153,7 +153,7 @@ pub async fn list(
 ) -> Result<()> {
     let type_ = {
         let v = type_;
-        parse_rum_recovery_batch_request_type(&v)?
+        parse_r_u_m_recovery_batch_request_type(&v)?
     };
     let api = crate::make_api!(RUMRecoveryAPI, cfg);
     let mut params = ListRUMRecoveryBatchRequestsOptionalParams::default();
@@ -202,7 +202,7 @@ pub async fn list(
 ///
 /// Search archived RUM sessions. Use `meta.page.next_cursor` to retrieve the next page.
 pub async fn search(cfg: &Config, file: &str) -> Result<()> {
-    let body: RumArchiveSessionsSearchRequest = util::read_json_file(file)?;
+    let body: RUMArchiveSessionsSearchRequest = util::read_json_file(file)?;
     let api = crate::make_api!(RUMRecoveryAPI, cfg);
     let resp = api
         .search_rum_archive_sessions(body)
@@ -221,7 +221,7 @@ pub async fn search(cfg: &Config, file: &str) -> Result<()> {
 ///
 /// Cancel pending work for a batch recovery request. Work already in progress can finish, and recovered data is not removed. Requests in a terminal state return `409`.
 pub async fn cancel(cfg: &Config, request_id: uuid::Uuid, file: &str) -> Result<()> {
-    let body: RumRecoveryCancelRequest = util::read_json_file(file)?;
+    let body: RUMRecoveryCancelRequest = util::read_json_file(file)?;
     let api = crate::make_api!(RUMRecoveryAPI, cfg);
     let resp = api
         .update_rum_recovery_batch_request(request_id, body)
@@ -230,9 +230,9 @@ pub async fn cancel(cfg: &Config, request_id: uuid::Uuid, file: &str) -> Result<
     formatter::output(cfg, &resp)
 }
 
-fn parse_rum_recovery_batch_request_type(s: &str) -> Result<RumRecoveryBatchRequestType> {
+fn parse_r_u_m_recovery_batch_request_type(s: &str) -> Result<RUMRecoveryBatchRequestType> {
     Ok(match s {
-        "batch" => RumRecoveryBatchRequestType::BATCH,
+        "batch" => RUMRecoveryBatchRequestType::BATCH,
         _ => anyhow::bail!("invalid value {s:?}, valid values: batch"),
     })
 }

@@ -41,7 +41,7 @@ a similar name does not establish service impact.
 - Use `pup idp assist` when the user values a fast, curated single-service summary, metadata gaps, and suggested next actions over graph fidelity; use `owner` for convenient owner/on-call resolution.
 - Treat `find` as a simple paginated literal service-name lookup. Explicit `kind:` and `ref:` queries remain compatibility paths; use `entities query` for non-service kinds, another lookback, broader relation families, selected fields, counts, pagination, and traversal. Use `deps` as a convenient one-hour UEG runtime service-to-service dependency summary.
 - Use product commands such as `pup incidents`, `pup slos`, `pup monitors`, `pup logs`, `pup traces`, or `pup security` when the user needs deeper or current telemetry.
-- Use `idp entities facets` for observed field values and `idp entities aggregate` for grouped or filtered counts. Prefer these over paging an inventory just to count it.
+- Use `idp entities facets` for observed field values, `idp entities aggregate` for grouped or filtered counts and ratios (`--formula`), and `idp entities count` for totals across several kinds. Prefer these over paging an inventory just to count it.
 - Use `pup service-catalog` for the legacy typed service registry and `pup software-catalog` for Catalog entity/kind reads and writes. Do not use graph queries for mutations.
 
 ## Schema-first workflow
@@ -92,6 +92,8 @@ a similar name does not establish service impact.
 - `--field` selects attributes. `--include` expands relations; a dotted path such as `owner_teams.users` follows further hops. Discover both with `kinds describe` rather than guessing.
 - Use bare terms such as `kind:service AND catalog` with `--free-text-match partial`. The mode does not change field filters such as `name:*catalog*`.
 - Use lookbacks such as `1h`, `24h`, or `7d` for `--timeseries-interval`. See the DSL reference for absolute windows and property scopes.
+- For the user's own teams, add `--owned-by-my-teams` instead of guessing team handles. It filters the `owner` field.
+- Treat `--free-text-match semantic` results as the closest matches, not an inventory. It returns one ranked page, on kinds with a semantic index such as `ai_skill`.
 - Treat expanded relations as bounded samples. Increase `--relation-limit` or query the related kind directly when the full set matters.
 - Treat `null` or absent counts/booleans as unknown, never as zero or false.
 - Preserve source boundaries: UEG establishes graph facts; product APIs establish detailed operational facts.

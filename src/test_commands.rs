@@ -1343,6 +1343,15 @@ fn test_idp_experimental_and_integration_flags_parse() {
             "status",
             "--experimental",
         ],
+        &[
+            "pup",
+            "idp",
+            "entities",
+            "count",
+            "--kind",
+            "code_violation",
+            "--experimental",
+        ],
     ] {
         let cli = crate::Cli::try_parse_from(args).expect("entity command should parse");
         let experimental = match cli.command {
@@ -1353,7 +1362,8 @@ fn test_idp_experimental_and_integration_flags_parse() {
                 | crate::IdpEntitiesActions::List { options, .. }
                 | crate::IdpEntitiesActions::Search { options, .. } => options.experimental,
                 crate::IdpEntitiesActions::Facets { experimental, .. }
-                | crate::IdpEntitiesActions::Aggregate { experimental, .. } => experimental,
+                | crate::IdpEntitiesActions::Aggregate { experimental, .. }
+                | crate::IdpEntitiesActions::Count { experimental, .. } => experimental,
             },
             _ => panic!("expected an IDP entities command"),
         };
@@ -1442,6 +1452,110 @@ fn test_idp_entity_scoped_commands_parse() {
 }
 
 #[test]
+fn test_idp_entity_count_and_formula_commands_parse() {
+    use clap::Parser;
+
+    let count = crate::Cli::try_parse_from([
+        "pup",
+        "idp",
+        "entities",
+        "count",
+        "lifecycle:production",
+        "--kind",
+        "service,datastore",
+        "--kind",
+        "team",
+        "--distinct",
+        "owner,tier",
+        "--timeseries-interval",
+        "24h",
+        "--experimental",
+        "--raw",
+    ])
+    .expect("IDP entity count should parse");
+    match count.command {
+        crate::Commands::Idp {
+            action: crate::IdpActions::Entities { action },
+        } => match *action {
+            crate::IdpEntitiesActions::Count {
+                filter,
+                kind,
+                distinct,
+                timeseries_interval,
+                from,
+                to,
+                experimental,
+                raw,
+            } => {
+                assert_eq!(filter.as_deref(), Some("lifecycle:production"));
+                assert_eq!(kind, vec!["service", "datastore", "team"]);
+                assert_eq!(distinct, vec!["owner", "tier"]);
+                assert_eq!(timeseries_interval.as_deref(), Some("24h"));
+                assert!(from.is_none() && to.is_none());
+                assert!(experimental && raw);
+            }
+            _ => panic!("expected IdpEntitiesActions::Count"),
+        },
+        _ => panic!("expected IdpEntitiesActions::Count"),
+    }
+
+    let aggregate = crate::Cli::try_parse_from([
+        "pup",
+        "idp",
+        "entities",
+        "aggregate",
+        "kind:service",
+        "--group-by",
+        "team",
+        "--count",
+        "unowned=_missing_:owner",
+        "--formula",
+        "unowned_pct=unowned * 100 / count",
+        "--formula",
+        "owned=count - unowned",
+    ])
+    .expect("IDP entity aggregate formulas should parse");
+    match aggregate.command {
+        crate::Commands::Idp {
+            action: crate::IdpActions::Entities { action },
+        } => match *action {
+            crate::IdpEntitiesActions::Aggregate { formula, .. } => assert_eq!(
+                formula,
+                vec!["unowned_pct=unowned * 100 / count", "owned=count - unowned"]
+            ),
+            _ => panic!("expected IdpEntitiesActions::Aggregate"),
+        },
+        _ => panic!("expected IdpEntitiesActions::Aggregate"),
+    }
+
+    for args in [
+        vec!["pup", "idp", "entities", "count"],
+        vec![
+            "pup", "idp", "entities", "count", "--kind", "service", "--from", "2h",
+        ],
+        vec![
+            "pup",
+            "idp",
+            "entities",
+            "count",
+            "--kind",
+            "service",
+            "--timeseries-interval",
+            "1h",
+            "--from",
+            "2h",
+            "--to",
+            "now",
+        ],
+    ] {
+        assert!(
+            crate::Cli::try_parse_from(&args).is_err(),
+            "{args:?} should fail to parse"
+        );
+    }
+}
+
+#[test]
 fn test_idp_convenience_help_routes_connected_context_to_entity_graph() {
     let idp = crate::Cli::command()
         .find_subcommand("idp")
@@ -1500,6 +1614,105 @@ fn test_idp_entity_query_rejects_unknown_free_text_match_mode() {
     assert!(message.contains("invalid value 'exact'"));
     assert!(message.contains("partial"));
     assert!(message.contains("fuzzy"));
+    assert!(message.contains("semantic"));
+}
+
+#[test]
+fn test_idp_entity_query_options_parse() {
+    use clap::Parser;
+
+    let list = crate::Cli::try_parse_from([
+        "pup",
+        "idp",
+        "entities",
+        "list",
+        "--filter-kind",
+        "ai_skill",
+        "--free-text-match",
+        "semantic",
+        "--timestamp-format",
+        "iso",
+        "--owned-by-my-teams",
+    ])
+    .expect("IDP entity query options should parse");
+    match list.command {
+        crate::Commands::Idp {
+            action: crate::IdpActions::Entities { action },
+        } => match *action {
+            crate::IdpEntitiesActions::List { options, .. } => {
+                assert_eq!(options.free_text_match.as_deref(), Some("semantic"));
+                assert_eq!(options.timestamp_format.as_deref(), Some("iso"));
+                assert!(options.owned_by_my_teams);
+            }
+            _ => panic!("expected IdpEntitiesActions::List"),
+        },
+        _ => panic!("expected IdpEntitiesActions::List"),
+    }
+
+    let Err(error) = crate::Cli::try_parse_from([
+        "pup",
+        "idp",
+        "entities",
+        "query",
+        "kind:service",
+        "--timestamp-format",
+        "rfc3339",
+    ]) else {
+        panic!("unsupported timestamp formats should fail during CLI parsing");
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains("millis") && message.contains("iso"),
+        "{message}"
+    );
+
+    let facets = crate::Cli::try_parse_from([
+        "pup",
+        "idp",
+        "entities",
+        "facets",
+        "kind:service",
+        "--facet",
+        "requests_per_second",
+        "--timeseries-interval",
+        "24h",
+    ])
+    .expect("IDP facets should accept a measurement window");
+    match facets.command {
+        crate::Commands::Idp {
+            action: crate::IdpActions::Entities { action },
+        } => match *action {
+            crate::IdpEntitiesActions::Facets {
+                timeseries_interval,
+                from,
+                to,
+                ..
+            } => {
+                assert_eq!(timeseries_interval.as_deref(), Some("24h"));
+                assert!(from.is_none() && to.is_none());
+            }
+            _ => panic!("expected IdpEntitiesActions::Facets"),
+        },
+        _ => panic!("expected IdpEntitiesActions::Facets"),
+    }
+    let facet_args = [
+        "pup",
+        "idp",
+        "entities",
+        "facets",
+        "kind:service",
+        "--facet",
+        "owner",
+    ];
+    for window in [
+        &["--from", "2h"][..],
+        &["--from", "2h", "--to", "1h", "--timeseries-interval", "24h"][..],
+    ] {
+        assert!(
+            crate::Cli::try_parse_from([&facet_args[..], window].concat()).is_err(),
+            "{window:?}"
+        );
+    }
 }
 
 #[test]
@@ -1560,6 +1773,29 @@ fn test_idp_entity_graph_schema_marks_commands_read_only() {
             .iter()
             .any(|flag| flag["name"] == "--filter-kind"));
     }
+
+    for (name, flags) in [
+        ("count", ["--kind", "--distinct"]),
+        ("aggregate", ["--count", "--formula"]),
+    ] {
+        let command = entities["subcommands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|command| command["name"] == name)
+            .unwrap_or_else(|| panic!("idp entities {name} should exist"));
+        assert_eq!(command["read_only"], true);
+        for flag_name in flags {
+            assert!(
+                command["flags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|flag| flag["name"] == flag_name),
+                "idp entities {name} should expose {flag_name}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1581,6 +1817,7 @@ fn test_read_only_guard_allows_idp_entity_graph_commands() {
             "--query",
             "owner:idp",
         ],
+        vec!["pup", "idp", "entities", "count", "--kind", "service,team"],
     ] {
         let matches = crate::Cli::command().try_get_matches_from(args).unwrap();
         let leaf = crate::get_leaf_subcommand_name(&matches).unwrap();

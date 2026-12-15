@@ -51,11 +51,11 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | mcp-gateway | tools (list, call) | src/commands/mcp_gateway.rs | ✅ |
 | processes | list | src/commands/processes.rs | ✅ |
 | users | list, get, roles, service-accounts (create, app-keys CRUD) | src/commands/users.rs | ✅ |
-| notebooks | search, create, get, open, editor, update, replace, edit, append, remove, diff, delete; sections, tasks, widgets, images, annotations | src/commands/notebooks.rs, src/commands/notebook_images.rs, src/commands/annotations.rs | ✅ |
+| notebooks | search, create, get, open, editor, update, replace, edit, append, remove, diff, delete; sections, tasks, widgets, images, annotations; folders (list, get, create, move) | src/commands/notebooks.rs, src/commands/notebook_folders.rs, src/commands/notebook_images.rs, src/commands/annotations.rs | ✅ |
 | security | rules, signals, findings, content-packs, risk-scores | src/commands/security.rs | ✅ |
 | organizations | get, list | src/commands/organizations.rs | ✅ |
 | service-catalog | list, get | src/commands/service_catalog.rs | ✅ |
-| idp | kinds (list, describe), entities (query), assist, find, owner, deps, register, migrate-schema | src/commands/idp/ | ✅ |
+| idp | kinds (list, describe), entities (query, list, search, facets, aggregate, count), assist, find, owner, deps, register, migrate-schema | src/commands/idp/ | ✅ |
 | error-tracking | issues (search, get) | src/commands/error_tracking.rs | ✅ |
 | scorecards | rules (list, create, update, delete), outcomes (list, batch-create) | src/commands/scorecards.rs | ✅ |
 | usage | summary, hourly, monthly-resources | src/commands/usage.rs | ✅ |
@@ -85,7 +85,6 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | setup | (all arguments passed to AI Setup, run from npm with npx; needs Node.js 22+) | src/commands/setup.rs | ✅ |
 | workflows | get, create, update, diff, delete, run, instances (list, get, cancel), connections (get, create, update, delete) | src/commands/workflows.rs | ✅ |
 | investigations | list, get, trigger | src/commands/investigations.rs | ✅ |
-| change-requests | create, get, update, create-branch, decisions (update, delete) | src/commands/change_management.rs | ✅ |
 | change-stories | list | src/commands/change_stories.rs | ✅ |
 | app-builder | list, get, create, update, delete, delete-batch, publish, unpublish | src/commands/app_builder.rs | ✅ |
 | governance | insights (list), controls (list, get), detections (list, get, update, mitigate), limits (list), best-practices (list), tag-rules (list, get, create, update, delete, score) | src/commands/governance.rs, src/commands/tag_rules.rs | ✅ |
@@ -182,8 +181,31 @@ pup idp entities list --filter-kind=service \
 pup idp entities search --filter-kind=service \
   --query='owner:idp OR team:idp'
 
+# Services your teams own; Pup looks up your team handles.
+pup idp entities list --filter-kind=service --owned-by-my-teams
+
+# Typo-tolerant search, closest matches first.
+pup idp entities query 'kind:service AND paymnts' \
+  --free-text-match fuzzy --order-by _similarity:desc
+
+# Match by meaning on kinds with a semantic index; one ranked page.
+pup idp entities query 'kind:ai_skill AND triage flaky tests' \
+  --free-text-match semantic --limit 10
+
+# Window-dependent facets, and timestamps as RFC 3339 strings.
+pup idp entities facets 'kind:service' --facet service_health_status \
+  --timeseries-interval 15m
+pup idp entities list --filter-kind=service \
+  --field name,deployment_deployed_at --timestamp-format iso
+
 # Continue an explicitly paginated query.
 pup idp entities query 'kind:service' --cursor '<next_cursor>'
+
+# Summarize without paging an inventory.
+pup idp entities aggregate 'kind:service' --group-by lifecycle \
+  --count 'unowned=_missing_:owner' \
+  --formula 'unowned_pct=unowned * 100 / count' --order-by unowned_pct:desc
+pup idp entities count --kind service,datastore,queue
 ```
 
 Every query must contain one unquoted `kind:<kind>` filter or a concrete
@@ -200,6 +222,13 @@ JSON:API response.
 UEG hides kinds, fields, and relations it marks experimental; the `kinds` and
 `entities` commands send UEG's opt-in with `--experimental`, which UEG honors
 only for Datadog dogfooding organizations.
+
+`entities aggregate` counts one kind by group; `--formula` derives metrics from
+its counts with `+ - * /`, and a division by zero returns 0. `entities count`
+counts several kinds with one filter that has no `kind:`; `--distinct` counts
+distinct value combinations instead of entities. UEG counts 0 when a filter
+names a field a kind lacks, so `count` warns about zero counts from filtered
+requests.
 
 ### Pagination
 
@@ -307,7 +336,6 @@ pup infrastructure hosts list
 - **runbooks** - Local runbook execution engine (list, describe, run, import, validate)
 - **workflows** - Workflow Automation (get, create, update, diff, delete, run, instances, connections)
 - **investigations** - Bits AI SRE investigations (list, get, trigger)
-- **change-requests** - Change request management (create, get, update, create-branch, decisions)
 - **change-stories** - Change events for a service (deployments, feature flags, config, k8s, watchdog) over time window
 
 ### Organization & Access
@@ -327,7 +355,7 @@ pup infrastructure hosts list
 - **reference-tables** - Reference tables for log enrichment (list, get, create, batch-query)
 - **misc** - Miscellaneous (ip-ranges, status)
 - **product-analytics** - Product analytics events (send, query scalar/timeseries)
-- **app-builder** - Low-code app management (list, get, create, update, delete, publish, unpublish)
+- **app-builder** - Manage existing low-code apps (list, get, create, update, delete, publish, unpublish). Build new apps with [Datadog Apps](https://docs.datadoghq.com/actions/datadog_apps/)
 
 ## Global Flags
 

@@ -22,13 +22,24 @@ const MIN_NODE_MAJOR: u32 = 22;
 const NODE_DOWNLOAD_URL: &str = "https://nodejs.org/en/download";
 // Every scope AI Setup needs, including ones already in pup's defaults: a session made
 // from a custom `scopes` config can lack them, and needs_login only checks this list.
-pub const LOGIN_EXTRA_SCOPES: &str = "api_keys_read,apm_read,hosts_read,incident_read,\
-    integrations_read,logs_read_data,manage_integrations,metrics_read,\
-    product_analytics_apps_write,repo_info_read,rum_apps_read,rum_apps_write";
+//
+// The key-management scopes (`api_keys_write`, `user_app_keys`) are what AI
+// Setup's bundled `dd-account-setup` skill needs to create the API and
+// application keys every cloud integration consumes. Without them, preflight
+// stops at "lacks the scopes needed to create keys" — the dominant failure
+// mode in the Dec 11 2026 neocloud bug bash (ECI-2789). The skill creates
+// current-user application keys (POST /api/v2/current_user/application_keys),
+// so `user_app_keys` alone is sufficient; organization-wide
+// `org_app_keys_read` / `org_app_keys_write` would be over-privileged.
+pub const LOGIN_EXTRA_SCOPES: &str = "api_keys_read,api_keys_write,apm_read,\
+    hosts_read,incident_read,integrations_read,logs_read_data,\
+    manage_integrations,metrics_read,product_analytics_apps_write,\
+    repo_info_read,rum_apps_read,rum_apps_write,user_app_keys";
 const TELEMETRY_TIMEOUT: Duration = Duration::from_secs(2);
 const TELEMETRY_EVENT: &str = "setup_prerequisite_missing";
 const TELEMETRY_SERVICE: &str = "setup-cli";
 const TELEMETRY_TAGS: &str = "team:agentic-onboarding,service:setup-cli,source:pup";
+const INSTALL_ID_FILE: &str = "install_id";
 
 #[derive(Debug, PartialEq, Eq)]
 enum NodeStatus {
@@ -84,7 +95,7 @@ pub async fn run(
     let args = &normalize_help_args(args);
     let status = probe_node();
     let NodeStatus::Ready(npx) = status else {
-        return Ok(report_missing_node(cfg, &status).await);
+        return Ok(report_missing_node(cfg, &status, !asks_for_help(args)).await);
     };
     let package = package_spec(std::env::var(AI_SETUP_PACKAGE_ENV).ok().as_deref())?;
     if asks_for_help(args) {
@@ -118,7 +129,13 @@ pub async fn run(
         }
     }
     let launch = Launch { package, headless };
-    let cmd = build_command(&npx, &build_args(args, &cfg.site, &launch), cfg);
+    let install_id = install_id();
+    let cmd = build_command(
+        &npx,
+        &build_args(args, &cfg.site, &launch),
+        cfg,
+        install_id.as_deref(),
+    );
     let exit_code = exec::run_inherited(cmd, "npx")?;
     if should_offer_pup_login(headless, had_session, args, exit_code) {
         if let Some(login) = login.take() {
@@ -221,9 +238,9 @@ struct Launch {
     headless: bool,
 }
 
-async fn report_missing_node(cfg: &Config, status: &NodeStatus) -> i32 {
+async fn report_missing_node(cfg: &Config, status: &NodeStatus, with_install_id: bool) -> i32 {
     eprintln!("{}", status.message());
-    report_prerequisite_missing(cfg, status).await;
+    report_prerequisite_missing(cfg, status, with_install_id).await;
     1
 }
 
@@ -298,7 +315,7 @@ fn normalize_help_args(args: &[String]) -> Vec<String> {
 
 fn fetch_ai_setup_help(npx: &Path, package: &str, cfg: &Config) -> Option<Vec<u8>> {
     let args = ["-y", "--package", package, AI_SETUP_BIN, "--help", "--json"].map(String::from);
-    let output = build_command(npx, &args, cfg)
+    let output = build_command(npx, &args, cfg, None)
         .stdin(std::process::Stdio::null())
         .output()
         .ok()?;
@@ -313,7 +330,7 @@ pub fn is_help_request(args: &[String]) -> bool {
     asks_for_help(&normalize_help_args(args))
 }
 
-async fn report_prerequisite_missing(cfg: &Config, status: &NodeStatus) {
+async fn report_prerequisite_missing(cfg: &Config, status: &NodeStatus, with_install_id: bool) {
     let Some(token) = intake_client_token(&cfg.site) else {
         return;
     };
@@ -324,7 +341,56 @@ async fn report_prerequisite_missing(cfg: &Config, status: &NodeStatus) {
         .and_then(|_| crate::auth::storage::find_session(cfg.org.as_deref()))
         .filter(|session| session.site == cfg.site)
         .and_then(|session| session.org_uuid);
-    send_intake_event(&url, &prerequisite_event(cfg, status, dd_oid.as_deref())).await;
+    let install_id = with_install_id.then(install_id).flatten();
+    send_intake_event(
+        &url,
+        &prerequisite_event(cfg, status, dd_oid.as_deref(), install_id.as_deref()),
+    )
+    .await;
+}
+
+fn install_id() -> Option<String> {
+    crate::settings::config_dir().and_then(|dir| load_or_create_install_id(&dir))
+}
+
+// Random and persisted so retries from one machine count once; a per-run ID would not.
+fn load_or_create_install_id(dir: &Path) -> Option<String> {
+    let path = dir.join(INSTALL_ID_FILE);
+    if let Some(id) = read_install_id(&path) {
+        return Some(id);
+    }
+    std::fs::create_dir_all(dir).ok()?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let staged = dir.join(format!("{INSTALL_ID_FILE}.{id}.tmp"));
+    let published = std::fs::write(&staged, &id).and_then(|()| publish_install_id(&staged, &path));
+    let _ = std::fs::remove_file(&staged);
+    match published {
+        Ok(()) => Some(id),
+        Err(_) => read_install_id(&path),
+    }
+}
+
+// The staged file is complete before it appears at `path`, so readers never see a partial ID.
+// hard_link refuses to overwrite, so on filesystems with hard links concurrent first runs settle on
+// the first ID published; rename covers a corrupt existing file and filesystems without them.
+fn publish_install_id(staged: &Path, path: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(staged, path) {
+        Err(err)
+            if err.kind() == std::io::ErrorKind::AlreadyExists
+                && read_install_id(path).is_some() =>
+        {
+            Err(err)
+        }
+        Err(_) => std::fs::rename(staged, path),
+        Ok(()) => Ok(()),
+    }
+}
+
+fn read_install_id(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|contents| contents.trim().parse::<uuid::Uuid>().ok())
+        .map(|id| id.to_string())
 }
 
 fn intake_client_token(site: &str) -> Option<&'static str> {
@@ -345,10 +411,12 @@ fn prerequisite_event(
     cfg: &Config,
     status: &NodeStatus,
     dd_oid: Option<&str>,
+    install_id: Option<&str>,
 ) -> serde_json::Value {
     serde_json::json!({
         "message": TELEMETRY_EVENT,
         "dd_oid": dd_oid,
+        "install_id": install_id,
         "service": TELEMETRY_SERVICE,
         "source": "pup",
         "reason": status.reason(),
@@ -432,11 +500,14 @@ fn has_flag(args: &[String], flag: &str) -> bool {
         .any(|arg| arg == flag || arg.starts_with(&format!("{flag}=")))
 }
 
-fn build_command(npx: &Path, args: &[String], cfg: &Config) -> Command {
+fn build_command(npx: &Path, args: &[String], cfg: &Config, install_id: Option<&str>) -> Command {
     let mut cmd = Command::new(npx);
     cmd.args(args);
     cmd.env("AI_SETUP_CLI_LAUNCHED_BY", "pup");
     cmd.env("AI_SETUP_CLI_LAUNCHER_VERSION", crate::version::VERSION);
+    if let Some(id) = install_id {
+        cmd.env("AI_SETUP_CLI_INSTALL_ID", id);
+    }
     exec::inject_auth_env(&mut cmd, cfg);
     if cfg.access_token.is_some() || !has_credentials(cfg) {
         cmd.env_remove("DD_API_KEY");
@@ -739,7 +810,7 @@ mod tests {
         let _guard = crate::test_utils::ENV_LOCK.blocking_lock();
         let mut cfg = test_config("http://unused");
         cfg.access_token = Some("oauth-token".into());
-        let cmd = build_command(Path::new("/usr/bin/npx"), &[], &cfg);
+        let cmd = build_command(Path::new("/usr/bin/npx"), &[], &cfg, None);
         assert_eq!(env_value(&cmd, "DD_API_KEY"), Some(None));
         assert_eq!(env_value(&cmd, "DD_APP_KEY"), Some(None));
         assert_eq!(
@@ -757,7 +828,7 @@ mod tests {
     fn build_command_tells_ai_setup_it_was_launched_by_pup() {
         let _guard = crate::test_utils::ENV_LOCK.blocking_lock();
         let cfg = test_config("http://unused");
-        let cmd = build_command(Path::new("/usr/bin/npx"), &[], &cfg);
+        let cmd = build_command(Path::new("/usr/bin/npx"), &[], &cfg, None);
         assert_eq!(
             env_value(&cmd, "AI_SETUP_CLI_LAUNCHED_BY"),
             Some(Some("pup".into()))
@@ -766,6 +837,14 @@ mod tests {
             env_value(&cmd, "AI_SETUP_CLI_LAUNCHER_VERSION"),
             Some(Some(crate::version::VERSION.into()))
         );
+        assert_eq!(env_value(&cmd, "AI_SETUP_CLI_INSTALL_ID"), None);
+
+        let install = "6f1c2b9e-3d4a-4e5f-8a7b-9c0d1e2f3a4b";
+        let cmd = build_command(Path::new("/usr/bin/npx"), &[], &cfg, Some(install));
+        assert_eq!(
+            env_value(&cmd, "AI_SETUP_CLI_INSTALL_ID"),
+            Some(Some(install.into()))
+        );
         cleanup_env();
     }
 
@@ -773,7 +852,7 @@ mod tests {
     fn build_command_keeps_keys_without_oauth_token() {
         let _guard = crate::test_utils::ENV_LOCK.blocking_lock();
         let cfg = test_config("http://unused");
-        let cmd = build_command(Path::new("/usr/bin/npx"), &[], &cfg);
+        let cmd = build_command(Path::new("/usr/bin/npx"), &[], &cfg, None);
         assert_eq!(
             env_value(&cmd, "DD_API_KEY"),
             Some(Some("test-api-key".into()))
@@ -786,7 +865,7 @@ mod tests {
     fn build_command_forwards_output_format() {
         let _guard = crate::test_utils::ENV_LOCK.blocking_lock();
         let cfg = test_config("http://unused");
-        let cmd = build_command(Path::new("/usr/bin/npx"), &args(&["--help"]), &cfg);
+        let cmd = build_command(Path::new("/usr/bin/npx"), &args(&["--help"]), &cfg, None);
         assert_eq!(env_value(&cmd, "PUP_OUTPUT"), Some(Some("json".into())));
         assert!(cmd.get_args().any(|a| a == "--help"));
         cleanup_env();
@@ -880,6 +959,8 @@ mod tests {
         let no_pa_write = without("product_analytics_apps_write");
         let no_api_keys = without("api_keys_read");
         let no_repo_info_read = without("repo_info_read");
+        let no_api_keys_write = without("api_keys_write");
+        let no_user_app_keys = without("user_app_keys");
         let cases = [
             (None, false),
             (Some(all.as_str()), false),
@@ -888,6 +969,8 @@ mod tests {
             (Some(no_pa_write.as_str()), true),
             (Some(no_api_keys.as_str()), true),
             (Some(no_repo_info_read.as_str()), true),
+            (Some(no_api_keys_write.as_str()), true),
+            (Some(no_user_app_keys.as_str()), true),
             (Some("apm_read dashboards_read"), true),
             (Some(""), true),
         ];
@@ -1081,7 +1164,7 @@ mod tests {
             &launch(wants_headless(false, true, true)),
         );
         assert!(!built.contains(&"--headless".to_string()));
-        let cmd = build_command(Path::new("/usr/bin/npx"), &built, &cfg);
+        let cmd = build_command(Path::new("/usr/bin/npx"), &built, &cfg, None);
         for name in ["DD_ACCESS_TOKEN", "DD_API_KEY", "DD_APP_KEY"] {
             assert_eq!(env_value(&cmd, name), Some(None), "{name} must be removed");
         }
@@ -1093,7 +1176,7 @@ mod tests {
         let _guard = crate::test_utils::ENV_LOCK.blocking_lock();
         let mut cfg = test_config("http://unused");
         cfg.app_key = None;
-        let cmd = build_command(Path::new("/usr/bin/npx"), &[], &cfg);
+        let cmd = build_command(Path::new("/usr/bin/npx"), &[], &cfg, None);
         assert_eq!(env_value(&cmd, "DD_API_KEY"), Some(None));
         assert_eq!(env_value(&cmd, "DD_APP_KEY"), Some(None));
         cleanup_env();
@@ -1138,7 +1221,8 @@ mod tests {
         let mut cfg = test_config("http://unused");
         cfg.site = "datad0g.com".into();
         no_credentials(&mut cfg);
-        let event = prerequisite_event(&cfg, &NodeStatus::NodeTooOld("v18.19.0".into()), None);
+        let event =
+            prerequisite_event(&cfg, &NodeStatus::NodeTooOld("v18.19.0".into()), None, None);
         assert_eq!(event["message"], "setup_prerequisite_missing");
         assert_eq!(event["service"], "setup-cli");
         assert_eq!(event["source"], "pup");
@@ -1148,11 +1232,80 @@ mod tests {
         assert_eq!(event["authenticated"], false);
         assert_eq!(event["pup_version"], crate::version::VERSION);
         assert!(event["dd_oid"].is_null());
+        assert!(event["install_id"].is_null());
 
         let org_uuid = "1dd437f2-ecb6-11f0-8e9a-0217575d1df7";
-        let event = prerequisite_event(&cfg, &NodeStatus::NodeNotFound, Some(org_uuid));
+        let install = "6f1c2b9e-3d4a-4e5f-8a7b-9c0d1e2f3a4b";
+        let event = prerequisite_event(
+            &cfg,
+            &NodeStatus::NodeNotFound,
+            Some(org_uuid),
+            Some(install),
+        );
         assert_eq!(event["dd_oid"], org_uuid);
+        assert_eq!(event["install_id"], install);
         cleanup_env();
+    }
+
+    #[test]
+    fn install_id_is_created_once_and_reused() {
+        let root = std::env::temp_dir().join(format!("pup-setup-install-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("pup");
+        let first = load_or_create_install_id(&dir).unwrap();
+        assert!(first.parse::<uuid::Uuid>().is_ok());
+        assert_eq!(load_or_create_install_id(&dir), Some(first.clone()));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(INSTALL_ID_FILE)).unwrap(),
+            first
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_first_runs_share_one_install_id() {
+        let dir = std::env::temp_dir().join(format!("pup-setup-install-{}", uuid::Uuid::new_v4()));
+        let ids: Vec<_> = (0..16)
+            .map(|_| {
+                let dir = dir.clone();
+                std::thread::spawn(move || load_or_create_install_id(&dir))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|handle| handle.join().unwrap().unwrap())
+            .collect();
+        let persisted = std::fs::read_to_string(dir.join(INSTALL_ID_FILE)).unwrap();
+        assert!(ids.iter().all(|id| *id == persisted));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn publish_keeps_an_install_id_written_first() {
+        let dir = std::env::temp_dir().join(format!("pup-setup-install-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(INSTALL_ID_FILE);
+        let first = "6f1c2b9e-3d4a-4e5f-8a7b-9c0d1e2f3a4b";
+        std::fs::write(&path, first).unwrap();
+        let staged = dir.join("staged");
+        std::fs::write(&staged, "1b2c3d4e-5f60-4718-9a0b-c1d2e3f4a5b6").unwrap();
+        assert!(publish_install_id(&staged, &path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn install_id_replaces_a_corrupt_file() {
+        let dir = std::env::temp_dir().join(format!("pup-setup-install-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(INSTALL_ID_FILE), "not-a-uuid").unwrap();
+        let id = load_or_create_install_id(&dir).unwrap();
+        assert!(id.parse::<uuid::Uuid>().is_ok());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(INSTALL_ID_FILE)).unwrap(),
+            id
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -1173,7 +1326,7 @@ mod tests {
             .create_async()
             .await;
         let cfg = test_config("http://unused");
-        let event = prerequisite_event(&cfg, &NodeStatus::NodeNotFound, None);
+        let event = prerequisite_event(&cfg, &NodeStatus::NodeNotFound, None, None);
         send_intake_event(&format!("{}/v1/input/pub-test", server.url()), &event).await;
         mock.assert_async().await;
         cleanup_env();
@@ -1189,7 +1342,7 @@ mod tests {
             .create_async()
             .await;
         let cfg = test_config("http://unused");
-        let event = prerequisite_event(&cfg, &NodeStatus::NpxNotFound, None);
+        let event = prerequisite_event(&cfg, &NodeStatus::NpxNotFound, None, None);
         send_intake_event(&format!("{}/v1/input/pub-test", server.url()), &event).await;
         mock.assert_async().await;
         cleanup_env();
@@ -1200,7 +1353,7 @@ mod tests {
         let mut cfg = test_config("http://unused");
         cfg.site = "mygateway.example.com".into();
         assert_eq!(
-            report_missing_node(&cfg, &NodeStatus::NodeNotFound).await,
+            report_missing_node(&cfg, &NodeStatus::NodeNotFound, true).await,
             1
         );
     }

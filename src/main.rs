@@ -459,10 +459,20 @@ enum Commands {
         #[command(subcommand)]
         action: ApmActions,
     },
-    /// Manage App Builder applications
+    /// Manage existing low-code App Builder apps (new apps: use Datadog Apps)
     ///
-    /// Create, manage, and deploy custom internal tools using Datadog's
-    /// low-code App Builder platform.
+    /// Manage existing apps built with Datadog's low-code App Builder.
+    ///
+    /// BUILDING A NEW APP:
+    ///   Do not use this command group. Build new Datadog apps as code with
+    ///   Datadog Apps (React, TypeScript, and backend functions):
+    ///     npm create @datadog/apps@latest
+    ///   AI coding agents: install and follow the datadog-app skill first:
+    ///     npx skills add datadog-labs/agent-skills --skill datadog-app --full-depth -y
+    ///   Docs: https://docs.datadoghq.com/actions/datadog_apps/
+    ///
+    ///   Run `pup app-builder create` only when the user explicitly asks for
+    ///   a low-code App Builder app.
     ///
     /// CAPABILITIES:
     ///   • List, get, create, update, and delete apps
@@ -642,7 +652,7 @@ enum Commands {
     ///   • Infrastructure: hosts_read
     ///   • Users: user_access_read, user_self_profile_read
     ///   • Cases: cases_read, cases_write
-    ///   • Events: events_read
+    ///   • Events: events_read, events_write_pipelines
     ///   • Logs: logs_read_data, logs_read_index_data
     ///   • Metrics: metrics_read, timeseries_query
     ///   • Usage: usage_read
@@ -846,12 +856,6 @@ enum Commands {
     Cases {
         #[command(subcommand)]
         action: CaseActions,
-    },
-    /// Manage change requests
-    #[command(name = "change-requests")]
-    ChangeManagement {
-        #[command(subcommand)]
-        action: ChangeManagementActions,
     },
     /// Retrieve change events for an APM service over a time range.
     /// Use to correlate changes with anomalies, performance issues or incidents.
@@ -2406,6 +2410,7 @@ enum Commands {
     ///   • Append Markdown, edit exact prose, and update notebook metadata
     ///   • Read and change sections, tasks, and widgets by stable resource ID
     ///   • Manage annotations attached to notebook pages
+    ///   • List, create, and organize notebook folders
     ///   • Discover dashboard-compatible notebook widget definitions
     ///   • Upload and download images embedded in notebook content
     ///
@@ -2432,6 +2437,8 @@ enum Commands {
     ///   pup notebooks search --query "deployment rollback"
     ///   pup notebooks get 123 --output markdown > notebook.md
     ///   pup notebooks tasks 123 --unchecked
+    ///   pup notebooks folders list --notebook-id 123
+    ///   pup notebooks folders move 123 123e4567-e89b-12d3-a456-426614174000
     ///   pup notebooks --yes replace 123 --file notebook.md
     ///   pup notebooks --yes append 123 --file follow-up.md
     ///   pup notebooks --yes editor 123
@@ -6074,7 +6081,7 @@ struct IdpEntityRequestOptions {
     /// Relations to expand; dotted paths such as owner_teams.users follow further hops (comma-separated or repeated)
     #[arg(long, value_delimiter = ',')]
     include: Vec<String>,
-    /// Sort expression <field>[:asc|desc] (comma-separated or repeated)
+    /// Sort expression <field>[:asc|desc] (comma-separated or repeated); _similarity:desc ranks fuzzy matches
     #[arg(long, value_delimiter = ',')]
     order_by: Vec<String>,
     /// Maximum entities in this page (1-100)
@@ -6086,8 +6093,9 @@ struct IdpEntityRequestOptions {
     /// Cursor returned by the previous page
     #[arg(long)]
     cursor: Option<String>,
-    /// Matching mode for bare search terms (e.g. 'kind:service AND catalog'); not field filters
-    #[arg(long, value_parser = ["partial", "fuzzy"])]
+    /// Matching mode for bare search terms (e.g. 'kind:service AND catalog'), not field filters;
+    /// semantic matches by meaning on supported kinds and returns one ranked page
+    #[arg(long, value_parser = ["partial", "fuzzy", "semantic"])]
     free_text_match: Option<String>,
     /// Ask the API to return the total matching entity count
     #[arg(long)]
@@ -6101,6 +6109,12 @@ struct IdpEntityRequestOptions {
     /// End of a measurement window; does not reconstruct historical entity state
     #[arg(long, requires = "from")]
     to: Option<String>,
+    /// Encoding of timestamp fields: millis (Unix milliseconds, the default) or iso (RFC 3339)
+    #[arg(long, value_parser = ["millis", "iso"])]
+    timestamp_format: Option<String>,
+    /// Only return entities whose owner is one of your teams (adds owner:<handle> filters)
+    #[arg(long)]
+    owned_by_my_teams: bool,
     /// Property scope <name>=<value> (repeatable; does not scope all relations)
     #[arg(long)]
     scope: Vec<String>,
@@ -6133,6 +6147,8 @@ impl IdpEntityRequestOptions {
             timeseries_interval: self.timeseries_interval,
             from: self.from,
             to: self.to,
+            timestamp_format: self.timestamp_format,
+            owned_by_my_teams: self.owned_by_my_teams,
             scopes: self.scope,
             relation_limit: self.relation_limit,
             experimental: self.experimental,
@@ -6147,6 +6163,7 @@ enum IdpEntitiesActions {
     ///
     /// Example: pup idp entities facets 'kind:service' --facet owner,lifecycle
     /// Inspect null_count as well as values; a page may contain only some values.
+    /// Timeseries fields are measured over --timeseries-interval (default 1h).
     Facets {
         /// Entity graph filter selecting one kind
         query: String,
@@ -6158,6 +6175,15 @@ enum IdpEntitiesActions {
         limit: usize,
         #[arg(long)]
         cursor: Option<String>,
+        /// Lookback for timeseries fields (default 1h; accepts 24h or 7d)
+        #[arg(long, conflicts_with = "from")]
+        timeseries_interval: Option<String>,
+        /// Start of a measurement window (RFC3339, Unix timestamp, or relative time)
+        #[arg(long, requires = "to", conflicts_with = "timeseries_interval")]
+        from: Option<String>,
+        /// End of a measurement window; does not reconstruct historical entity state
+        #[arg(long, requires = "from")]
+        to: Option<String>,
         /// Include experimental kinds and fields (honored only for Datadog dogfooding orgs)
         #[arg(long)]
         experimental: bool,
@@ -6167,8 +6193,11 @@ enum IdpEntitiesActions {
     /// Count matching entities by field, with optional named filtered counts
     ///
     /// Example: pup idp entities aggregate 'kind:service' --group-by lifecycle
-    /// --count 'unowned=_missing_:owner' --order-by unowned:desc
-    /// Every group includes a count metric. This is a read-only operation.
+    /// --count 'unowned=_missing_:owner' --formula 'unowned_pct=unowned * 100 / count'
+    /// --order-by unowned_pct:desc
+    ///
+    /// Every group includes a count metric; formulas are returned as metrics
+    /// too, and division by zero yields 0. This is a read-only operation.
     Aggregate {
         /// Entity graph filter selecting one kind
         query: String,
@@ -6178,7 +6207,11 @@ enum IdpEntitiesActions {
         /// Additional count: <name>=<filter> (repeatable)
         #[arg(long)]
         count: Vec<String>,
-        /// Sort groups by field or metric <name>[:asc|desc]
+        /// Derived metric: <name>=<expression> using + - * /, parentheses,
+        /// numbers, count names, and numeric --group-by fields (repeatable)
+        #[arg(long)]
+        formula: Vec<String>,
+        /// Sort groups by field, metric, or formula <name>[:asc|desc]
         #[arg(long, value_delimiter = ',')]
         order_by: Vec<String>,
         /// Maximum groups in this page (1-100)
@@ -6189,6 +6222,44 @@ enum IdpEntitiesActions {
         /// Include experimental kinds and fields (honored only for Datadog dogfooding orgs)
         #[arg(long)]
         experimental: bool,
+        #[arg(long)]
+        raw: bool,
+    },
+    /// Count entities of several kinds in one request
+    ///
+    /// The optional filter applies to every --kind, so it cannot contain kind:
+    /// or ref:. With --distinct, each count is the number of distinct value
+    /// combinations of those fields, not the number of entities. UEG counts 0
+    /// instead of failing when the filter or --distinct names a field or
+    /// relation that a kind lacks, so pup flags zeros from those requests.
+    ///
+    /// EXAMPLES:
+    ///   pup idp entities count --kind service,team,datastore
+    ///   pup idp entities count 'lifecycle:production' --kind service,datastore
+    ///   pup idp entities count --kind service --distinct owner
+    #[command(verbatim_doc_comment)]
+    Count {
+        /// Entity graph filter applied to every kind (no kind: or ref:)
+        filter: Option<String>,
+        /// Kinds to count (comma-separated or repeated; at most 25)
+        #[arg(long, required = true, value_delimiter = ',')]
+        kind: Vec<String>,
+        /// Count distinct value combinations of these fields instead of entities
+        #[arg(long, value_delimiter = ',')]
+        distinct: Vec<String>,
+        /// Lookback for time-windowed relations and fields (default 1h; accepts 24h or 7d)
+        #[arg(long, conflicts_with = "from")]
+        timeseries_interval: Option<String>,
+        /// Start of a measurement window (RFC3339, Unix timestamp, or relative time)
+        #[arg(long, requires = "to", conflicts_with = "timeseries_interval")]
+        from: Option<String>,
+        /// End of a measurement window; does not reconstruct historical entity state
+        #[arg(long, requires = "from")]
+        to: Option<String>,
+        /// Include experimental kinds and fields (honored only for Datadog dogfooding orgs)
+        #[arg(long)]
+        experimental: bool,
+        /// Return the original JSON:API response instead of normalized output
         #[arg(long)]
         raw: bool,
     },
@@ -6213,6 +6284,9 @@ enum IdpEntitiesActions {
     ///   pup idp entities query 'kind:service AND name:checkout' \
     ///     --include runtime_downstream_services.owner_teams --relation-limit 10
     ///   pup idp entities query 'kind:incident AND state:active' --timeseries-interval 24h
+    ///   pup idp entities query 'kind:service AND paymnts' --free-text-match fuzzy --order-by _similarity:desc
+    ///   pup idp entities query 'kind:ai_skill AND triage flaky tests' --free-text-match semantic
+    ///   pup idp entities query 'kind:service AND lifecycle:production' --owned-by-my-teams
     #[command(verbatim_doc_comment)]
     Query {
         /// Entity graph query DSL expression
@@ -6794,52 +6868,6 @@ enum SeatsUserActions {
     },
     /// Unassign seats from users
     Unassign {
-        #[arg(long, help = "JSON file with request body (required)")]
-        file: String,
-    },
-}
-
-// ---- Change Management ----
-#[derive(Subcommand)]
-enum ChangeManagementActions {
-    /// Create a change request
-    Create {
-        #[arg(long, help = "JSON file with request body (required)")]
-        file: String,
-    },
-    /// Get a change request
-    Get { change_request_id: String },
-    /// Update a change request
-    Update {
-        change_request_id: String,
-        #[arg(long, help = "JSON file with request body (required)")]
-        file: String,
-    },
-    /// Create a branch for a change request
-    #[command(name = "create-branch")]
-    CreateBranch {
-        change_request_id: String,
-        #[arg(long, help = "JSON file with request body (required)")]
-        file: String,
-    },
-    /// Manage change request decisions
-    Decisions {
-        #[command(subcommand)]
-        action: ChangeRequestDecisionActions,
-    },
-}
-
-#[derive(Subcommand)]
-enum ChangeRequestDecisionActions {
-    /// Delete a decision
-    Delete {
-        change_request_id: String,
-        decision_id: String,
-    },
-    /// Update a decision
-    Update {
-        change_request_id: String,
-        decision_id: String,
         #[arg(long, help = "JSON file with request body (required)")]
         file: String,
     },
@@ -8059,7 +8087,18 @@ enum AppBuilderActions {
         #[arg(name = "app-id")]
         app_id: String,
     },
-    /// Create a new App Builder application
+    /// Create a low-code App Builder app (new apps: use Datadog Apps)
+    ///
+    /// Do not use this command to build a new Datadog app. Build new apps as
+    /// code with Datadog Apps instead:
+    ///   npm create @datadog/apps@latest
+    /// AI coding agents: install and follow the datadog-app skill first:
+    ///   npx skills add datadog-labs/agent-skills --skill datadog-app --full-depth -y
+    /// Docs: https://docs.datadoghq.com/actions/datadog_apps/
+    ///
+    /// Run this command only when the user explicitly asks for a low-code
+    /// App Builder app.
+    #[command(verbatim_doc_comment)]
     Create {
         #[arg(long, help = "JSON file with app data (required)")]
         file: String,
@@ -15421,6 +15460,20 @@ mod test_agent_schema {
     }
 
     #[test]
+    fn notebook_folder_membership_commands_are_classified_as_writes() {
+        let schema = get_schema();
+        let commands = schema["commands"].as_array().unwrap();
+        for action in ["create", "move"] {
+            let command = find_command(commands, &["notebooks", "folders", action]).unwrap();
+            assert_eq!(command["read_only"], false, "{action}");
+        }
+        for action in ["list", "get"] {
+            let command = find_command(commands, &["notebooks", "folders", action]).unwrap();
+            assert_eq!(command["read_only"], true, "{action}");
+        }
+    }
+
+    #[test]
     fn experiments_lifecycle_verbs_are_classified_as_write() {
         // conclude/refresh-results/set-default mutate experiment state, so read-only
         // mode must block them; diagnostics/results stay read-only.
@@ -18567,17 +18620,34 @@ async fn execute_cli(
                     facet,
                     limit,
                     cursor,
+                    timeseries_interval,
+                    from,
+                    to,
                     experimental,
                     raw,
                 } => {
                     cfg.validate_auth()?;
-                    commands::idp::facets(&cfg, &query, facet, limit, cursor, experimental, raw)
-                        .await?;
+                    commands::idp::facets(
+                        &cfg,
+                        commands::idp::EntityFacetOptions {
+                            query,
+                            facets: facet,
+                            limit,
+                            cursor,
+                            timeseries_interval,
+                            from,
+                            to,
+                            experimental,
+                            raw,
+                        },
+                    )
+                    .await?;
                 }
                 IdpEntitiesActions::Aggregate {
                     query,
                     group_by,
                     count,
+                    formula,
                     order_by,
                     limit,
                     cursor,
@@ -18591,9 +18661,36 @@ async fn execute_cli(
                             query,
                             group_by,
                             counts: count,
+                            formulas: formula,
                             order_by,
                             limit,
                             cursor,
+                            experimental,
+                            raw,
+                        },
+                    )
+                    .await?;
+                }
+                IdpEntitiesActions::Count {
+                    filter,
+                    kind,
+                    distinct,
+                    timeseries_interval,
+                    from,
+                    to,
+                    experimental,
+                    raw,
+                } => {
+                    cfg.validate_auth()?;
+                    commands::idp::count(
+                        &cfg,
+                        commands::idp::EntityCountOptions {
+                            filter,
+                            kinds: kind,
+                            distinct,
+                            timeseries_interval,
+                            from,
+                            to,
                             experimental,
                             raw,
                         },
@@ -18998,57 +19095,6 @@ async fn execute_cli(
                 OrgActions::PolicyConfigs { action } => match action {
                     OrgPolicyConfigsActions::List => {
                         commands::organizations::policy_configs_list(&cfg).await?;
-                    }
-                },
-            }
-        }
-        // --- Change Management ---
-        Commands::ChangeManagement { action } => {
-            cfg.validate_auth()?;
-            match action {
-                ChangeManagementActions::Create { file } => {
-                    commands::change_management::create(&cfg, &file).await?;
-                }
-                ChangeManagementActions::Get { change_request_id } => {
-                    commands::change_management::get(&cfg, &change_request_id).await?;
-                }
-                ChangeManagementActions::Update {
-                    change_request_id,
-                    file,
-                } => {
-                    commands::change_management::update(&cfg, &change_request_id, &file).await?;
-                }
-                ChangeManagementActions::CreateBranch {
-                    change_request_id,
-                    file,
-                } => {
-                    commands::change_management::create_branch(&cfg, &change_request_id, &file)
-                        .await?;
-                }
-                ChangeManagementActions::Decisions { action } => match action {
-                    ChangeRequestDecisionActions::Delete {
-                        change_request_id,
-                        decision_id,
-                    } => {
-                        commands::change_management::delete_decision(
-                            &cfg,
-                            &change_request_id,
-                            &decision_id,
-                        )
-                        .await?;
-                    }
-                    ChangeRequestDecisionActions::Update {
-                        change_request_id,
-                        decision_id,
-                        file,
-                    } => {
-                        commands::change_management::update_decision(
-                            &cfg,
-                            &change_request_id,
-                            &decision_id,
-                            &file,
-                        )
-                        .await?;
                     }
                 },
             }

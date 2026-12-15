@@ -36,6 +36,24 @@ kind:service AND _missing_:owner
 
 Only use comparison, wildcard, missing, or negation syntax when the described field advertises a compatible operator and type.
 
+## Your teams' entities
+
+`--owned-by-my-teams` looks up the teams the authenticated user belongs to and
+adds `AND (owner:"<handle>" OR ...)` to the query, so there is no need to guess
+team handles:
+
+```bash
+pup --read-only idp entities list --filter-kind service --owned-by-my-teams \
+  --field name,owner,lifecycle,tier --limit 100 --max-results 500
+```
+
+`query.owner_teams` lists the handles used, and `next_request.args` carries the
+expanded filter, so every page covers the same teams. It matches the `owner`
+field only, not `team` or `additional_owners`. Pup stops with an error instead
+of returning an empty result when the user belongs to no teams, the kind has no
+`owner` field, or the kind's schema cannot be loaded to check for one. The team
+lookup needs the `teams_read` permission.
+
 ## Relation filters and traversal
 
 Relation names are schema-defined, not inferred from English. Describe the kind, then use the exact relation name:
@@ -78,6 +96,32 @@ pup --read-only idp entities query \
 
 Simple identifiers can remain bare: `owner:payments`.
 
+## Free-text matching
+
+A bare term such as `catalog` in `kind:service AND catalog` matches the kind's
+searchable fields. `--free-text-match` sets how:
+
+| Mode | Matches | Results |
+| --- | --- | --- |
+| `partial` | Substrings | Every match, pageable |
+| `fuzzy` | Close spellings, tolerating typos | Every match, pageable; `--order-by _similarity:desc` puts the closest first |
+| `semantic` | Meaning, on kinds with a semantic index such as `ai_skill` | Only the closest matches, ranked by relevance |
+
+`_similarity` is a sort key, not a field. It ranks the fuzzy match scores of
+bare terms and phrases, so Pup requires `--free-text-match fuzzy` and a bare
+term such as `paymnts`. UEG also scores `*paymnts*`, but not field values,
+negated terms, or other wildcards, and fails the request when no scored term
+remains.
+
+Semantic matching returns one page: `--limit` (up to 100) sets how many of the
+closest matches come back, and no cursor follows, so Pup rejects `--cursor`,
+`--max-results`, and `--order-by` with it. Do not count or inventory with it.
+Combine its bare terms only with `AND` and the fields the kind allows for
+semantic filtering, such as `team` for `ai_skill`; `OR`, `NOT`, `ref:`, and
+other fields fail. UEG enables semantic matching per organization. When it is
+off, or the kind has no semantic index, the query fails with a 400 that says
+so; use `fuzzy` or `partial` instead.
+
 ## Query controls
 
 | Flag | Meaning |
@@ -93,10 +137,12 @@ Simple identifiers can remain bare: `owner:payments`.
 | `--relation-limit 25` | Client-side output sample cap per relationship and depth, 1–500; default 25; does not limit backend expansion |
 | `--timeseries-interval 24h` | Lookback for calculated time-window fields; default 1h |
 | `--from <time> --to <time>` | Explicit measurement window; conflicts with relative lookback; accepts RFC3339, Unix timestamps, or Pup relative times |
+| `--timestamp-format iso` | Return timestamp fields as RFC 3339 UTC strings instead of Unix milliseconds (`millis`, the default) |
+| `--owned-by-my-teams` | Keep entities whose `owner` is one of the user's teams; see [your teams' entities](#your-teams-entities) |
 | `--scope env=prod` | Scope supported properties of the result kind; repeatable; discover names in field scopes |
 | `--include-total-count` | Request a total when the backend can provide one |
 | `--free-text-match partial` | Mode for bare terms such as `kind:service AND catalog`; does not change field filters |
-| `--experimental` | Include kinds, fields, and relations UEG marks experimental; honored only in Datadog dogfooding organizations; also on `kinds describe`, `facets`, and `aggregate` |
+| `--experimental` | Include kinds, fields, and relations UEG marks experimental; honored only in Datadog dogfooding organizations; also on `kinds describe`, `facets`, `aggregate`, and `count` |
 | `--raw` | Original JSON:API response; prefer normalized output for reasoning |
 
 Request only the fields and relations needed to answer the question. Start with `--limit 25`; widen only after the query is proven useful.
@@ -136,13 +182,16 @@ When `page.truncated` is true and the user needs complete coverage, repeat the i
 
 For entity queries, `next_request.args` is a complete argument array after the
 `pup` executable. Run it as argv without shell interpolation. It preserves the
-effective projections, ordering, matching mode, measurement window, scopes,
-org profile, and cursor. Keep the same authentication, `DD_SITE`, and config environment;
+effective projections, ordering, matching mode, timestamp format, measurement
+window, scopes, org profile, and cursor. With `--owned-by-my-teams`, it carries
+the expanded owner filter instead of the flag. Keep the same authentication, `DD_SITE`, and config environment;
 credentials are never embedded in the arguments. The query echo records absolute
 times as Unix milliseconds.
 
 Entity query output also reports `page.pages_fetched` and `page.stop_reason`:
-`end_of_results`, `page_limit` (manual mode), or `result_limit` (automatic mode).
+`end_of_results`, `page_limit` (manual mode), `result_limit` (automatic mode),
+or `ranked_results` (semantic matching: the closest matches only, never a
+complete inventory).
 `--max-results` bounds entities across requests; `--limit` remains the maximum
 size of each request. Pup reduces the last page size to fit the remaining budget
 without discarding rows. A final empty page is valid. Repeated cursors, empty
@@ -172,6 +221,10 @@ Use `--scope` only for schema-declared scopes on the result kind's properties.
 See [measurement limitations](footguns.md#time-windows-change-meaning) before
 combining scopes, time windows, and runtime edges.
 
+Timestamp fields such as `deployment_deployed_at`, including those of related
+entities, return Unix milliseconds by default. Add `--timestamp-format iso` for RFC 3339
+UTC strings; `next_request.args` keeps the choice.
+
 Treat `null` or a missing field as unknown/not returned. Only report zero, false, healthy, or no findings when the API explicitly returned evidence for that claim.
 
 ## Output modes
@@ -182,17 +235,38 @@ Normalized JSON is the reasoning contract. In JSON output it is the envelope's `
 
 `entities facets QUERY --facet field` and `entities aggregate QUERY --group-by
 field` reuse the same result-kind DSL. Both accept `--limit`, `--cursor`, and
-`--raw`. Aggregate also accepts `--count 'name=filter'` and `--order-by name:desc`.
-Its built-in `count` is the total within each group; additional counts use the
-main query plus their filter. These commands are read-only, including the
-aggregate endpoint's POST. Their normalized `results` retain the API's facet or
-group/metric attributes.
+`--raw`. Aggregate also accepts `--count 'name=filter'`, `--formula
+'name=expression'`, and `--order-by name:desc`. Its built-in `count` is the
+total within each group; additional counts use the main query plus their
+filter. These commands are read-only, including the aggregate endpoint's POST.
+Their normalized `results` retain the API's facet or group/metric attributes.
+
+A formula combines count names, numbers, and numeric `--group-by` fields with
+`+ - * /` and parentheses, for example `--formula 'unowned_pct=unowned * 100 /
+count'`. Its value is returned as another entry in each group's `metrics`, and
+`--order-by` can sort by it. A formula cannot reference another formula. A
+division by zero returns 0, so check the denominator before reporting a 0
+ratio. Count and formula names use letters, digits, and underscores, do not
+start with a digit, and have at most 64 characters.
+
+`entities count [FILTER] --kind a,b` counts several kinds in one request. The
+filter applies to every kind, so it has no `kind:` or `ref:`; omit it to count
+all entities of each kind. With `--distinct field`, each count is the number of
+distinct value combinations of those fields, not the number of entities, and a
+missing value counts as one combination. UEG
+counts 0 instead of failing when the filter or `--distinct` names a field or
+relation that a kind lacks, so `warnings` flags each zero from a filtered or
+distinct count; confirm the field with `kinds describe` before reporting it.
+`count` accepts `--timeseries-interval` (default 1h) or `--from/--to`.
 
 Facet providers may ignore server pagination. Normalized facets cap displayed
 values using `--limit` and report `values_returned` and `values_truncated` per
 facet. `page.truncated` includes this local sampling. A cursor cannot recover
 locally omitted values: use `--raw` to inspect all values returned by the API,
 or `aggregate --group-by <field>` for pageable value/count groups. Neither shape
-proves that a provider returned its entire possible value vocabulary. Summary
-commands do not expose time/scope controls; use fields whose default semantics
-answer the question.
+proves that a provider returned its entire possible value vocabulary.
+
+Facets measure window-dependent fields such as `service_health_status` or
+`requests_per_second` over `--timeseries-interval` (default 1h) or `--from/--to`;
+UEG rejects those fields without a window. Aggregate does not expose time or
+scope controls; use fields whose default semantics answer the question.

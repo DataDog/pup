@@ -22,9 +22,19 @@ const MIN_NODE_MAJOR: u32 = 22;
 const NODE_DOWNLOAD_URL: &str = "https://nodejs.org/en/download";
 // Every scope AI Setup needs, including ones already in pup's defaults: a session made
 // from a custom `scopes` config can lack them, and needs_login only checks this list.
-pub const LOGIN_EXTRA_SCOPES: &str = "api_keys_read,apm_read,hosts_read,incident_read,\
-    integrations_read,logs_read_data,manage_integrations,metrics_read,\
-    product_analytics_apps_write,repo_info_read,rum_apps_read,rum_apps_write";
+//
+// The key-management scopes (`api_keys_write`, `user_app_keys`) are what AI
+// Setup's bundled `dd-account-setup` skill needs to create the API and
+// application keys every cloud integration consumes. Without them, preflight
+// stops at "lacks the scopes needed to create keys" — the dominant failure
+// mode in the Dec 11 2026 neocloud bug bash (ECI-2789). The skill creates
+// current-user application keys (POST /api/v2/current_user/application_keys),
+// so `user_app_keys` alone is sufficient; organization-wide
+// `org_app_keys_read` / `org_app_keys_write` would be over-privileged.
+pub const LOGIN_EXTRA_SCOPES: &str = "api_keys_read,api_keys_write,apm_read,\
+    hosts_read,incident_read,integrations_read,logs_read_data,\
+    manage_integrations,metrics_read,product_analytics_apps_write,\
+    repo_info_read,rum_apps_read,rum_apps_write,user_app_keys";
 const TELEMETRY_TIMEOUT: Duration = Duration::from_secs(2);
 const TELEMETRY_EVENT: &str = "setup_prerequisite_missing";
 const TELEMETRY_SERVICE: &str = "setup-cli";
@@ -880,6 +890,8 @@ mod tests {
         let no_pa_write = without("product_analytics_apps_write");
         let no_api_keys = without("api_keys_read");
         let no_repo_info_read = without("repo_info_read");
+        let no_api_keys_write = without("api_keys_write");
+        let no_user_app_keys = without("user_app_keys");
         let cases = [
             (None, false),
             (Some(all.as_str()), false),
@@ -888,6 +900,8 @@ mod tests {
             (Some(no_pa_write.as_str()), true),
             (Some(no_api_keys.as_str()), true),
             (Some(no_repo_info_read.as_str()), true),
+            (Some(no_api_keys_write.as_str()), true),
+            (Some(no_user_app_keys.as_str()), true),
             (Some("apm_read dashboards_read"), true),
             (Some(""), true),
         ];

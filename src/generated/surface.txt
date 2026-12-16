@@ -16,6 +16,12 @@ authn-mappings.delete
 authn-mappings.get
 authn-mappings.list
 authn-mappings.update
+datasets
+datasets.create
+datasets.delete
+datasets.get
+datasets.list
+datasets.update
 datastores
 datastores.create
 datastores.delete

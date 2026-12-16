@@ -98,6 +98,31 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["user_access_manage"],
     },
     RequiredPermission {
+        command: "datasets create",
+        operator: Some(Operator::Or),
+        permissions: &["user_access_manage"],
+    },
+    RequiredPermission {
+        command: "datasets delete",
+        operator: Some(Operator::Or),
+        permissions: &["user_access_manage"],
+    },
+    RequiredPermission {
+        command: "datasets get",
+        operator: Some(Operator::Open),
+        permissions: &[],
+    },
+    RequiredPermission {
+        command: "datasets list",
+        operator: Some(Operator::Or),
+        permissions: &["user_access_read"],
+    },
+    RequiredPermission {
+        command: "datasets update",
+        operator: Some(Operator::Or),
+        permissions: &["user_access_manage"],
+    },
+    RequiredPermission {
         command: "datastores create",
         operator: Some(Operator::Or),
         permissions: &["apps_datastore_manage"],

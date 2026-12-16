@@ -2756,10 +2756,12 @@ enum Commands {
         #[command(subcommand)]
         action: RunbookActions,
     },
-    /// Manage saved widgets (CCM, logs, CSV, and product analytics reports)
+    /// Manage saved report widgets (CCM, logs, CSV, and product analytics)
     ///
     /// List, get, create, update, and delete saved reporting widgets scoped
-    /// to an experience type.
+    /// to an experience type. These are standalone report widgets, not the
+    /// widgets on dashboards or notebooks. To find widgets on dashboards and
+    /// notebooks, use `pup widgets search`.
     ///
     /// EXPERIENCE TYPES:
     ///   ccm_reports            Cloud Cost Management report widgets
@@ -2768,7 +2770,7 @@ enum Commands {
     ///   product_analytics      Product analytics widgets
     ///
     /// COMMANDS:
-    ///   list    <experience-type>                  Search and list widgets
+    ///   list    <experience-type>                  List saved widgets
     ///   get     <experience-type> <widget-uuid>    Get widget details
     ///   create  <experience-type> --file w.json    Create a widget
     ///   update  <experience-type> <widget-uuid> --file w.json  Update a widget
@@ -3302,6 +3304,46 @@ enum Commands {
     },
     /// Print version information
     Version,
+    /// Search widgets across the org's dashboards and notebooks
+    ///
+    /// Finds existing widgets on dashboards and notebooks, with their full
+    /// definitions (queries, formulas, filters) and the dashboard or notebook
+    /// they belong to. Results are ranked by relevance and usage.
+    ///
+    /// For saved report widgets (CCM, logs, CSV, product analytics), use
+    /// `pup saved-widgets`. To edit the widgets of one dashboard, use
+    /// `pup dashboards widgets`.
+    ///
+    /// COMMANDS:
+    ///   search <query>    Search widgets by keywords
+    ///
+    /// QUERY TIPS:
+    ///   • Use 2-4 keywords, e.g. "checkout error rate" or "log ingestion".
+    ///   • Use OR for synonyms: "latency OR duration".
+    ///   • Metric names are split into words: search "cpu user", not "system.cpu.user".
+    ///
+    /// OUTPUT:
+    ///   data[].attributes.widget_definition   The widget definition
+    ///   data[].meta.parent_type, parent_id    The dashboard or notebook it is on
+    ///   data[].meta.context                   Dashboard and group names
+    ///   data[].meta.usage_count               Usage signal used in ranking
+    ///   meta.total                            Total number of matches
+    ///
+    /// EXAMPLES:
+    ///   pup widgets search "log ingestion"
+    ///   pup widgets search "checkout error rate" --limit 5
+    ///   pup widgets search redis --source-type integration
+    ///   pup widgets search latency --parent-type dashboard --parent-id abc-def-ghi
+    ///
+    /// AUTHENTICATION:
+    ///   Requires either OAuth2 authentication (pup auth login) or API keys
+    ///   (DD_API_KEY and DD_APP_KEY environment variables). Needs the
+    ///   dashboards_read permission.
+    #[command(verbatim_doc_comment)]
+    Widgets {
+        #[command(subcommand)]
+        action: WidgetSearchActions,
+    },
     /// Manage Datadog workflows
     ///
     /// Create, update, delete, and execute Datadog Workflow Automation workflows.
@@ -5665,7 +5707,7 @@ enum LogsRestrictionRoleActions {
 // ---- Widgets ----
 #[derive(Subcommand)]
 enum WidgetActions {
-    /// Search and list widgets for a given experience type
+    /// List saved widgets for a given experience type
     List {
         /// Experience type (ccm_reports, logs_reports, csv_reports, product_analytics)
         experience_type: String,
@@ -5722,6 +5764,42 @@ enum WidgetActions {
         experience_type: String,
         /// Widget UUID
         widget_id: String,
+    },
+}
+
+// ---- Widget search ----
+#[derive(Subcommand)]
+enum WidgetSearchActions {
+    /// Search widgets on dashboards and notebooks by keywords
+    Search {
+        /// Search keywords, e.g. "checkout error rate"
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        #[arg(
+            long,
+            default_value_t = 10,
+            value_parser = clap::value_parser!(u32).range(1..=100),
+            help = "Maximum number of widgets to return (1-100)"
+        )]
+        limit: u32,
+        #[arg(long, help = "Filter by widget type (e.g. timeseries, query_value)")]
+        widget_type: Option<String>,
+        #[arg(long, help = "Filter by data source (e.g. metrics, logs, spans)")]
+        data_sources: Option<String>,
+        #[arg(
+            long,
+            value_parser = ["custom", "integration"],
+            help = "Only custom widgets, or only widgets from integration dashboards"
+        )]
+        source_type: Option<String>,
+        #[arg(
+            long,
+            value_parser = ["dashboard", "notebook"],
+            help = "Only widgets on dashboards, or only widgets on notebooks"
+        )]
+        parent_type: Option<String>,
+        #[arg(long, help = "Only widgets on this dashboard or notebook ID")]
+        parent_id: Option<String>,
     },
 }
 
@@ -22784,6 +22862,33 @@ async fn execute_cli(
                     widget_id,
                 } => {
                     commands::widgets::delete(&cfg, &experience_type, &widget_id).await?;
+                }
+            }
+        }
+        // --- Widgets (org-wide widget search) ---
+        Commands::Widgets { action } => {
+            cfg.validate_auth()?;
+            match action {
+                WidgetSearchActions::Search {
+                    query,
+                    limit,
+                    widget_type,
+                    data_sources,
+                    source_type,
+                    parent_type,
+                    parent_id,
+                } => {
+                    commands::widget_search::search(
+                        &cfg,
+                        &query.join(" "),
+                        limit,
+                        widget_type.as_deref(),
+                        data_sources.as_deref(),
+                        source_type.as_deref(),
+                        parent_type.as_deref(),
+                        parent_id.as_deref(),
+                    )
+                    .await?;
                 }
             }
         }

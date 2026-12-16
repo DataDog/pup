@@ -156,6 +156,8 @@ pub fn default_scopes() -> Vec<&'static str> {
     vec![
         "execution_groups_read",
         "execution_groups_write",
+        // AI Guard
+        "ai_guard_evaluate",
         // APM
         "apm_generate_metrics",
         "apm_read",
@@ -710,6 +712,14 @@ mod tests {
         // rum_rehydration_index starts recovery jobs.
         assert!(!ro.contains(&"rum_rehydration_index"));
         assert!(!ro.contains(&"rum_playlist_write"));
+    }
+
+    #[test]
+    fn test_ai_guard_evaluate_scope() {
+        // AI Guard evaluate (POST /api/v2/ai-guard/evaluate) requires ai_guard_evaluate.
+        assert!(default_scopes().contains(&"ai_guard_evaluate"));
+        // Not a *_read scope: it stays out of the read-only profile (opt in with --extra-scopes).
+        assert!(!read_only_scopes().contains(&"ai_guard_evaluate"));
     }
 
     #[test]

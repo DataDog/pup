@@ -258,6 +258,9 @@ which can break those commands.
 - `monitors_draft_write` - Create/update draft monitors
 - `monitors_downtime` - Manage downtimes
 
+### AI Guard
+- `ai_guard_evaluate` - Evaluate prompts, responses, and tool calls with AI Guard
+
 ### APM/Traces
 - `apm_read` - Read APM data and traces
 - `apm_retention_filter_read` - Read APM retention filters

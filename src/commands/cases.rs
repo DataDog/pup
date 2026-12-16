@@ -1512,7 +1512,7 @@ mod tests {
         let cfg = test_config("http://nowhere.invalid");
         let (path, _) = body_file(
             "aggregate-bad-range",
-            r#"{"data": {"attributes": {"group_by": {"groups": ["status"], "limit": 14}}, "type": "aggregate"}}"#,
+            r#"{"data": {"attributes": {"group_by": {"groups": ["status"], "limit": 14}, "query_filter": "status:open"}, "type": "aggregate"}}"#,
         );
         let file = path.to_str().unwrap();
         let bad_from = super::aggregate(&cfg, file, Some("not-a-time".into()), None).await;

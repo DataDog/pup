@@ -34,6 +34,12 @@ downtime.cancel
 downtime.create
 downtime.get
 downtime.list
+logs-archive-searches
+logs-archive-searches.cancel
+logs-archive-searches.create
+logs-archive-searches.get
+logs-archive-searches.list
+logs-archive-searches.rehydrate
 rum
 rum.exclusion-filters.create
 rum.exclusion-filters.delete

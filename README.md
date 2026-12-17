@@ -328,14 +328,13 @@ pup monitors list --org ap2-prod          # site recalled
 # also used for subsequent API calls, not just the login/consent flow.
 pup auth login --org acme-prod --site acme.datadoghq.com
 
-# Pre-target a specific org by UUID (sent as dd_oid). Skips the org switcher
-# when the browser session already matches and pre-routes SAML/SSO. The UUID
-# is persisted and re-emitted on subsequent `pup auth login` invocations for
-# the same named session.
+# Hint the target org by UUID (sent as dd_oid). Skips the org switcher when
+# the browser session already matches. It does not change the login hostname.
+# Pup remembers the UUID for later sign-ins to this named session.
 pup auth login --org acme-prod --org-uuid 11111111-2222-3333-4444-555555555555
 
-# List all stored sessions (site, org, org_uuid, scopes, expiry, status).
-pup auth list
+# List stored sessions as JSON, including the sign-in site and regional site_domain when known.
+pup auth list --output json
 
 # Refresh or log out a specific named session.
 pup auth refresh --org staging-child

@@ -13898,10 +13898,9 @@ enum AuthActions {
         #[arg(long, value_name = "PORT")]
         callback_port: Option<u16>,
         /// Hint the target org by UUID (sent as `dd_oid`). Skips the org switcher when the
-        /// existing browser session already matches and pre-routes SAML/SSO routing for
-        /// first-time logins. The value is persisted with the session so subsequent
-        /// `pup auth login` invocations re-emit it automatically. The server validates
-        /// the UUID; malformed values are rejected there.
+        /// existing browser session already matches. Does not change the login hostname;
+        /// use --site for a custom SSO hostname. Later logins reuse the saved UUID.
+        /// The server validates the UUID.
         #[arg(long, value_name = "UUID")]
         org_uuid: Option<String>,
     },

@@ -575,6 +575,36 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         ],
     },
     RequiredPermission {
+        command: "security rule-health batch-get",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_rules_read"],
+    },
+    RequiredPermission {
+        command: "security rule-health get",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_rules_read"],
+    },
+    RequiredPermission {
+        command: "security rule-health list",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_rules_read"],
+    },
+    RequiredPermission {
+        command: "security rule-hygiene-actions batch-record",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_rules_write"],
+    },
+    RequiredPermission {
+        command: "security rule-hygiene-actions get",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_rules_read"],
+    },
+    RequiredPermission {
+        command: "security rule-hygiene-actions record",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_rules_write"],
+    },
+    RequiredPermission {
         command: "sensitive-data-scanner get",
         operator: Some(Operator::Or),
         permissions: &["data_scanner_read"],

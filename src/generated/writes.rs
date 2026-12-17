@@ -63,4 +63,6 @@ pub const WRITE_COMMANDS: &[&str] = &[
     "security findings detach-case",
     "security findings mute",
     "security findings override-severity",
+    "security rule-hygiene-actions batch-record",
+    "security rule-hygiene-actions record",
 ];

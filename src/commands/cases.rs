@@ -1,7 +1,7 @@
 use anyhow::Result;
 use datadog_api_client::datadogV2::api_case_management::{
-    CaseManagementAPI, CountCasesOptionalParams, ListCaseLinksOptionalParams,
-    SearchCasesOptionalParams,
+    AggregateCasesOptionalParams, CaseManagementAPI, CountCasesOptionalParams,
+    ListCaseLinksOptionalParams, SearchCasesOptionalParams,
 };
 use datadog_api_client::datadogV2::api_case_management_attribute::CaseManagementAttributeAPI;
 use datadog_api_client::datadogV2::api_case_management_type::CaseManagementTypeAPI;
@@ -30,6 +30,7 @@ use datadog_api_client::datadogV2::model::{
 use crate::config::Config;
 use crate::formatter;
 use crate::raw_client;
+use crate::util_ext;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -568,11 +569,27 @@ pub async fn count(
     formatter::output(cfg, &resp)
 }
 
-pub async fn aggregate(cfg: &Config, file: &str) -> Result<()> {
-    let api = make_api(cfg);
+pub async fn aggregate(
+    cfg: &Config,
+    file: &str,
+    from: Option<String>,
+    to: Option<String>,
+) -> Result<()> {
     let body: CaseAggregateRequest = crate::util::read_json_file(file)?;
+    let mut params = AggregateCasesOptionalParams::default();
+    if let Some(f) = from {
+        let ms = util_ext::parse_time_to_unix_millis(&f)
+            .map_err(|e| anyhow::anyhow!("invalid --from: {e}"))?;
+        params = params.from(ms);
+    }
+    if let Some(t) = to {
+        let ms = util_ext::parse_time_to_unix_millis(&t)
+            .map_err(|e| anyhow::anyhow!("invalid --to: {e}"))?;
+        params = params.to(ms);
+    }
+    let api = make_api(cfg);
     let resp = api
-        .aggregate_cases(body)
+        .aggregate_cases(body, params)
         .await
         .map_err(|e| anyhow::anyhow!("failed to aggregate cases: {e:?}"))?;
     formatter::output(cfg, &resp)
@@ -1454,6 +1471,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_cases_aggregate_sends_time_range() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let (path, body) = body_file(
+            "aggregate-range",
+            r#"{"data": {"attributes": {"group_by": {"groups": ["status"], "limit": 14}, "query_filter": "status:open"}, "type": "aggregate"}}"#,
+        );
+        let m = s
+            .mock("POST", "/api/v2/cases/aggregate")
+            .match_query(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::UrlEncoded("from".into(), "1700000000000".into()),
+                mockito::Matcher::UrlEncoded("to".into(), "1700003600000".into()),
+            ]))
+            .match_body(mockito::Matcher::PartialJson(body))
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(
+                r#"{"data": {"id": "agg", "type": "aggregate", "attributes": {"groups": [], "total": 0}}}"#,
+            )
+            .create_async()
+            .await;
+        let result = super::aggregate(
+            &cfg,
+            path.to_str().unwrap(),
+            Some("1700000000000".into()),
+            Some("1700003600000".into()),
+        )
+        .await;
+        cleanup_env();
+        let _ = std::fs::remove_file(&path);
+        result.expect("aggregate with time range should succeed");
+        m.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn test_cases_aggregate_rejects_invalid_time_range() {
+        let _lock = lock_env().await;
+        let cfg = test_config("http://nowhere.invalid");
+        let (path, _) = body_file(
+            "aggregate-bad-range",
+            r#"{"data": {"attributes": {"group_by": {"groups": ["status"], "limit": 14}, "query_filter": "status:open"}, "type": "aggregate"}}"#,
+        );
+        let file = path.to_str().unwrap();
+        let bad_from = super::aggregate(&cfg, file, Some("not-a-time".into()), None).await;
+        let bad_to = super::aggregate(&cfg, file, None, Some("not-a-time".into())).await;
+        cleanup_env();
+        let _ = std::fs::remove_file(&path);
+        let from_err = bad_from.expect_err("invalid --from should error");
+        assert!(
+            from_err.to_string().contains("invalid --from"),
+            "expected 'invalid --from' in error, got: {from_err}"
+        );
+        let to_err = bad_to.expect_err("invalid --to should error");
+        assert!(
+            to_err.to_string().contains("invalid --to"),
+            "expected 'invalid --to' in error, got: {to_err}"
+        );
+    }
+
+    #[tokio::test]
     async fn test_cases_flag_built_requests() {
         let _lock = lock_env().await;
         let mut s = mockito::Server::new_async().await;
@@ -1642,7 +1720,7 @@ mod tests {
             .await,
         ];
         let results = [
-            super::aggregate(&cfg, &f("aggregate")).await,
+            super::aggregate(&cfg, &f("aggregate"), None, None).await,
             super::bulk_update(&cfg, &f("bulk")).await,
             super::update_attributes(&cfg, "case1", &f("attrs")).await,
             super::update_custom_attribute(&cfg, "case1", "region", &f("custom")).await,
@@ -1898,7 +1976,7 @@ mod tests {
         let cfg = test_config("http://nowhere.invalid");
         let f = "/nonexistent/body.json";
         let results = [
-            super::aggregate(&cfg, f).await,
+            super::aggregate(&cfg, f, None, None).await,
             super::bulk_update(&cfg, f).await,
             super::update_attributes(&cfg, "c", f).await,
             super::update_custom_attribute(&cfg, "c", "k", f).await,

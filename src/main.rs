@@ -7568,6 +7568,16 @@ enum CaseActions {
     Aggregate {
         #[arg(long, help = "JSON file with request body (required)")]
         file: String,
+        #[arg(
+            long,
+            help = "Start time: 1h, 5min, 2hours, '5 minutes', RFC3339, Unix timestamp, or 'now'"
+        )]
+        from: Option<String>,
+        #[arg(
+            long,
+            help = "End time: 1h, 5min, 2hours, '5 minutes', RFC3339, Unix timestamp, or 'now'"
+        )]
+        to: Option<String>,
     },
     /// Update multiple cases at once
     #[command(name = "update-bulk")]
@@ -19447,8 +19457,8 @@ async fn execute_cli(
                 } => {
                     commands::cases::count(&cfg, query, group_by, limit).await?;
                 }
-                CaseActions::Aggregate { file } => {
-                    commands::cases::aggregate(&cfg, &file).await?;
+                CaseActions::Aggregate { file, from, to } => {
+                    commands::cases::aggregate(&cfg, &file, from, to).await?;
                 }
                 CaseActions::UpdateBulk { file } => {
                     commands::cases::bulk_update(&cfg, &file).await?;

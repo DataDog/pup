@@ -138,6 +138,7 @@ pub fn read_only_scopes() -> Vec<&'static str> {
         "security_monitoring_findings_read",
         "security_monitoring_rules_read",
         "security_monitoring_signals_read",
+        "security_pipelines_read",
         "slos_read",
         "status_pages_settings_read",
         "synthetics_read",
@@ -332,6 +333,8 @@ pub fn default_scopes() -> Vec<&'static str> {
         "security_monitoring_rules_read",
         "security_monitoring_rules_write",
         "security_monitoring_signals_read",
+        "security_pipelines_read",
+        "security_pipelines_write",
         // SLOs
         "slos_read",
         "slos_write",
@@ -721,6 +724,16 @@ mod tests {
         assert!(default_scopes().contains(&"ai_guard_evaluate"));
         // Not a *_read scope: it stays out of the read-only profile (opt in with --extra-scopes).
         assert!(!read_only_scopes().contains(&"ai_guard_evaluate"));
+    }
+
+    #[test]
+    fn test_security_pipelines_scopes() {
+        let defaults = default_scopes();
+        assert!(defaults.contains(&"security_pipelines_read"));
+        assert!(defaults.contains(&"security_pipelines_write"));
+        let ro = read_only_scopes();
+        assert!(ro.contains(&"security_pipelines_read"));
+        assert!(!ro.contains(&"security_pipelines_write"));
     }
 
     #[test]

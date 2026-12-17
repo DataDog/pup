@@ -125,8 +125,16 @@ security.findings.create-servicenow-tickets
 security.findings.detach-case
 security.findings.mute
 security.findings.override-severity
+security.rule-health.batch-get
+security.rule-health.get
+security.rule-health.list
+security.rule-hygiene-actions.batch-record
+security.rule-hygiene-actions.get
+security.rule-hygiene-actions.record
 security/dynamic-severity
 security/findings
+security/rule-health
+security/rule-hygiene-actions
 sensitive-data-scanner
 sensitive-data-scanner.get
 sensitive-data-scanner.list

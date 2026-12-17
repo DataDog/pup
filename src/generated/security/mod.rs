@@ -2,6 +2,8 @@
 
 pub mod dynamic_severity;
 pub mod findings;
+pub mod rule_health;
+pub mod rule_hygiene_actions;
 
 use anyhow::Result;
 
@@ -14,10 +16,22 @@ pub enum Command {
         #[command(subcommand)]
         action: dynamic_severity::Command,
     },
+    /// rule_health commands
+    RuleHealth {
+        #[command(subcommand)]
+        action: rule_health::Command,
+    },
+    /// rule_hygiene_actions commands
+    RuleHygieneActions {
+        #[command(subcommand)]
+        action: rule_hygiene_actions::Command,
+    },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
         Command::DynamicSeverity { action } => dynamic_severity::run(cfg, action).await,
+        Command::RuleHealth { action } => rule_health::run(cfg, action).await,
+        Command::RuleHygieneActions { action } => rule_hygiene_actions::run(cfg, action).await,
     }
 }

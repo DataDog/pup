@@ -971,8 +971,16 @@ pub fn session_site_domain<'a>(site: &str, callback_domain: Option<&'a str>) -> 
     if KNOWN_SITES.contains(&site) {
         return (site == domain).then_some(domain);
     }
+    if validate_site(site).is_err() {
+        return None;
+    }
     let (subdomain, parent) = site.split_once('.')?;
-    (parent == domain && !subdomain.is_empty() && is_datadog_owned_host(site)).then_some(domain)
+    let same_base_domain = DATADOG_BASE_DOMAINS.contains(&parent)
+        && (domain == parent
+            || domain
+                .strip_suffix(parent)
+                .is_some_and(|p| p.ends_with('.')));
+    (!subdomain.is_empty() && same_base_domain).then_some(domain)
 }
 
 /// Derive the API request host from a normalized site value.
@@ -1416,10 +1424,31 @@ mod tests {
             (
                 "example-org.us3.datadoghq.com",
                 Some("us3.datadoghq.com"),
-                Some("us3.datadoghq.com"),
+                None,
             ),
             ("example-org.us3.datadoghq.com", Some("datadoghq.com"), None),
             ("example-org.datadoghq.eu", Some("us3.datadoghq.com"), None),
+            (
+                "example-org.datadoghq.com",
+                Some("datadoghq.com"),
+                Some("datadoghq.com"),
+            ),
+            (
+                "example-org.datadoghq.com",
+                Some("us3.datadoghq.com"),
+                Some("us3.datadoghq.com"),
+            ),
+            (
+                "example-org.datadoghq.com",
+                Some("us5.datadoghq.com"),
+                Some("us5.datadoghq.com"),
+            ),
+            ("example-org.datadoghq.com", Some("datadoghq.eu"), None),
+            (
+                "extra.example-org.datadoghq.com",
+                Some("us3.datadoghq.com"),
+                None,
+            ),
             ("enterprise-proxy.example", Some("datadoghq.eu"), None),
             ("us3.datadoghq.com", Some("datadoghq.com"), None),
             (

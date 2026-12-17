@@ -50,6 +50,17 @@ pub enum Command {
         /// RUM application ID.
         app_id: uuid::Uuid,
     },
+    /// List RUM retention filter suggestions
+    ///
+    /// List retention filter suggestions for a RUM application. The response includes static suggestions and,
+    /// when available, suggestions based on the application's RUM data. If no app-specific suggestions are
+    /// available, including for an unknown application ID, the response contains generic suggestions.
+    /// When coverage information is available, the response identifies existing filters that cover the suggestions.
+    /// The response can also suggest lowering the retention rate of an existing filter.
+    Suggestions {
+        /// RUM application ID.
+        app_id: uuid::Uuid,
+    },
     /// Order RUM retention filters
     ///
     /// Order RUM retention filters for a RUM application.
@@ -81,6 +92,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
         Command::Delete { app_id, rf_id } => delete(cfg, app_id, rf_id).await,
         Command::Get { app_id, rf_id } => get(cfg, app_id, rf_id).await,
         Command::List { app_id } => list(cfg, app_id).await,
+        Command::Suggestions { app_id } => suggestions(cfg, app_id).await,
         Command::Order { app_id, file } => order(cfg, app_id, &file).await,
         Command::Update {
             app_id,
@@ -146,6 +158,28 @@ pub async fn list(cfg: &Config, app_id: uuid::Uuid) -> Result<()> {
     formatter::output_with_meta(cfg, &resp, &meta)
 }
 
+/// List RUM retention filter suggestions
+///
+/// List retention filter suggestions for a RUM application. The response includes static suggestions and,
+/// when available, suggestions based on the application's RUM data. If no app-specific suggestions are
+/// available, including for an unknown application ID, the response contains generic suggestions.
+/// When coverage information is available, the response identifies existing filters that cover the suggestions.
+/// The response can also suggest lowering the retention rate of an existing filter.
+pub async fn suggestions(cfg: &Config, app_id: uuid::Uuid) -> Result<()> {
+    let api = crate::make_api!(RUMRetentionFiltersAPI, cfg);
+    let resp = api
+        .list_rum_retention_filter_suggestions(app_id)
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to list_rum_retention_filter_suggestions: {:?}", e))?;
+    let count = resp.data.len();
+    let meta = formatter::Metadata {
+        count: Some(count),
+        command: Some("rum retention-filters suggestions".to_string()),
+        ..Default::default()
+    };
+    formatter::output_with_meta(cfg, &resp, &meta)
+}
+
 /// Order RUM retention filters
 ///
 /// Order RUM retention filters for a RUM application.
@@ -203,6 +237,17 @@ mod tests {
         let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"cross_product_sampling": {"trace_enabled": true, "trace_sample_rate": 25.0}, "enabled": true, "event_type": "session", "name": "Retention filter for session", "query": "@session.has_replay:true", "sample_rate": 50.5}, "id": "051601eb-54a0-abc0-03f9-cc02efa18892", "type": "retention_filters"}]}"##).await;
         let result = super::list(&cfg, Default::default()).await;
         assert!(result.is_ok(), "list failed: {:?}", result.err());
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_suggestions_ok() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"category": "dynamic-session-sampling", "event_type": "session", "name": "Flat retention rate below 100% for your {name} filter", "query": "", "retention_filter_to_edit_id": "default_sessions", "sample_rate": 5, "source": "edit"}, "id": "b800272d-190d-5e9d-b884-8ce159559caa", "type": "retention_filter_suggestions"}, {"attributes": {"category": "errors", "event_type": "session", "matching_retention_filter_ids": ["default_sessions"], "name": "Sessions with errors", "query": "@session.error.count:>0", "sample_rate": 100, "source": "static"}, "id": "9e2b5d18-674b-53a9-ae03-a42f464438c2", "type": "retention_filter_suggestions"}]}"##).await;
+        let result = super::suggestions(&cfg, Default::default()).await;
+        assert!(result.is_ok(), "suggestions failed: {:?}", result.err());
         cleanup_env();
     }
 }

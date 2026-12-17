@@ -388,6 +388,11 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         ],
     },
     RequiredPermission {
+        command: "rum retention-filters suggestions",
+        operator: Some(Operator::Or),
+        permissions: &["rum_retention_filters_read"],
+    },
+    RequiredPermission {
         command: "rum retention-filters update",
         operator: Some(Operator::Or),
         permissions: &[

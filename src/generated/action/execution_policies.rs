@@ -58,7 +58,7 @@ pub enum Command {
         /// The sort order for the results. Prefix a field with `-` to sort in
         /// descending order. Valid fields are `name`, `effect`, `integration`,
         /// `created_at`, and `updated_at`.
-        #[arg(long = "sort")]
+        #[arg(long = "sort", allow_hyphen_values = true)]
         sort: Option<String>,
         #[command(flatten)]
         paging: crate::pagination::PageArgs,
@@ -230,7 +230,17 @@ pub async fn list(
     let count = resp.data.len();
     // A full page may mean more results; next_page is the 0-based --page value.
     let next_page = match page_size {
-        Some(n) if count >= n as usize => Some(page.api_page::<u64>()? + 1),
+        Some(n) if count >= n as usize => {
+            let total = serde_json::to_value(&resp)
+                .ok()
+                .and_then(|v| v.pointer("/meta/page/total")?.as_u64());
+            let seen = page.offset::<u64>()?.saturating_add(count as u64);
+            if total.is_none_or(|t| seen < t) {
+                Some(page.api_page::<u64>()? + 1)
+            } else {
+                None
+            }
+        }
         _ => None,
     };
     let meta = formatter::Metadata {

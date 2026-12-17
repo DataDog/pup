@@ -49,7 +49,7 @@ pub enum Command {
         #[arg(long = "page-number")]
         page_number: Option<i64>,
         /// Sort AuthN Mappings depending on the given field.
-        #[arg(long = "sort")]
+        #[arg(long = "sort", allow_hyphen_values = true)]
         sort: Option<String>,
         /// Filter all mappings by the given string.
         #[arg(long = "filter")]

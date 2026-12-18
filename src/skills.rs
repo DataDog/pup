@@ -194,7 +194,7 @@ pub static SKILLS: &[SkillEntry] = &[
     },
     SkillEntry {
         name: "app-builder",
-        description: "Manage existing low-code App Builder apps. Build new apps with Datadog Apps (npm create @datadog/apps@latest).",
+        description: "Manage existing low-code or classic App Builder apps. Build new apps with Datadog Apps (npm create @datadog/apps@latest).",
         entry_type: "agent",
         content: include_str!("../agents/app-builder.md"),
         platform: "",

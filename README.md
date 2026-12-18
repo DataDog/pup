@@ -196,7 +196,7 @@ list of commands as built.
 | LLM Observability | ✅ | `llm-obs projects`, `llm-obs experiments`, `llm-obs datasets` | **New** — LLM Obs projects, experiments (incl. `events submit`), and dataset management (incl. `datasets records` / `records-full`) |
 | Reference Tables | ✅ | `reference-tables list`, `reference-tables get`, `reference-tables create`, `reference-tables batch-query` | **New** — Reference table management for log enrichment |
 | Miscellaneous | ✅ | `misc ip-ranges`, `misc status` | IP ranges and status |
-| App Builder | ✅ | `app-builder list`, `app-builder get`, `app-builder create`, `app-builder update`, `app-builder delete`, `app-builder publish` | Manage existing low-code apps with publish/unpublish and batch delete. Build new apps with [Datadog Apps](https://docs.datadoghq.com/actions/datadog_apps/) |
+| App Builder | ✅ | `app-builder list`, `app-builder get`, `app-builder create`, `app-builder update`, `app-builder delete`, `app-builder publish` | Manage existing low-code or classic apps with publish/unpublish and batch delete. Build new apps with [Datadog Apps](https://docs.datadoghq.com/actions/datadog_apps/) |
 | Key Management | ✅ | `api-keys`, `app-keys` | API key and application key CRUD (listed in Organization & Access above) |
 | IP Allowlist | ❌ | - | Not yet implemented |
 

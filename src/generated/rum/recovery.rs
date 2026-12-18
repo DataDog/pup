@@ -177,33 +177,8 @@ pub async fn list(
         .await
         .map_err(|e| anyhow::anyhow!("failed to list_rum_recovery_batch_requests: {:?}", e))?;
     let count = resp.data.len();
-    let resp_value = serde_json::to_value(&resp).ok();
-    let (next_cursor, cursor_redacted) = match resp_value.as_ref().and_then(|v| {
-        v.pointer("/meta/next_cursor")?
-            .as_str()
-            .filter(|c| !c.is_empty())
-    }) {
-        Some(raw) => {
-            let redacted = crate::output::redact_text_if_enabled(raw)?;
-            if redacted.as_ref() == raw {
-                (Some(redacted.into_owned()), false)
-            } else {
-                (None, true)
-            }
-        }
-        None => (None, false),
-    };
-    let truncated =
-        next_cursor.is_some() || cursor_redacted || limit.is_some_and(|l| count >= l as usize);
-    let next_action = if let Some(cursor) = next_cursor.as_deref() {
-        Some(format!(
-            "More results available; rerun with --cursor=\"{cursor}\" while keeping the same search mode and filters"
-        ))
-    } else if cursor_redacted {
-        Some(
-            "More results available, but the continuation cursor was redacted; rerun without --enable-pii-redaction to paginate".to_string(),
-        )
-    } else if truncated {
+    let truncated = limit.is_some_and(|l| count >= l as usize);
+    let next_action = if truncated {
         limit.map(|l| {
             format!(
                 "Results may be truncated at {l}. Use --limit={} or narrow the filters",
@@ -217,7 +192,6 @@ pub async fn list(
         count: Some(count),
         truncated,
         command: Some("rum recovery list".to_string()),
-        next_cursor,
         next_action,
         ..Default::default()
     };

@@ -83,7 +83,7 @@ pub enum Command {
         #[arg(long = "page-offset")]
         page_offset: Option<i64>,
         /// Optional field to sort results by. Prefix with '-' for descending order (e.g., '-created_at').
-        #[arg(long = "sort", allow_hyphen_values = true)]
+        #[arg(long = "sort")]
         sort: Option<String>,
     },
     /// List datastores

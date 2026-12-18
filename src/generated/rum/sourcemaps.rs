@@ -955,7 +955,6 @@ pub async fn list(
     filter_file_hash: Option<String>,
 ) -> Result<()> {
     let api = crate::make_api!(RUMAPI, cfg);
-    let has_request_cursor = page_after.is_some();
     let mut params = ListSourcemapsOptionalParams::default();
     if let Some(v) = search_by {
         params = params.search_by(parse_sourcemap_search_by(&v)?);
@@ -1112,56 +1111,8 @@ pub async fn list(
         .await
         .map_err(|e| anyhow::anyhow!("failed to list_sourcemaps: {:?}", e))?;
     let count = resp.data.len();
-    let resp_value = serde_json::to_value(&resp).ok();
-    let has_more = resp_value
-        .as_ref()
-        .and_then(|v| v.pointer("/meta/page/has_more_results")?.as_bool());
-    let (next_cursor, cursor_redacted) = match resp_value
-        .as_ref()
-        .filter(|_| has_more != Some(false))
-        .and_then(|v| {
-            v.pointer("/meta/page/next_cursor")?
-                .as_str()
-                .filter(|c| !c.is_empty())
-        }) {
-        Some(raw) => {
-            let redacted = crate::output::redact_text_if_enabled(raw)?;
-            if redacted.as_ref() == raw {
-                (Some(redacted.into_owned()), false)
-            } else {
-                (None, true)
-            }
-        }
-        None => (None, false),
-    };
-    let next_page = if !has_request_cursor
-        && next_cursor.is_none()
-        && !cursor_redacted
-        && has_more == Some(true)
-    {
-        page_number
-            .unwrap_or(1)
-            .checked_add(1)
-            .and_then(|p| u64::try_from(p).ok())
-    } else {
-        None
-    };
-    let truncated = next_cursor.is_some()
-        || cursor_redacted
-        || has_more.unwrap_or_else(|| page_size.is_some_and(|l| count >= l as usize));
-    let next_action = if let Some(cursor) = next_cursor.as_deref() {
-        Some(format!(
-            "More results available; rerun with --page-after=\"{cursor}\" while keeping the same search mode and filters"
-        ))
-    } else if cursor_redacted {
-        Some(
-            "More results available, but the continuation cursor was redacted; rerun without --enable-pii-redaction to paginate".to_string(),
-        )
-    } else if let Some(next_page) = next_page {
-        Some(format!(
-            "More results available; rerun with --page-number={next_page} while keeping the same page size and filters"
-        ))
-    } else if truncated && has_more != Some(true) {
+    let truncated = page_size.is_some_and(|l| count >= l as usize);
+    let next_action = if truncated {
         page_size.map(|l| {
             format!(
                 "Results may be truncated at {l}. Use --page-size={} or narrow the filters",
@@ -1175,8 +1126,6 @@ pub async fn list(
         count: Some(count),
         truncated,
         command: Some("rum sourcemaps list".to_string()),
-        next_cursor,
-        next_page,
         next_action,
         ..Default::default()
     };

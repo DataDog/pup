@@ -31,11 +31,9 @@ pub enum Command {
     /// Get the list of archive configurations for your organization.
     List {
         /// Page number.
-        /// Defaults to 0.
         #[arg(long = "page-number")]
         page_number: Option<i32>,
         /// Configurations per page.
-        /// Defaults to 20.
         #[arg(long = "page-size")]
         page_size: Option<i32>,
     },

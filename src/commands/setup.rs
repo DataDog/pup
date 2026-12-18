@@ -924,6 +924,7 @@ mod tests {
             site: cfg.site.clone(),
             org: cfg.org.clone(),
             org_uuid: None,
+            site_domain: None,
         }
     }
 
@@ -1080,6 +1081,7 @@ mod tests {
                     site: "us3.datadoghq.com".into(),
                     org: Some("acme".into()),
                     org_uuid: None,
+                    site_domain: None,
                 })
             },
             |cfg| {

@@ -254,6 +254,8 @@ pub async fn login(
         site: effective_site.to_string(),
         org: saved_org.map(String::from),
         org_uuid: saved_org_uuid,
+        site_domain: crate::settings::session_site_domain(effective_site, result.domain.as_deref())
+            .map(String::from),
     };
     storage::save_session(&session)?;
 
@@ -646,38 +648,50 @@ pub fn list(cfg: &Config) -> Result<()> {
                 .ok()
                 .flatten();
 
-            match tokens {
-                Some(t) => {
-                    let expires_at_ts = t.issued_at + t.expires_in;
-                    let is_expired = t.is_expired();
-                    let status = if is_expired { "expired" } else { "valid" };
-                    let expires_at = chrono::DateTime::from_timestamp(expires_at_ts, 0)
-                        .map(|dt| dt.with_timezone(&chrono::Local).to_rfc3339())
-                        .unwrap_or_default();
-                    serde_json::json!({
-                        "expires_at": expires_at,
-                        "has_refresh": !t.refresh_token.is_empty(),
-                        "org": s.org,
-                        "org_uuid": s.org_uuid,
-                        "scopes": sorted_scopes(&t.scope),
-                        "site": s.site,
-                        "status": status,
-                    })
-                }
-                None => serde_json::json!({
-                    "expires_at": null,
-                    "has_refresh": false,
-                    "org": s.org,
-                    "org_uuid": s.org_uuid,
-                    "scopes": [],
-                    "site": s.site,
-                    "status": "no token",
-                }),
-            }
+            session_list_row(&s, tokens.as_ref(), &cfg.output_format)
         })
         .collect();
 
     crate::formatter::output(cfg, &enriched)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn session_list_row(
+    session: &storage::SessionEntry,
+    tokens: Option<&crate::auth::types::TokenSet>,
+    format: &crate::config::OutputFormat,
+) -> serde_json::Value {
+    let (expires_at, has_refresh, scopes, status) = match tokens {
+        Some(t) => {
+            let expires_at = chrono::DateTime::from_timestamp(t.issued_at + t.expires_in, 0)
+                .map(|dt| dt.with_timezone(&chrono::Local).to_rfc3339())
+                .unwrap_or_default();
+            let status = if t.is_expired() { "expired" } else { "valid" };
+            (
+                Some(expires_at),
+                !t.refresh_token.is_empty(),
+                sorted_scopes(&t.scope),
+                status,
+            )
+        }
+        None => (None, false, Vec::new(), "no token"),
+    };
+    let mut row = serde_json::json!({
+        "expires_at": expires_at,
+        "has_refresh": has_refresh,
+        "org": session.org,
+        "org_uuid": session.org_uuid,
+        "scopes": scopes,
+        "site": session.site,
+        "status": status,
+    });
+    if *format == crate::config::OutputFormat::Json {
+        row["site_domain"] = serde_json::json!(crate::settings::session_site_domain(
+            &session.site,
+            session.site_domain.as_deref()
+        ));
+    }
+    row
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -818,12 +832,14 @@ mod tests {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         storage::save_session(&SessionEntry {
             site: "datadoghq.com".into(),
             org: Some("prod-child".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
 
@@ -836,6 +852,56 @@ mod tests {
             result.is_ok(),
             "list with saved sessions should be Ok even when no tokens stored"
         );
+    }
+
+    #[test]
+    fn test_session_list_metadata_json_and_delimited_compatibility() {
+        let mut session = SessionEntry {
+            site: "example-org.datadoghq.eu".into(),
+            org: Some("prod".into()),
+            org_uuid: None,
+            site_domain: None,
+        };
+        let now = chrono::Utc::now().timestamp();
+        let valid_token = token_set(now, 3600, "refresh");
+        let expired_token = token_set(now - 7200, 3600, "refresh");
+        for (tokens, expected_status) in [
+            (None, "no token"),
+            (Some(&valid_token), "valid"),
+            (Some(&expired_token), "expired"),
+        ] {
+            for (stored, expected) in [
+                (Some("datadoghq.eu"), Some("datadoghq.eu")),
+                (None, None),
+                (Some("us3.datadoghq.com"), None),
+            ] {
+                session.site_domain = stored.map(String::from);
+                let row = session_list_row(&session, tokens, &OutputFormat::Json);
+                assert_eq!(row["site"], "example-org.datadoghq.eu");
+                assert_eq!(row["status"], expected_status);
+                assert_eq!(
+                    row.get("site_domain").unwrap(),
+                    &serde_json::json!(expected)
+                );
+                for (format, separator) in [(OutputFormat::Csv, ","), (OutputFormat::Tsv, "\t")] {
+                    let row = session_list_row(&session, tokens, &format);
+                    let rendered = crate::output::format_value_to_string(&row, &format).unwrap();
+                    let headers = [
+                        "expires_at",
+                        "has_refresh",
+                        "org",
+                        "org_uuid",
+                        "scopes",
+                        "site",
+                        "status",
+                    ]
+                    .join(separator);
+                    assert_eq!(rendered.lines().next(), Some(headers.as_str()));
+                }
+                let table_row = session_list_row(&session, tokens, &OutputFormat::Table);
+                assert!(table_row.get("site_domain").is_none());
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1388,12 +1454,14 @@ mod tests {
             site: site.into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         storage::save_session(&SessionEntry {
             site: site.into(),
             org: Some("keep-me".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
 

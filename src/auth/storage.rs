@@ -16,6 +16,23 @@ pub struct SessionEntry {
     /// existed deserialize cleanly (treated as None).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org_uuid: Option<String>,
+    /// Validated regional domain, distinct from the credential storage key in `site`.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_site_domain",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub site_domain: Option<String>,
+}
+
+fn deserialize_site_domain<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_str()
+        .map(String::from))
 }
 
 // ---------------------------------------------------------------------------
@@ -1003,7 +1020,15 @@ pub fn list_sessions() -> Result<Vec<SessionEntry>> {
 #[cfg(not(target_arch = "wasm32"))]
 fn read_sessions_from_paths(path: &Path, legacy_path: Option<&Path>) -> Result<Vec<SessionEntry>> {
     match read_path_with_fallback(path, legacy_path)? {
-        Some(json) => Ok(serde_json::from_str(&json).unwrap_or_default()),
+        Some(json) => {
+            let mut entries: Vec<SessionEntry> = serde_json::from_str(&json).unwrap_or_default();
+            for entry in &mut entries {
+                entry.site_domain =
+                    crate::settings::session_site_domain(&entry.site, entry.site_domain.as_deref())
+                        .map(String::from);
+            }
+            Ok(entries)
+        }
         None => Ok(vec![]),
     }
 }
@@ -1650,14 +1675,45 @@ mod tests {
         assert_eq!(parsed[0].site, "datadoghq.com");
         assert_eq!(parsed[0].org.as_deref(), Some("prod-child"));
         assert!(parsed[0].org_uuid.is_none());
+        assert!(parsed[0].site_domain.is_none());
     }
 
     #[test]
-    fn test_session_entry_roundtrip_with_uuid() {
+    fn test_session_registry_ignores_malformed_optional_site_domain() {
+        let parsed: Vec<SessionEntry> = serde_json::from_str(
+            r#"[{"site":"org.datadoghq.eu","org":"eu","site_domain":42},{"site":"datadoghq.com","org":"us"}]"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].site, "org.datadoghq.eu");
+        assert!(parsed[0].site_domain.is_none());
+        assert_eq!(parsed[1].org.as_deref(), Some("us"));
+    }
+
+    #[test]
+    fn test_read_sessions_reconciles_invalid_site_domain_strings() {
+        let dir = TempDir::new("invalid_site_domain");
+        let path = dir.path().join("sessions.json");
+        std::fs::write(
+            &path,
+            r#"[{"site":"example-org.datadoghq.eu","org":"eu","site_domain":"invalid.example"},{"site":"example-org.datadoghq.com","org":"us3","site_domain":"us3.datadoghq.com"}]"#,
+        )
+        .unwrap();
+        let entries = read_sessions_from_paths(&path, None).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].site_domain.is_none());
+        assert_eq!(entries[1].site_domain.as_deref(), Some("us3.datadoghq.com"));
+        let reserialized = serde_json::to_string(&entries).unwrap();
+        assert!(!reserialized.contains("invalid.example"));
+    }
+
+    #[test]
+    fn test_session_entry_roundtrip_preserves_host_and_region() {
         let entry = SessionEntry {
-            site: "datadoghq.com".into(),
+            site: "example-org.datadoghq.eu".into(),
             org: Some("prod-child".into()),
             org_uuid: Some("00000000-1111-2222-3333-444444444444".into()),
+            site_domain: Some("datadoghq.eu".into()),
         };
         let json = serde_json::to_string(&entry).unwrap();
         let parsed: SessionEntry = serde_json::from_str(&json).unwrap();
@@ -1672,6 +1728,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         };
         let json = serde_json::to_string(&entry).unwrap();
         assert!(!json.contains("org_uuid"), "got: {json}");
@@ -1687,6 +1744,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("legacy-org".into()),
             org_uuid: None,
+            site_domain: None,
         };
         std::fs::write(
             legacy.path().join("sessions.json"),
@@ -1722,12 +1780,14 @@ mod tests {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         save_session(&SessionEntry {
             site: "datadoghq.com".into(),
             org: Some("prod-child".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         let sessions = list_sessions().unwrap();
@@ -1752,12 +1812,14 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("prod".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         save_session(&SessionEntry {
             site: "datadoghq.com".into(),
             org: Some("prod".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap(); // duplicate
         let sessions = list_sessions().unwrap();
@@ -1776,12 +1838,14 @@ mod tests {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         save_session(&SessionEntry {
             site: "datadoghq.com".into(),
             org: Some("prod".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         remove_session("datadoghq.com", Some("prod")).unwrap();
@@ -1812,12 +1876,14 @@ mod tests {
             site: "custom.datadoghq.com".into(),
             org: Some("prod-child".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         save_session(&SessionEntry {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         let result = find_session_site("prod-child");
@@ -1836,6 +1902,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("prod-child".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         let result = find_session_site("nonexistent");
@@ -1855,6 +1922,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("myorg".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         // Re-login: same org name but different site → overwrites the first.
@@ -1862,6 +1930,7 @@ mod tests {
             site: "datadoghq.eu".into(),
             org: Some("myorg".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
 
@@ -1885,6 +1954,7 @@ mod tests {
             site: "datadoghq.eu".into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         let result = find_session_site("anything");
@@ -1914,6 +1984,7 @@ mod tests {
             site: "datadoghq.eu".into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         // Named-org sessions on other sites must not interfere.
@@ -1921,6 +1992,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("prod".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         let result = find_default_session_site();
@@ -1941,11 +2013,13 @@ mod tests {
                 site: "datadoghq.com".into(),
                 org: None,
                 org_uuid: None,
+                site_domain: None,
             },
             SessionEntry {
                 site: "datadoghq.eu".into(),
                 org: None,
                 org_uuid: None,
+                site_domain: None,
             },
         ])
         .unwrap();
@@ -1968,6 +2042,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         // Named-org session on .com — must survive.
@@ -1975,6 +2050,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("prod".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         // New default session we are keeping.
@@ -1982,6 +2058,7 @@ mod tests {
             site: "datadoghq.eu".into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
 
@@ -2016,6 +2093,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
 
@@ -2044,12 +2122,14 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("prod".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         save_session(&SessionEntry {
             site: "datadoghq.eu".into(),
             org: Some("staging".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
 
@@ -2086,11 +2166,13 @@ mod tests {
                 site: "datadoghq.com".into(),
                 org: None,
                 org_uuid: None,
+                site_domain: None,
             },
             SessionEntry {
                 site: "datadoghq.eu".into(),
                 org: None,
                 org_uuid: None,
+                site_domain: None,
             },
         ])
         .unwrap();
@@ -2138,11 +2220,13 @@ mod tests {
                 site: "datadoghq.com".into(),
                 org: None,
                 org_uuid: None,
+                site_domain: None,
             },
             SessionEntry {
                 site: "datadoghq.eu".into(),
                 org: None,
                 org_uuid: None,
+                site_domain: None,
             },
         ])
         .unwrap();

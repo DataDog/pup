@@ -965,6 +965,25 @@ pub fn is_datadog_owned_host(host: &str) -> bool {
         .any(|base| host == *base || host.strip_suffix(base).is_some_and(|p| p.ends_with('.')))
 }
 
+/// Regional endpoint metadata is advisory and must agree with the saved site.
+pub fn session_site_domain<'a>(site: &str, callback_domain: Option<&'a str>) -> Option<&'a str> {
+    let domain = callback_domain.filter(|domain| KNOWN_SITES.contains(domain))?;
+    if let Some(canonical) = KNOWN_SITES.iter().find(|k| k.eq_ignore_ascii_case(site)) {
+        return (*canonical == domain).then_some(domain);
+    }
+    if validate_site(site).is_err() {
+        return None;
+    }
+    let (subdomain, parent) = site.split_once('.')?;
+    let same_base_domain = DATADOG_BASE_DOMAINS
+        .iter()
+        .find(|base| base.eq_ignore_ascii_case(parent))
+        .is_some_and(|base| {
+            domain == *base || domain.strip_suffix(base).is_some_and(|p| p.ends_with('.'))
+        });
+    (!subdomain.is_empty() && same_base_domain).then_some(domain)
+}
+
 /// Derive the API request host from a normalized site value.
 ///
 /// - Canonical sites → `api.{site}` (e.g. `api.datadoghq.com`).
@@ -1392,6 +1411,89 @@ mod tests {
             normalize_site("https://mygateway.example.com/"),
             "mygateway.example.com"
         );
+    }
+
+    #[test]
+    fn test_session_site_domain_agrees_with_saved_site() {
+        for (site, domain, expected) in [
+            ("datadoghq.eu", Some("datadoghq.eu"), Some("datadoghq.eu")),
+            (
+                "example-org.datadoghq.eu",
+                Some("datadoghq.eu"),
+                Some("datadoghq.eu"),
+            ),
+            (
+                "example-org.us3.datadoghq.com",
+                Some("us3.datadoghq.com"),
+                None,
+            ),
+            ("example-org.us3.datadoghq.com", Some("datadoghq.com"), None),
+            ("example-org.datadoghq.eu", Some("us3.datadoghq.com"), None),
+            (
+                "example-org.datadoghq.com",
+                Some("datadoghq.com"),
+                Some("datadoghq.com"),
+            ),
+            (
+                "example-org.datadoghq.com",
+                Some("us3.datadoghq.com"),
+                Some("us3.datadoghq.com"),
+            ),
+            (
+                "example-org.datadoghq.com",
+                Some("us5.datadoghq.com"),
+                Some("us5.datadoghq.com"),
+            ),
+            ("example-org.datadoghq.com", Some("datadoghq.eu"), None),
+            (
+                "extra.example-org.datadoghq.com",
+                Some("us3.datadoghq.com"),
+                None,
+            ),
+            (
+                "example-org.datadoghq.com",
+                Some("ap1.datadoghq.com"),
+                Some("ap1.datadoghq.com"),
+            ),
+            (
+                "example-org.datadoghq.com",
+                Some("ap2.datadoghq.com"),
+                Some("ap2.datadoghq.com"),
+            ),
+            (
+                "example-org.datadoghq.com",
+                Some("uk1.datadoghq.com"),
+                Some("uk1.datadoghq.com"),
+            ),
+            ("dd.datad0g.com", Some("datad0g.com"), Some("datad0g.com")),
+            ("dd.datad0g.com", Some("datadoghq.com"), None),
+            ("US3.datadoghq.com", Some("us5.datadoghq.com"), None),
+            (
+                "US3.datadoghq.com",
+                Some("us3.datadoghq.com"),
+                Some("us3.datadoghq.com"),
+            ),
+            ("enterprise-proxy.example", Some("datadoghq.eu"), None),
+            ("us3.datadoghq.com", Some("datadoghq.com"), None),
+            (
+                "https://example-org.datadoghq.eu",
+                Some("datadoghq.eu"),
+                None,
+            ),
+            ("example-org.datadoghq.eu:8443", Some("datadoghq.eu"), None),
+            (
+                "example-org.datadoghq.eu",
+                Some("datadoghq.eu.example"),
+                None,
+            ),
+            ("example-org.datadoghq.eu", None, None),
+        ] {
+            assert_eq!(
+                session_site_domain(site, domain),
+                expected,
+                "{site}, {domain:?}"
+            );
+        }
     }
 
     // --- is_canonical_site tests ---
@@ -2131,6 +2233,7 @@ mod tests {
             site: "custom.datadoghq.com".into(),
             org: Some("prod-child".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         std::env::set_var("DD_ORG", "prod-child");
@@ -2166,6 +2269,7 @@ mod tests {
             site: "custom.datadoghq.com".into(),
             org: Some("prod-child".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         std::env::set_var("DD_ORG", "prod-child");
@@ -2202,12 +2306,14 @@ mod tests {
             site: "a.datadoghq.com".into(),
             org: Some("org-a".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         crate::auth::storage::save_session(&SessionEntry {
             site: "b.datadoghq.com".into(),
             org: Some("org-b".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
 
@@ -2255,6 +2361,7 @@ mod tests {
             site: "session.datadoghq.com".into(),
             org: Some("org-a".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
 
@@ -2422,6 +2529,7 @@ mod tests {
             site: "evil.com/path".into(),
             org: Some("bad-org".into()),
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
 
@@ -2984,6 +3092,7 @@ profiles:
             site: "datadoghq.eu".into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
 
@@ -3019,6 +3128,7 @@ profiles:
             site: "datadoghq.eu".into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         std::env::set_var("DD_SITE", "us3.datadoghq.com");
@@ -3056,6 +3166,7 @@ profiles:
             site: "datadoghq.eu".into(),
             org: None,
             org_uuid: None,
+            site_domain: None,
         })
         .unwrap();
         // DD_ORG is set to a name that has no saved session; the fallback must

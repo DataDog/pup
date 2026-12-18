@@ -432,11 +432,10 @@ pup auth login --org acme-prod --site acme.datadoghq.com
 # add the host to trusted_sites in the config file. See docs/TROUBLESHOOTING.md.
 pup auth login --site mygateway.example.com --trust-site
 
-# Pre-target a specific org by UUID (sent as `dd_oid`). Skips the org
-# switcher when the existing browser session matches, and pre-routes
-# SAML/SSO routing for first-time logins. The UUID is persisted with the
-# session and re-emitted on subsequent `pup auth login` invocations for
-# the same named session.
+# Hint the target org by UUID (sent as `dd_oid`). Skips the org
+# switcher when the existing browser session matches. The hint does not
+# change the login hostname; pass a custom SSO hostname with --site.
+# Pup remembers the UUID for later sign-ins to this named session.
 pup auth login --org acme-prod --org-uuid 11111111-2222-3333-4444-555555555555
 ```
 
@@ -454,7 +453,7 @@ DD_ORG=prod-child pup metrics query --query "avg:system.cpu.user{*}"
 ### Inspecting and managing sessions
 
 ```bash
-# List every stored session (site, org, org_uuid, scopes, expiry, status).
+# List every stored session (site, org, org_uuid, scopes, expiry, status; JSON also includes site_domain).
 pup auth list
 
 # Refresh a specific named session.
@@ -488,9 +487,12 @@ at all -- it has no name to look up.
 ### Session registry
 
 Named-session metadata lives in `~/.config/pup/sessions.json`. The file
-records the `site`, `org`, and (when supplied at login) `org_uuid` for
-each session. No tokens or secrets are stored here. The registry is what
-enables `--org <name>` to recall the right site on a non-auth command.
+records the `site`, `org`, and, when known, `org_uuid` and `site_domain`.
+No tokens or secrets are stored here. Pup uses `site` for session lookup
+and token refresh, including when it is a custom SSO hostname.
+`pup auth list --output json` also reports `site_domain`, the validated
+regional domain returned at sign-in, or `null` if it is unavailable.
+This field does not change the hostname Pup uses for credentials or API calls.
 
 ## Troubleshooting
 
@@ -604,7 +606,7 @@ This indicates a potential security issue. Run `pup auth login` again to start a
 ~/.config/pup/
 ├── client_<site>.json      # DCR client credentials, one per site (shared across orgs)
 ├── tokens_<site>.json      # OAuth2 tokens, one per site (keyed internally by org)
-└── sessions.json           # Named-session registry (site, org, org_uuid; no secrets)
+└── sessions.json           # Named-session registry (site, org, optional org_uuid and site_domain; no secrets)
 ```
 
 On platforms using the secure-store backend (macOS, plus Linux/Windows

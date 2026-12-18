@@ -20,108 +20,7 @@ struct AgentDetector {
     presence_vars: &'static [&'static str],
 }
 
-/// Table-driven AI agent detection, checked in priority order.
-static AGENT_DETECTORS: &[AgentDetector] = &[
-    AgentDetector {
-        name: "claude-code",
-        truthy_vars: &["CLAUDECODE", "CLAUDE_CODE"],
-        presence_vars: &[],
-    },
-    AgentDetector {
-        name: "cursor",
-        // CURSOR_AGENT marks the Cursor CLI agent; CURSOR_TRACE_ID is set by
-        // the Cursor editor.
-        truthy_vars: &["CURSOR_AGENT"],
-        presence_vars: &["CURSOR_TRACE_ID"],
-    },
-    AgentDetector {
-        name: "codex",
-        // Codex does not export a truthy marker; inject_session_env injects
-        // CODEX_SESSION_ID, CODEX_THREAD_ID, and CODEX_VERSION into shell
-        // commands it runs (codex-rs exec_env.rs). CODEX_HOME is user config,
-        // not a marker.
-        truthy_vars: &["CODEX", "OPENAI_CODEX"],
-        presence_vars: &[
-            "CODEX_SESSION_ID",
-            "CODEX_THREAD_ID",
-            "CODEX_VERSION",
-            "CODEX_SANDBOX",
-            "CODEX_CI",
-        ],
-    },
-    AgentDetector {
-        name: "opencode",
-        truthy_vars: &["OPENCODE"],
-        presence_vars: &[],
-    },
-    AgentDetector {
-        name: "aider",
-        truthy_vars: &["AIDER"],
-        presence_vars: &[],
-    },
-    AgentDetector {
-        name: "cline",
-        truthy_vars: &["CLINE"],
-        presence_vars: &[],
-    },
-    AgentDetector {
-        name: "windsurf",
-        truthy_vars: &["WINDSURF_AGENT"],
-        presence_vars: &[],
-    },
-    AgentDetector {
-        name: "github-copilot",
-        // Copilot CLI documents COPILOT_CLI=1 in subprocesses (changelog
-        // v0.0.421) and COPILOT_AGENT_SESSION_ID for shell commands and MCP
-        // servers (changelog v1.0.29).
-        truthy_vars: &["GITHUB_COPILOT", "COPILOT_CLI"],
-        presence_vars: &["COPILOT_AGENT_SESSION_ID"],
-    },
-    AgentDetector {
-        name: "amazon-q",
-        truthy_vars: &["AMAZON_Q", "AWS_Q_DEVELOPER"],
-        presence_vars: &[],
-    },
-    AgentDetector {
-        name: "gemini-code",
-        truthy_vars: &["GEMINI_CODE_ASSIST"],
-        presence_vars: &[],
-    },
-    AgentDetector {
-        name: "gemini-cli",
-        // Gemini CLI sets GEMINI_CLI=1 in run_shell_command subprocesses
-        // (docs: tools/shell "Environment variables").
-        truthy_vars: &["GEMINI_CLI"],
-        presence_vars: &[],
-    },
-    AgentDetector {
-        name: "sourcegraph-cody",
-        truthy_vars: &["SRC_CODY"],
-        presence_vars: &[],
-    },
-    AgentDetector {
-        name: "pi-dev",
-        truthy_vars: &["PI_CODING_AGENT"],
-        presence_vars: &[],
-    },
-    AgentDetector {
-        name: "devin",
-        truthy_vars: &[],
-        presence_vars: &["DEVIN_SESSION_ID"],
-    },
-    AgentDetector {
-        name: "hermes",
-        // Hermes Agent exports HERMES_AGENT=true (alongside AI_AGENT=hermes-agent)
-        // into every shell command it runs (tools/environments/base_session_env.py).
-        truthy_vars: &["HERMES_AGENT"],
-        presence_vars: &[],
-    },
-    AgentDetector {
-        name: "generic-agent",
-        truthy_vars: &["AGENT"],
-        presence_vars: &[],
-    },
-];
+include!("agent_detectors.rs");
 
 fn is_env_truthy(key: &str) -> bool {
     match std::env::var(key) {
@@ -473,14 +372,15 @@ mod tests {
     }
 
     #[test]
-    fn test_detect_agent_info_claude_code() {
+    fn test_detect_agent_info_claude_code_takes_precedence_over_generic_agent() {
         let _guard = ENV_LOCK.blocking_lock();
         clear_all_agent_vars();
+        std::env::set_var("AGENT", "1");
         std::env::set_var("CLAUDE_CODE", "1");
         let info = detect_agent_info();
         assert!(info.detected);
         assert_eq!(info.name, "claude-code");
-        std::env::remove_var("CLAUDE_CODE");
+        clear_all_agent_vars();
     }
 
     #[test]

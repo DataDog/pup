@@ -52,6 +52,17 @@ pub struct SearchArgs {
 
 const FLEX_FALLBACK_WARNING: &str = "Flex log storage is unavailable for this account or credentials; retried with indexed logs. Results may be incomplete if the requested time range exceeds indexed-log retention (often 7-15 days). Use --storage indexes to skip this retry or --storage flex to require Flex.";
 
+/// `metadata.warnings` for a logs query. A fallback from Flex to indexed logs
+/// is reported in the envelope so programmatic callers can tell the result may
+/// not cover the requested time range; without an envelope it goes to stderr.
+fn storage_fallback_warnings(fell_back: bool) -> Vec<String> {
+    if fell_back {
+        vec![FLEX_FALLBACK_WARNING.to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum StorageSelection {
     Auto,
@@ -365,18 +376,18 @@ pub async fn search(cfg: &Config, args: SearchArgs) -> Result<()> {
     );
     let params = ListLogsOptionalParams::default().body(body);
 
-    let resp = match api.list_logs(params).await {
-        Ok(resp) => resp,
+    let (resp, fell_back) = match api.list_logs(params).await {
+        Ok(resp) => (resp, false),
         Err(err) if try_auto_flex && retryable_flex_error_text(&format!("{err:?}")) => {
-            eprintln!("{FLEX_FALLBACK_WARNING}");
             let fallback_body =
                 build_search_body(query, from_ms, to_ms, limit, cursor, &sort, index, None);
             let fallback_params = ListLogsOptionalParams::default().body(fallback_body);
-            api.list_logs(fallback_params).await.map_err(|fallback_err| {
+            let resp = api.list_logs(fallback_params).await.map_err(|fallback_err| {
                 anyhow::anyhow!(
                     "failed to search logs with flex storage ({err:?}); fallback to indexed logs also failed: {fallback_err:?}"
                 )
-            })?
+            })?;
+            (resp, true)
         }
         Err(err) => return Err(anyhow::anyhow!("failed to search logs: {:?}", err)),
     };
@@ -390,6 +401,7 @@ pub async fn search(cfg: &Config, args: SearchArgs) -> Result<()> {
         next_action: next_cursor.map(|c| {
             format!("More results available. Use --cursor=\"{c}\" to fetch the next page in the current --sort order, change the limit with --limit, or narrow the --query")
         }),
+        warnings: storage_fallback_warnings(fell_back),
         ..Default::default()
     };
     formatter::format_and_print_with(
@@ -522,25 +534,29 @@ pub async fn aggregate(cfg: &Config, args: AggregateArgs) -> Result<()> {
         &sort,
         interval.clone(),
     )?;
-    let data = match raw_client::raw_post(cfg, "/api/v2/logs/analytics/aggregate", body).await {
-        Ok(data) => data,
+    let path = "/api/v2/logs/analytics/aggregate";
+    let (data, fell_back) = match raw_client::raw_post(cfg, path, body).await {
+        Ok(data) => (data, false),
         Err(err) if try_auto_flex && retryable_flex_error(&err) => {
-            eprintln!("{FLEX_FALLBACK_WARNING}");
             let fallback_body = build_aggregate_body(
                 query, from_ms, to_ms, compute, group_by, limit, index, None, &sort, interval,
             )?;
-            raw_client::raw_post(cfg, "/api/v2/logs/analytics/aggregate", fallback_body)
+            let data = raw_client::raw_post(cfg, path, fallback_body)
                 .await
                 .map_err(|fallback_err| {
                     anyhow::anyhow!(
                         "failed to aggregate logs with flex storage ({err}); fallback to indexed logs also failed: {fallback_err}"
                     )
-                })?
+                })?;
+            (data, true)
         }
         Err(err) => return Err(err),
     };
-    formatter::output(cfg, &data)?;
-    Ok(())
+    let meta = formatter::Metadata {
+        warnings: storage_fallback_warnings(fell_back),
+        ..Default::default()
+    };
+    formatter::output_with_meta(cfg, &data, &meta)
 }
 
 pub async fn archives_list(cfg: &Config) -> Result<()> {
@@ -1891,5 +1907,33 @@ mod tests {
                 || FLEX_FALLBACK_WARNING.contains("--storage flex"),
             "Warning should mention explicit storage options"
         );
+    }
+
+    #[test]
+    fn test_storage_fallback_warning_reaches_envelope_metadata() {
+        let meta = formatter::Metadata {
+            warnings: storage_fallback_warnings(true),
+            ..Default::default()
+        };
+        let envelope =
+            crate::output::build_envelope(serde_json::json!({"data": []}), None, Some(&meta))
+                .unwrap();
+        assert_eq!(
+            envelope["metadata"]["warnings"],
+            serde_json::json!([FLEX_FALLBACK_WARNING])
+        );
+    }
+
+    #[test]
+    fn test_no_storage_fallback_adds_no_envelope_warning() {
+        assert!(storage_fallback_warnings(false).is_empty());
+        let meta = formatter::Metadata {
+            warnings: storage_fallback_warnings(false),
+            ..Default::default()
+        };
+        let envelope =
+            crate::output::build_envelope(serde_json::json!({"data": []}), None, Some(&meta))
+                .unwrap();
+        assert!(envelope["metadata"].get("warnings").is_none());
     }
 }

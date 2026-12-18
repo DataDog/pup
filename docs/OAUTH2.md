@@ -94,11 +94,35 @@ pup --org staging-child auth token
 ```
 
 The command writes only the current access token and a trailing newline to
-stdout. It uses the normal `DD_ACCESS_TOKEN`-then-stored-OAuth precedence and
+stdout. It uses the normal `DD_ACCESS_TOKEN`, then credential helper (see
+below), then stored OAuth precedence and
 refreshes an expired stored token automatically when possible. Diagnostics and
 errors are written to stderr. Treat stdout as a secret: do not record it in logs,
 terminal transcripts, or shell traces. This explicit export command is omitted
 from Pup's AI-agent command schemas and is not available in WASM builds.
+
+### 6. Use a Datadog credential helper
+
+When a Datadog credential helper is configured, native Pup builds get their
+access token from it instead of the stored OAuth session. A helper counts as
+configured when `DD_CREDENTIAL_HELPER` is set, or when the credential helper
+config (`$DD_CREDENTIAL_CONFIG`, or `~/.config/datadog/credentials.json`) has a
+`credsStore` or any site. Pup runs `datadog-credential-<name> get` with a
+`credentials.datadoghq.com/v1alpha1` request and uses the returned Bearer token
+for every command, including `pup auth token`.
+
+```bash
+pup --org prod monitors list   # org ID, org UUID or alias from credentials.json
+DD_ORG_UUID=3f1c7e2a-5b8d-4e6f-9a01-2b3c4d5e6f70 DD_SITE=datadoghq.com pup auth token
+```
+
+Precedence is `DD_ACCESS_TOKEN` (or `access_token` in Pup's config), then the
+configured helper, then the stored OAuth session. With a helper configured,
+`--org` and `DD_ORG` name an org in the helper config, not a Pup login session.
+A configured helper that fails is an error; Pup does not fall back to the
+stored session. Pup rejects a credential whose site or org differs from the
+request, and never prints the helper's stdout in errors. `pup auth login`,
+`logout` and `refresh` still manage the OAuth session and don't run the helper.
 
 ## OAuth2 Flow Details
 

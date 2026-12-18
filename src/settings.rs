@@ -223,9 +223,10 @@ impl Config {
         validate_site(&site)?;
 
         // If no token from env/file, try loading from keychain/storage (where `pup auth login` saves)
+        // A configured credential helper replaces the stored session; see apply_credential_helper.
         #[cfg(not(target_arch = "wasm32"))]
         let access_token = access_token.or_else(|| {
-            resolve_credentials
+            (resolve_credentials && !credential_helper_configured())
                 .then(|| load_token_from_storage(&site, org.as_deref()))
                 .flatten()
         });
@@ -744,8 +745,47 @@ pub fn apply_org_override(cfg: &mut Config, org: String) -> Result<()> {
         .ok()
         .filter(|s| !s.is_empty())
         .is_none()
+        && !credential_helper_configured()
     {
         cfg.access_token = load_token_from_storage(&cfg.site, cfg.org.as_deref());
+    }
+    Ok(())
+}
+
+#[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+fn process_env(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.is_empty())
+}
+
+#[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+fn credential_helper_configured() -> bool {
+    crate::auth::credhelper::configured(&process_env)
+}
+
+/// Gets the access token from a configured credential helper unless one was set explicitly.
+/// Runs after `--org`/`--site` overrides, which then name an org in the helper config.
+#[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+pub fn apply_credential_helper(cfg: &mut Config) -> Result<()> {
+    apply_credential_helper_with(cfg, &process_env)
+}
+
+#[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+fn apply_credential_helper_with(
+    cfg: &mut Config,
+    getenv: crate::auth::credhelper::Getenv,
+) -> Result<()> {
+    if cfg.access_token.is_some() {
+        return Ok(());
+    }
+    let selector = crate::auth::credhelper::Selector {
+        site: cfg.site_explicit.then(|| cfg.site.clone()),
+        org: cfg.org.clone(),
+        org_uuid: getenv("DD_ORG_UUID"),
+    };
+    if let Some(helper_token) = crate::auth::credhelper::token(selector, getenv)? {
+        cfg.site = helper_token.site;
+        cfg.site_explicit = true;
+        cfg.access_token = Some(helper_token.token);
     }
     Ok(())
 }
@@ -3182,5 +3222,129 @@ profiles:
         // No session for unknown-org and the no-org fallback is blocked by
         // org.is_some(), so we fall through to the hard-coded default.
         assert_eq!(cfg.site, "datadoghq.com");
+    }
+
+    #[cfg(unix)]
+    mod credential_helper {
+        use super::*;
+        use std::collections::HashMap;
+        use std::os::unix::fs::PermissionsExt;
+
+        const UUID: &str = "3f1c7e2a-5b8d-4e6f-9a01-2b3c4d5e6f70";
+
+        struct Fixture {
+            dir: PathBuf,
+            vars: HashMap<String, String>,
+        }
+
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        // A helper config for org 1234567 ("prod") on `site`, and a helper printing a token for `cred_site`.
+        fn fixture(site: &str, cred_site: &str) -> Fixture {
+            let dir = std::env::temp_dir().join(format!(
+                "pup-settings-credhelper-{}-{}",
+                std::process::id(),
+                rand::random::<u64>()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let config = dir.join("credentials.json");
+            std::fs::write(
+                &config,
+                format!(
+                    r#"{{"sites":{{"{site}":{{"helper":"fake","orgs":{{"1234567":{{"orgUUID":"{UUID}","aliases":["prod"]}}}}}}}}}}"#
+                ),
+            )
+            .unwrap();
+            let helper = dir.join("datadog-credential-fake");
+            std::fs::write(
+                &helper,
+                format!(
+                    "#!/bin/sh\ncat >/dev/null\necho '{{\"apiVersion\":\"credentials.datadoghq.com/v1alpha1\",\"kind\":\"Credential\",\"status\":{{\"token\":\"helper-token\",\"tokenType\":\"Bearer\",\"site\":\"{cred_site}\",\"orgUUID\":\"{UUID}\"}}}}'\n"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let vars = HashMap::from([
+                ("PATH".to_string(), dir.display().to_string()),
+                (
+                    "DD_CREDENTIAL_CONFIG".to_string(),
+                    config.display().to_string(),
+                ),
+            ]);
+            Fixture { dir, vars }
+        }
+
+        fn apply(cfg: &mut Config, vars: &HashMap<String, String>) -> Result<()> {
+            let getenv = |k: &str| vars.get(k).cloned();
+            apply_credential_helper_with(cfg, &getenv)
+        }
+
+        #[test]
+        fn no_helper_config_leaves_credentials_unchanged() {
+            let dir =
+                std::env::temp_dir().join(format!("pup-settings-nohelper-{}", std::process::id()));
+            let vars = HashMap::from([("HOME".to_string(), dir.display().to_string())]);
+            let mut cfg = make_cfg(None, None, None);
+            apply(&mut cfg, &vars).unwrap();
+            assert!(cfg.access_token.is_none());
+            assert_eq!(cfg.site, "datadoghq.com");
+        }
+
+        #[test]
+        fn helper_token_and_site_are_used() {
+            let fx = fixture("datadoghq.eu", "datadoghq.eu");
+            let mut cfg = make_cfg(None, None, None);
+            cfg.org = Some("prod".into());
+            apply(&mut cfg, &fx.vars).unwrap();
+            assert_eq!(cfg.access_token.as_deref(), Some("helper-token"));
+            assert_eq!(cfg.site, "datadoghq.eu");
+            assert!(cfg.site_explicit);
+        }
+
+        #[test]
+        fn explicit_token_wins_over_helper() {
+            let fx = fixture("datadoghq.com", "datadoghq.com");
+            let mut cfg = make_cfg(None, None, Some("explicit"));
+            cfg.org = Some("prod".into());
+            apply(&mut cfg, &fx.vars).unwrap();
+            assert_eq!(cfg.access_token.as_deref(), Some("explicit"));
+        }
+
+        #[test]
+        fn site_mismatch_fails_closed() {
+            let fx = fixture("datadoghq.com", "datadoghq.eu");
+            let mut cfg = make_cfg(None, None, None);
+            cfg.org = Some("prod".into());
+            let err = format!("{:#}", apply(&mut cfg, &fx.vars).unwrap_err());
+            assert!(err.contains("site"), "{err}");
+            assert!(!err.contains("helper-token"), "{err}");
+            assert!(cfg.access_token.is_none());
+        }
+
+        #[test]
+        fn unknown_org_fails_closed_instead_of_falling_back() {
+            let fx = fixture("datadoghq.com", "datadoghq.com");
+            let mut cfg = make_cfg(None, None, None);
+            cfg.org = Some("my-pup-profile".into());
+            assert!(apply(&mut cfg, &fx.vars).is_err());
+            assert!(cfg.access_token.is_none());
+        }
+
+        #[test]
+        fn explicit_site_is_passed_to_the_helper_config() {
+            let fx = fixture("datadoghq.com", "datadoghq.com");
+            let mut cfg = make_cfg(None, None, None);
+            cfg.org = Some("prod".into());
+            cfg.site = "datadoghq.eu".into();
+            cfg.site_explicit = true;
+            assert!(
+                apply(&mut cfg, &fx.vars).is_err(),
+                "prod is configured on datadoghq.com, not eu"
+            );
+        }
     }
 }

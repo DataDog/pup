@@ -173,7 +173,7 @@ pub async fn query_entities(cfg: &Config, options: EntityQueryOptions) -> Result
         for warning in &warnings {
             eprintln!("Warning: {warning}");
         }
-        return formatter::format_and_print(&raw, &cfg.output_format, cfg.jq.as_deref());
+        return formatter::output(cfg, &raw);
     }
 
     let mut normalized = fetch_normalized_pages(cfg, &options, &query_pairs).await?;

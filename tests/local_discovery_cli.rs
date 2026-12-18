@@ -263,6 +263,60 @@ fn local_settings_keep_output_and_filter_precedence() {
 }
 
 #[test]
+fn local_lists_honor_output_format_and_jq() {
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.0.join("aliases.yaml"),
+        "errors: logs search --query=status:error\n",
+    )
+    .unwrap();
+    let stdout = |args: &[&str]| {
+        let output = fixture.run(args, "datadoghq.com");
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let json = |args: &[&str]| serde_json::from_str::<serde_json::Value>(&stdout(args)).unwrap();
+
+    let aliases = json(&["alias", "list"]);
+    assert_eq!(aliases["status"], "success");
+    assert_eq!(
+        aliases["data"],
+        serde_json::json!([{"name": "errors", "command": "logs search --query=status:error"}])
+    );
+    assert_eq!(aliases["metadata"]["count"], 1);
+    let name = json(&["--no-envelope", "--jq", ".[0].name", "alias", "list"]);
+    assert_eq!(name, "errors");
+    assert!(stdout(&["--output", "yaml", "alias", "list"]).contains("name: errors"));
+    let csv = stdout(&["--output", "csv", "alias", "list"]);
+    assert!(csv.lines().any(|line| line.contains("errors")), "{csv}");
+    // The table branch keeps its human-readable rendering.
+    assert_eq!(
+        stdout(&["--output", "table", "alias", "list"]),
+        "errors = logs search --query=status:error\n"
+    );
+
+    let skills = json(&["skills", "list"]);
+    assert!(skills["data"].as_array().is_some_and(|s| !s.is_empty()));
+    let count = json(&["--no-envelope", "--jq", "length", "skills", "list"]);
+    assert_eq!(count, skills["data"].as_array().unwrap().len());
+
+    let extensions = json(&["extension", "list"]);
+    assert_eq!(extensions["data"], serde_json::json!([]));
+    let extensions = json(&["--no-envelope", "--jq", "length", "extension", "list"]);
+    assert_eq!(extensions, 0);
+    assert!(
+        stdout(&["--output", "table", "extension", "list"]).contains("No extensions installed.")
+    );
+
+    let output = fixture.run(&["--jq", ".[", "alias", "list"], "datadoghq.com");
+    assert!(!output.status.success(), "an invalid --jq must fail");
+}
+
+#[test]
 fn api_commands_keep_authentication_and_site_trust_gates() {
     let fixture = Fixture::new();
     for args in [

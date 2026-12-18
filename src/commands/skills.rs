@@ -72,7 +72,7 @@ pub fn list(cfg: &crate::config::Config, entry_type: Option<String>) -> Result<(
 
     let items: Vec<serde_json::Value> = entries.iter().map(|entry| list_item(entry)).collect();
 
-    crate::formatter::format_and_print(&items, &cfg.output_format, cfg.jq.as_deref())?;
+    crate::formatter::output(cfg, &items)?;
     Ok(())
 }
 

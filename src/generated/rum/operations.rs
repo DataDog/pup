@@ -51,9 +51,11 @@ pub enum Command {
         #[arg(long = "query")]
         query: Option<String>,
         /// Offset for pagination.
+        /// Defaults to 0.
         #[arg(long = "page-offset")]
         page_offset: Option<i64>,
         /// Number of items per page. Maximum of 100.
+        /// Defaults to 50.
         #[arg(long = "page-limit")]
         page_limit: Option<i64>,
         /// Filter operations by the email of their creator.

@@ -19,7 +19,7 @@ const AI_SETUP_BIN: &str = "ai-setup-cli";
 //   3. Run `pup setup` end to end on a fresh `pup auth login` session.
 // A floating `latest` once shipped a release that needed product_analytics_apps_write
 // and 403'd.
-const AI_SETUP_DEFAULT_VERSION: &str = "2.0.42";
+const AI_SETUP_DEFAULT_VERSION: &str = "2.0.43";
 const AI_SETUP_PACKAGE_ENV: &str = "PUP_SETUP_AI_SETUP_PACKAGE";
 const MIN_NODE_MAJOR: u32 = 22;
 const NODE_DOWNLOAD_URL: &str = "https://nodejs.org/en/download";
@@ -619,7 +619,7 @@ mod tests {
             args(&[
                 "-y",
                 "--package",
-                "@datadog/ai-setup-cli@2.0.42",
+                "@datadog/ai-setup-cli@2.0.43",
                 "ai-setup-cli",
                 "--headless",
                 "--site",
@@ -763,10 +763,10 @@ mod tests {
 
     #[test]
     fn package_spec_defaults_to_pinned_version() {
-        assert_eq!(package_spec(None).unwrap(), "@datadog/ai-setup-cli@2.0.42");
+        assert_eq!(package_spec(None).unwrap(), "@datadog/ai-setup-cli@2.0.43");
         assert_eq!(
             package_spec(Some("  ")).unwrap(),
-            "@datadog/ai-setup-cli@2.0.42"
+            "@datadog/ai-setup-cli@2.0.43"
         );
     }
 

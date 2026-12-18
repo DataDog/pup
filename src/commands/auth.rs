@@ -862,8 +862,14 @@ mod tests {
             org_uuid: None,
             site_domain: None,
         };
-        let valid_token = token_set(chrono::Utc::now().timestamp(), 3600, "refresh");
-        for (tokens, expected_status) in [(None, "no token"), (Some(&valid_token), "valid")] {
+        let now = chrono::Utc::now().timestamp();
+        let valid_token = token_set(now, 3600, "refresh");
+        let expired_token = token_set(now - 7200, 3600, "refresh");
+        for (tokens, expected_status) in [
+            (None, "no token"),
+            (Some(&valid_token), "valid"),
+            (Some(&expired_token), "expired"),
+        ] {
             for (stored, expected) in [
                 (Some("datadoghq.eu"), Some("datadoghq.eu")),
                 (None, None),
@@ -892,6 +898,8 @@ mod tests {
                     .join(separator);
                     assert_eq!(rendered.lines().next(), Some(headers.as_str()));
                 }
+                let table_row = session_list_row(&session, tokens, &OutputFormat::Table);
+                assert!(table_row.get("site_domain").is_none());
             }
         }
     }

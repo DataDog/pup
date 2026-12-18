@@ -1020,7 +1020,15 @@ pub fn list_sessions() -> Result<Vec<SessionEntry>> {
 #[cfg(not(target_arch = "wasm32"))]
 fn read_sessions_from_paths(path: &Path, legacy_path: Option<&Path>) -> Result<Vec<SessionEntry>> {
     match read_path_with_fallback(path, legacy_path)? {
-        Some(json) => Ok(serde_json::from_str(&json).unwrap_or_default()),
+        Some(json) => {
+            let mut entries: Vec<SessionEntry> = serde_json::from_str(&json).unwrap_or_default();
+            for entry in &mut entries {
+                entry.site_domain =
+                    crate::settings::session_site_domain(&entry.site, entry.site_domain.as_deref())
+                        .map(String::from);
+            }
+            Ok(entries)
+        }
         None => Ok(vec![]),
     }
 }
@@ -1680,6 +1688,23 @@ mod tests {
         assert_eq!(parsed[0].site, "org.datadoghq.eu");
         assert!(parsed[0].site_domain.is_none());
         assert_eq!(parsed[1].org.as_deref(), Some("us"));
+    }
+
+    #[test]
+    fn test_read_sessions_reconciles_invalid_site_domain_strings() {
+        let dir = TempDir::new("invalid_site_domain");
+        let path = dir.path().join("sessions.json");
+        std::fs::write(
+            &path,
+            r#"[{"site":"example-org.datadoghq.eu","org":"eu","site_domain":"invalid.example"},{"site":"example-org.datadoghq.com","org":"us3","site_domain":"us3.datadoghq.com"}]"#,
+        )
+        .unwrap();
+        let entries = read_sessions_from_paths(&path, None).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].site_domain.is_none());
+        assert_eq!(entries[1].site_domain.as_deref(), Some("us3.datadoghq.com"));
+        let reserialized = serde_json::to_string(&entries).unwrap();
+        assert!(!reserialized.contains("invalid.example"));
     }
 
     #[test]

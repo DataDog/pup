@@ -968,18 +968,19 @@ pub fn is_datadog_owned_host(host: &str) -> bool {
 /// Regional endpoint metadata is advisory and must agree with the saved site.
 pub fn session_site_domain<'a>(site: &str, callback_domain: Option<&'a str>) -> Option<&'a str> {
     let domain = callback_domain.filter(|domain| KNOWN_SITES.contains(domain))?;
-    if KNOWN_SITES.contains(&site) {
-        return (site == domain).then_some(domain);
+    if let Some(canonical) = KNOWN_SITES.iter().find(|k| k.eq_ignore_ascii_case(site)) {
+        return (*canonical == domain).then_some(domain);
     }
     if validate_site(site).is_err() {
         return None;
     }
     let (subdomain, parent) = site.split_once('.')?;
-    let same_base_domain = DATADOG_BASE_DOMAINS.contains(&parent)
-        && (domain == parent
-            || domain
-                .strip_suffix(parent)
-                .is_some_and(|p| p.ends_with('.')));
+    let same_base_domain = DATADOG_BASE_DOMAINS
+        .iter()
+        .find(|base| base.eq_ignore_ascii_case(parent))
+        .is_some_and(|base| {
+            domain == *base || domain.strip_suffix(base).is_some_and(|p| p.ends_with('.'))
+        });
     (!subdomain.is_empty() && same_base_domain).then_some(domain)
 }
 
@@ -1448,6 +1449,29 @@ mod tests {
                 "extra.example-org.datadoghq.com",
                 Some("us3.datadoghq.com"),
                 None,
+            ),
+            (
+                "example-org.datadoghq.com",
+                Some("ap1.datadoghq.com"),
+                Some("ap1.datadoghq.com"),
+            ),
+            (
+                "example-org.datadoghq.com",
+                Some("ap2.datadoghq.com"),
+                Some("ap2.datadoghq.com"),
+            ),
+            (
+                "example-org.datadoghq.com",
+                Some("uk1.datadoghq.com"),
+                Some("uk1.datadoghq.com"),
+            ),
+            ("dd.datad0g.com", Some("datad0g.com"), Some("datad0g.com")),
+            ("dd.datad0g.com", Some("datadoghq.com"), None),
+            ("US3.datadoghq.com", Some("us5.datadoghq.com"), None),
+            (
+                "US3.datadoghq.com",
+                Some("us3.datadoghq.com"),
+                Some("us3.datadoghq.com"),
             ),
             ("enterprise-proxy.example", Some("datadoghq.eu"), None),
             ("us3.datadoghq.com", Some("datadoghq.com"), None),

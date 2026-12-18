@@ -453,7 +453,7 @@ DD_ORG=prod-child pup metrics query --query "avg:system.cpu.user{*}"
 ### Inspecting and managing sessions
 
 ```bash
-# List every stored session (site, org, org_uuid, scopes, expiry, status).
+# List every stored session (site, org, org_uuid, scopes, expiry, status; JSON also includes site_domain).
 pup auth list
 
 # Refresh a specific named session.
@@ -606,7 +606,7 @@ This indicates a potential security issue. Run `pup auth login` again to start a
 ~/.config/pup/
 ├── client_<site>.json      # DCR client credentials, one per site (shared across orgs)
 ├── tokens_<site>.json      # OAuth2 tokens, one per site (keyed internally by org)
-└── sessions.json           # Named-session registry (site, org, org_uuid; no secrets)
+└── sessions.json           # Named-session registry (site, org, optional org_uuid and site_domain; no secrets)
 ```
 
 On platforms using the secure-store backend (macOS, plus Linux/Windows

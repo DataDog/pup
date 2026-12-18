@@ -333,7 +333,7 @@ pup auth login --org acme-prod --site acme.datadoghq.com
 # Pup remembers the UUID for later sign-ins to this named session.
 pup auth login --org acme-prod --org-uuid 11111111-2222-3333-4444-555555555555
 
-# List stored sessions as JSON, including the sign-in site and regional site_domain when known.
+# List stored sessions as JSON, including the stored session site and regional site_domain when known.
 pup auth list --output json
 
 # Refresh or log out a specific named session.

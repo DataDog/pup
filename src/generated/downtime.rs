@@ -166,18 +166,19 @@ pub async fn list(
         .await
         .map_err(|e| anyhow::anyhow!("failed to list_downtimes: {:?}", e))?;
     let count = resp.data.as_ref().map_or(0, |d| d.len());
-    // A full page may mean more results; next_page is the 0-based --page value.
+    // API signals beat the full-page guess; next_page is the 0-based --page value.
     let next_page = match page_size {
-        Some(n) if count >= n as usize => {
-            let total = serde_json::to_value(&resp)
-                .ok()
-                .and_then(|v| v.pointer("/meta/page/total_filtered_count")?.as_u64());
+        Some(n) => {
+            let resp_value = serde_json::to_value(&resp).ok();
             let seen = page.offset::<u64>()?.saturating_add(count as u64);
-            if total.is_none_or(|t| seen < t) {
-                Some(page.api_page::<u64>()? + 1)
-            } else {
-                None
-            }
+            let total = resp_value
+                .as_ref()
+                .and_then(|v| v.pointer("/meta/page/total_filtered_count")?.as_u64())
+                .map(|t| seen < t);
+            let more = total.unwrap_or(count >= n as usize);
+            more.then(|| page.api_page::<u64>())
+                .transpose()?
+                .map(|p| p + 1)
         }
         _ => None,
     };

@@ -133,6 +133,10 @@ fn sort_subcommands_by_name(command: clap::Command) -> clap::Command {
 pub(crate) fn cli_command() -> clap::Command {
     #[allow(unused_mut)]
     let mut cmd = sort_subcommands_by_name(Cli::command());
+    #[cfg(generated_tag = "action")]
+    {
+        cmd = cmd.mut_subcommand("action", sort_subcommands_by_name);
+    }
     #[cfg(generated_tag = "authn-mappings")]
     {
         cmd = cmd.mut_subcommand("authn-mappings", sort_subcommands_by_name);
@@ -214,6 +218,11 @@ enum Commands {
     Acp {
         #[command(subcommand)]
         action: AcpActions,
+    },
+    /// Manage action resources
+    Action {
+        #[command(subcommand)]
+        action: ActionActions,
     },
     /// Schema and guide for the datadog-agent daemon and AI coding assistants
     ///
@@ -5735,6 +5744,16 @@ enum WidgetActions {
     },
 }
 
+// ---- Actions ----
+#[derive(Subcommand)]
+enum ActionActions {
+    #[command(flatten)]
+    Connections(ActionConnectionCommands),
+    #[cfg(generated_tag = "action")]
+    #[command(flatten)]
+    Generated(crate::generated::action::Command),
+}
+
 // ---- Workflows ----
 #[derive(Subcommand)]
 enum WorkflowActions {
@@ -5796,6 +5815,12 @@ enum WorkflowActions {
         #[command(subcommand)]
         action: WorkflowInstanceActions,
     },
+    #[command(flatten)]
+    Connections(ActionConnectionCommands),
+}
+
+#[derive(Subcommand)]
+enum ActionConnectionCommands {
     /// Manage action connections
     ///
     /// AUTHENTICATION:
@@ -5807,12 +5832,12 @@ enum WorkflowActions {
     #[command(verbatim_doc_comment)]
     Connections {
         #[command(subcommand)]
-        action: WorkflowConnectionActions,
+        action: ActionConnectionActions,
     },
 }
 
 #[derive(Subcommand)]
-enum WorkflowConnectionActions {
+enum ActionConnectionActions {
     /// Get an action connection by ID
     Get { connection_id: String },
     /// Create an action connection from a JSON file
@@ -5828,6 +5853,27 @@ enum WorkflowConnectionActions {
     },
     /// Delete an action connection
     Delete { connection_id: String },
+}
+
+impl ActionConnectionCommands {
+    async fn run(self, cfg: &config::Config) -> anyhow::Result<()> {
+        let Self::Connections { action } = self;
+        match action {
+            ActionConnectionActions::Get { connection_id } => {
+                commands::workflows::connections_get(cfg, &connection_id).await
+            }
+            ActionConnectionActions::Create { file } => {
+                commands::workflows::connections_create(cfg, &file).await
+            }
+            ActionConnectionActions::Update {
+                connection_id,
+                file,
+            } => commands::workflows::connections_update(cfg, &connection_id, &file).await,
+            ActionConnectionActions::Delete { connection_id } => {
+                commands::workflows::connections_delete(cfg, &connection_id).await
+            }
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -22825,6 +22871,15 @@ async fn execute_cli(
                 }
             }
         }
+        // --- Actions ---
+        Commands::Action { action } => match action {
+            ActionActions::Connections(connections) => connections.run(&cfg).await?,
+            #[cfg(generated_tag = "action")]
+            ActionActions::Generated(action) => {
+                cfg.validate_auth()?;
+                crate::generated::action::run(&cfg, action).await?;
+            }
+        },
         // --- Workflows ---
         Commands::Workflows { action } => match action {
             WorkflowActions::Get { workflow_id } => {
@@ -22878,23 +22933,7 @@ async fn execute_cli(
                     commands::workflows::instance_cancel(&cfg, &workflow_id, &instance_id).await?;
                 }
             },
-            WorkflowActions::Connections { action } => match action {
-                WorkflowConnectionActions::Get { connection_id } => {
-                    commands::workflows::connections_get(&cfg, &connection_id).await?;
-                }
-                WorkflowConnectionActions::Create { file } => {
-                    commands::workflows::connections_create(&cfg, &file).await?;
-                }
-                WorkflowConnectionActions::Update {
-                    connection_id,
-                    file,
-                } => {
-                    commands::workflows::connections_update(&cfg, &connection_id, &file).await?;
-                }
-                WorkflowConnectionActions::Delete { connection_id } => {
-                    commands::workflows::connections_delete(&cfg, &connection_id).await?;
-                }
-            },
+            WorkflowActions::Connections(connections) => connections.run(&cfg).await?,
         },
         // --- Generated ---
         Commands::Generated(action) => {

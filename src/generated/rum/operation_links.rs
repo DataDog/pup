@@ -46,11 +46,9 @@ pub enum Command {
         #[arg(long = "feature-id")]
         feature_id: Option<String>,
         /// Offset for pagination.
-        /// Defaults to 0.
         #[arg(long = "page-offset")]
         page_offset: Option<i64>,
         /// Number of items per page. Maximum of 200.
-        /// Defaults to 50.
         #[arg(long = "page-limit")]
         page_limit: Option<i64>,
     },

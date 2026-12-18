@@ -4,6 +4,7 @@ use anyhow::Result;
 use datadog_api_client::datadogV2::api_security_monitoring::SecurityMonitoringAPI;
 use datadog_api_client::datadogV2::model::{
     SecurityMonitoringRuleHygieneActionBatchRequest, SecurityMonitoringRuleHygieneActionRequest,
+    SecurityMonitoringRuleHygieneActionType,
 };
 
 use crate::config::Config;
@@ -40,7 +41,16 @@ pub enum Command {
         /// The ID of the rule.
         rule_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// A hygiene action on a rule.
+        /// - `MUTED`: overrides the rule's health status for 30 days.
+        /// - `ACK`: overrides the rule's health status until the rule's detection logic changes and the rule has health data for the new version. Updates that only change the rule's name, message, tags, or notifications do not end an `ACK`.
+        /// - `NO_ACTION`: clears any previous override.
+        #[arg(long = "action", required_unless_present = "file")]
+        action: Option<String>,
+        /// A note explaining the action.
+        #[arg(long = "note")]
+        note: Option<String>,
     },
 }
 
@@ -48,7 +58,12 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
         Command::BatchRecord { file } => batch_record(cfg, &file).await,
         Command::Get { rule_id } => get(cfg, rule_id).await,
-        Command::Record { rule_id, file } => record(cfg, rule_id, &file).await,
+        Command::Record {
+            rule_id,
+            file,
+            action,
+            note,
+        } => record(cfg, rule_id, file, action, note).await,
     }
 }
 
@@ -58,7 +73,14 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 /// can appear only once per request. If any rule has no health data, no action is recorded
 /// and the request fails with a `404`.
 pub async fn batch_record(cfg: &Config, file: &str) -> Result<()> {
-    let body: SecurityMonitoringRuleHygieneActionBatchRequest = util::read_json_file(file)?;
+    let mut __raw: serde_json::Value = util::read_json_file(file)?;
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("batch_rule_hygiene_action_request"),
+    )?;
+    let body: SecurityMonitoringRuleHygieneActionBatchRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
     let resp = api
         .batch_record_security_monitoring_rule_hygiene_actions(body)
@@ -103,8 +125,38 @@ pub async fn get(cfg: &Config, rule_id: String) -> Result<()> {
 /// the rule has health data for the new version. Updates that only change the rule's name,
 /// message, tags, or notifications do not end an `ACK`. `NO_ACTION` clears any previous
 /// override.
-pub async fn record(cfg: &Config, rule_id: String, file: &str) -> Result<()> {
-    let body: SecurityMonitoringRuleHygieneActionRequest = util::read_json_file(file)?;
+pub async fn record(
+    cfg: &Config,
+    rule_id: String,
+    file: Option<String>,
+    action: Option<String>,
+    note: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("rule_hygiene_action"),
+    )?;
+    if let Some(v) = action {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "action"],
+            serde_json::to_value(parse_security_monitoring_rule_hygiene_action_type(&v)?)?,
+        )?;
+    }
+    if let Some(v) = note {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "note"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: SecurityMonitoringRuleHygieneActionRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
     let resp = api
         .record_security_monitoring_rule_hygiene_action(rule_id, body)
@@ -116,6 +168,17 @@ pub async fn record(cfg: &Config, rule_id: String, file: &str) -> Result<()> {
             )
         })?;
     formatter::output(cfg, &resp)
+}
+
+fn parse_security_monitoring_rule_hygiene_action_type(
+    s: &str,
+) -> Result<SecurityMonitoringRuleHygieneActionType> {
+    Ok(match s {
+        "MUTED" => SecurityMonitoringRuleHygieneActionType::MUTED,
+        "ACK" => SecurityMonitoringRuleHygieneActionType::ACK,
+        "NO_ACTION" => SecurityMonitoringRuleHygieneActionType::NO_ACTION,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: MUTED, ACK, NO_ACTION"),
+    })
 }
 
 #[cfg(test)]

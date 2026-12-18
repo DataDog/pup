@@ -4,7 +4,9 @@ use anyhow::Result;
 use datadog_api_client::datadogV2::api_csm_threats::{
     CSMThreatsAPI, SearchCSMThreatsAgentEventsOptionalParams,
 };
-use datadog_api_client::datadogV2::model::CSMThreatsAgentEventsSearchRequest;
+use datadog_api_client::datadogV2::model::{
+    CSMThreatsAgentEventsSearchRequest, CSMThreatsAgentEventsSort,
+};
 
 use crate::config::Config;
 use crate::formatter;
@@ -25,12 +27,67 @@ pub enum Command {
     Search {
         #[arg(long = "file")]
         file: Option<String>,
+        /// Minimum time for the requested events. Supports ISO 8601 dates, date math, and timestamps
+        /// in milliseconds.
+        #[arg(long = "from")]
+        from: Option<String>,
+        /// Include internal agent events, such as heartbeats, rule set loads, self-tests, and activity dumps.
+        /// By default, internal events are excluded, matching the Agent Events explorer.
+        #[arg(long = "include-internal-events")]
+        include_internal_events: Option<bool>,
+        /// Search query following the event search syntax. The query is always scoped to
+        /// Workload Protection agent events.
+        #[arg(long = "query")]
+        query: Option<String>,
+        /// Maximum time for the requested events. Supports ISO 8601 dates, date math, and timestamps
+        /// in milliseconds.
+        #[arg(long = "to")]
+        to: Option<String>,
+        /// Time offset from UTC (in seconds) used to resolve date math rounding in `from` and `to`
+        /// (such as `now/d`) and dates without an explicit timezone. It can be combined with relative
+        /// `from` and `to` values, but it does not shift durations such as `now-15m`. Defaults to 0 (UTC).
+        /// Must be between -64800 and 64800 (±18 hours).
+        #[arg(long = "time-offset")]
+        time_offset: Option<i64>,
+        /// Cursor for the next page of results, from `meta.page.after` in the previous response.
+        #[arg(long = "cursor")]
+        cursor_: Option<String>,
+        /// Maximum number of events in the response.
+        #[arg(long = "limit")]
+        limit: Option<i32>,
+        /// Sort order of the agent events.
+        #[arg(long = "sort")]
+        sort: Option<String>,
     },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
-        Command::Search { file } => search(cfg, file).await,
+        Command::Search {
+            file,
+            from,
+            include_internal_events,
+            query,
+            to,
+            time_offset,
+            cursor_,
+            limit,
+            sort,
+        } => {
+            search(
+                cfg,
+                file,
+                from,
+                include_internal_events,
+                query,
+                to,
+                time_offset,
+                cursor_,
+                limit,
+                sort,
+            )
+            .await
+        }
     }
 }
 
@@ -44,11 +101,72 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 /// unless `filter.include_internal_events` is `true`. Results respect the caller's data access restrictions.
 ///
 /// [1]: https://docs.datadoghq.com/logs/guide/collect-multiple-logs-with-pagination
-pub async fn search(cfg: &Config, file: Option<String>) -> Result<()> {
+pub async fn search(
+    cfg: &Config,
+    file: Option<String>,
+    from: Option<String>,
+    include_internal_events: Option<bool>,
+    query: Option<String>,
+    to: Option<String>,
+    time_offset: Option<i64>,
+    cursor_: Option<String>,
+    limit: Option<i32>,
+    sort: Option<String>,
+) -> Result<()> {
     let api = crate::make_api!(CSMThreatsAPI, cfg);
     let mut params = SearchCSMThreatsAgentEventsOptionalParams::default();
-    if let Some(file) = file {
-        let body: CSMThreatsAgentEventsSearchRequest = util::read_json_file(&file)?;
+    if file.is_some()
+        || from.is_some()
+        || include_internal_events.is_some()
+        || query.is_some()
+        || to.is_some()
+        || time_offset.is_some()
+        || cursor_.is_some()
+        || limit.is_some()
+        || sort.is_some()
+    {
+        let mut __raw: serde_json::Value = match file {
+            Some(path) => util::read_json_file(&path)?,
+            None => serde_json::json!({}),
+        };
+        if let Some(v) = from {
+            util::set_json_path(&mut __raw, &["filter", "from"], serde_json::json!(v))?;
+        }
+        if let Some(v) = include_internal_events {
+            util::set_json_path(
+                &mut __raw,
+                &["filter", "include_internal_events"],
+                serde_json::json!(v),
+            )?;
+        }
+        if let Some(v) = query {
+            util::set_json_path(&mut __raw, &["filter", "query"], serde_json::json!(v))?;
+        }
+        if let Some(v) = to {
+            util::set_json_path(&mut __raw, &["filter", "to"], serde_json::json!(v))?;
+        }
+        if let Some(v) = time_offset {
+            util::set_json_path(
+                &mut __raw,
+                &["options", "time_offset"],
+                serde_json::json!(v),
+            )?;
+        }
+        if let Some(v) = cursor_ {
+            util::set_json_path(&mut __raw, &["page", "cursor"], serde_json::json!(v))?;
+        }
+        if let Some(v) = limit {
+            util::set_json_path(&mut __raw, &["page", "limit"], serde_json::json!(v))?;
+        }
+        if let Some(v) = sort {
+            util::set_json_path(
+                &mut __raw,
+                &["sort"],
+                serde_json::to_value(parse_c_s_m_threats_agent_events_sort(&v)?)?,
+            )?;
+        }
+        let body: CSMThreatsAgentEventsSearchRequest = serde_json::from_value(__raw)
+            .map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
         params = params.body(body);
     }
     let resp = api
@@ -62,4 +180,12 @@ pub async fn search(cfg: &Config, file: Option<String>) -> Result<()> {
         ..Default::default()
     };
     formatter::output_with_meta(cfg, &resp, &meta)
+}
+
+fn parse_c_s_m_threats_agent_events_sort(s: &str) -> Result<CSMThreatsAgentEventsSort> {
+    Ok(match s {
+        "timestamp" => CSMThreatsAgentEventsSort::TIMESTAMP_ASCENDING,
+        "-timestamp" => CSMThreatsAgentEventsSort::TIMESTAMP_DESCENDING,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: timestamp, -timestamp"),
+    })
 }

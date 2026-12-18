@@ -18,6 +18,27 @@ pub enum Command {
     Create {
         #[arg(long = "file")]
         file: String,
+        /// RUM application ID.
+        #[arg(long = "application-id")]
+        application_id: Option<uuid::Uuid>,
+        /// The category of the RUM operation.
+        #[arg(long = "category")]
+        category: Option<String>,
+        /// A description of the RUM operation.
+        #[arg(long = "description")]
+        description: Option<String>,
+        /// A human-readable display name for the RUM operation.
+        #[arg(long = "display-name")]
+        display_name: Option<String>,
+        /// The list of journey IDs associated with the RUM operation.
+        #[arg(long = "feature-ids")]
+        feature_ids: Option<String>,
+        /// The unique name of the RUM operation. Must not contain spaces.
+        #[arg(long = "name")]
+        name: Option<String>,
+        /// A list of tags associated with the RUM operation.
+        #[arg(long = "tags")]
+        tags: Option<String>,
     },
     /// Delete a RUM operation
     ///
@@ -80,12 +101,55 @@ pub enum Command {
         rum_operation_id: String,
         #[arg(long = "file")]
         file: String,
+        /// RUM application ID.
+        #[arg(long = "application-id")]
+        application_id: Option<uuid::Uuid>,
+        /// The category of the RUM operation.
+        #[arg(long = "category")]
+        category: Option<String>,
+        /// A description of the RUM operation.
+        #[arg(long = "description")]
+        description: Option<String>,
+        /// A human-readable display name for the RUM operation.
+        #[arg(long = "display-name")]
+        display_name: Option<String>,
+        /// The list of journey IDs associated with the RUM operation.
+        #[arg(long = "feature-ids")]
+        feature_ids: Option<String>,
+        /// The unique name of the RUM operation. Must not contain spaces.
+        #[arg(long = "name")]
+        name: Option<String>,
+        /// A list of tags associated with the RUM operation.
+        #[arg(long = "tags")]
+        tags: Option<String>,
     },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
-        Command::Create { file } => create(cfg, &file).await,
+        Command::Create {
+            file,
+            application_id,
+            category,
+            description,
+            display_name,
+            feature_ids,
+            name,
+            tags,
+        } => {
+            create(
+                cfg,
+                &file,
+                application_id,
+                category,
+                description,
+                display_name,
+                feature_ids,
+                name,
+                tags,
+            )
+            .await
+        }
         Command::Delete { rum_operation_id } => delete(cfg, rum_operation_id).await,
         Command::Get { rum_operation_id } => get(cfg, rum_operation_id).await,
         Command::GetByName { name } => get_by_name(cfg, name).await,
@@ -113,15 +177,114 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
         Command::Update {
             rum_operation_id,
             file,
-        } => update(cfg, rum_operation_id, &file).await,
+            application_id,
+            category,
+            description,
+            display_name,
+            feature_ids,
+            name,
+            tags,
+        } => {
+            update(
+                cfg,
+                rum_operation_id,
+                &file,
+                application_id,
+                category,
+                description,
+                display_name,
+                feature_ids,
+                name,
+                tags,
+            )
+            .await
+        }
     }
 }
 
 /// Create a RUM operation
 ///
 /// Create a new RUM operation, defining the journey used to detect it from RUM events.
-pub async fn create(cfg: &Config, file: &str) -> Result<()> {
-    let body: RUMOperationCreateRequest = util::read_json_file(file)?;
+pub async fn create(
+    cfg: &Config,
+    file: &str,
+    application_id: Option<uuid::Uuid>,
+    category: Option<String>,
+    description: Option<String>,
+    display_name: Option<String>,
+    feature_ids: Option<String>,
+    name: Option<String>,
+    tags: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = util::read_json_file(file)?;
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("operations"),
+    )?;
+    if let Some(v) = application_id {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "application_id"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = category {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "category"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = description {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "description"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = display_name {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "display_name"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = feature_ids {
+        let parsed: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "feature_ids"],
+            serde_json::json!(parsed),
+        )?;
+    }
+    if let Some(v) = name {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "name"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = tags {
+        let parsed: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "tags"],
+            serde_json::json!(parsed),
+        )?;
+    }
+    let body: RUMOperationCreateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMOperationsAPI, cfg);
     let resp = api
         .create_rum_operation(body)
@@ -234,8 +397,92 @@ pub async fn list(
 /// Update an existing RUM operation. The `name`, `tags`, and `journey_rum` fields are required, and
 /// `journey_rum` is fully replaced on every update. When omitted, `display_name`, `category`,
 /// `application_id`, and `feature_ids` keep their existing value, and `description` is cleared.
-pub async fn update(cfg: &Config, rum_operation_id: String, file: &str) -> Result<()> {
-    let body: RUMOperationUpdateRequest = util::read_json_file(file)?;
+pub async fn update(
+    cfg: &Config,
+    rum_operation_id: String,
+    file: &str,
+    application_id: Option<uuid::Uuid>,
+    category: Option<String>,
+    description: Option<String>,
+    display_name: Option<String>,
+    feature_ids: Option<String>,
+    name: Option<String>,
+    tags: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = util::read_json_file(file)?;
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("operations"),
+    )?;
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "id"],
+        serde_json::json!(&rum_operation_id),
+    )?;
+    if let Some(v) = application_id {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "application_id"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = category {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "category"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = description {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "description"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = display_name {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "display_name"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = feature_ids {
+        let parsed: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "feature_ids"],
+            serde_json::json!(parsed),
+        )?;
+    }
+    if let Some(v) = name {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "name"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = tags {
+        let parsed: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "tags"],
+            serde_json::json!(parsed),
+        )?;
+    }
+    let body: RUMOperationUpdateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMOperationsAPI, cfg);
     let resp = api
         .update_rum_operation(rum_operation_id, body)

@@ -43,9 +43,11 @@ pub enum Command {
     /// List all AuthN Mappings in the organization.
     List {
         /// Number of items to return per page. The maximum allowed value is 100.
+        /// Defaults to 10.
         #[arg(long = "page-size")]
         page_size: Option<i64>,
         /// Specific page number to return.
+        /// Defaults to 0.
         #[arg(long = "page-number")]
         page_number: Option<i64>,
         /// Sort AuthN Mappings depending on the given field.

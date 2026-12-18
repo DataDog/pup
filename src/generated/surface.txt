@@ -107,6 +107,7 @@ rum/sourcemaps
 rum/teams-ownership
 rum/timeseries
 security
+security.agent-events.search
 security.dynamic-severity.affecting
 security.dynamic-severity.create
 security.dynamic-severity.delete
@@ -131,6 +132,7 @@ security.rule-health.list
 security.rule-hygiene-actions.batch-record
 security.rule-hygiene-actions.get
 security.rule-hygiene-actions.record
+security/agent-events
 security/dynamic-severity
 security/findings
 security/rule-health

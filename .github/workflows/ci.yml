@@ -16,6 +16,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # CI never reuses incremental state or attaches a debugger. Both inflate target/,
+  # and with it every cache, and debuginfo also slows down debug builds and links.
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
   # Release builds of pup take 3-4x longer than debug ones. The cross-compile
   # jobs only build release on release PRs, to catch release-only breakage
   # before release.yml runs on the tag; every other run builds debug.
@@ -25,10 +29,18 @@ env:
   # push run's verdict on pull_request events instead of skipping, so a failed or
   # missing push run cannot be masked as a passing required check.
   IS_GENERATED_PR: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) && 'true' || 'false' }}
+  # Only main pushes save Rust build caches. Every other ref's caches can only be
+  # restored by that same ref, yet they share the repository's cache quota and kept
+  # evicting main's caches. Other refs fall back to main's newest cache for the job.
+  # Main restores exact keys only so stale dependency builds never pile up in it.
+  SAVE_CACHE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'true' || 'false' }}
 
 jobs:
+  # Required-check name. Aggregates lint and coverage, which run in parallel.
   check-test-coverage:
     name: Check, Test & Coverage
+    needs: [lint, coverage]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -114,87 +126,168 @@ jobs:
           done
           echo "::error::Timed out waiting for push CI job '${JOB_NAME}'"
           exit 1
-      - if: env.IS_GENERATED_PR != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - if: env.IS_GENERATED_PR != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Require lint and coverage jobs
+        if: env.IS_GENERATED_PR != 'true'
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          if [[ "$RESULTS" != "success success" ]]; then
+            echo "::error::Expected the lint and coverage jobs to succeed, got: ${RESULTS}"
+            exit 1
+          fi
+
+  lint:
+    name: Format & Clippy
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restore cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-ubuntu-check-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-ubuntu-check-
+          key: cargo-v2-ubuntu-lint-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ env.SAVE_CACHE != 'true' && 'cargo-v2-ubuntu-lint-' || '' }}
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Drop pup artifacts before caching
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: cargo clean -p pup
+      - name: Save cargo cache
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  coverage:
+    name: Test & Coverage
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restore cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-v2-ubuntu-coverage-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ env.SAVE_CACHE != 'true' && 'cargo-v2-ubuntu-coverage-' || '' }}
       - name: Cache cargo-llvm-cov
         id: cache-llvm-cov
-        if: env.IS_GENERATED_PR != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-llvm-cov
           key: cargo-llvm-cov-${{ runner.os }}
       - name: Install Rust
-        if: env.IS_GENERATED_PR != 'true'
         run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt,llvm-tools-preview
+          rustup toolchain install stable --profile minimal --component llvm-tools-preview
           rustup default stable
-      - name: Format check
-        if: env.IS_GENERATED_PR != 'true'
-        run: cargo fmt --check
-      - name: Clippy
-        if: env.IS_GENERATED_PR != 'true'
-        run: cargo clippy --all-targets -- -D warnings
       - name: Install cargo-llvm-cov
-        if: env.IS_GENERATED_PR != 'true' && steps.cache-llvm-cov.outputs.cache-hit != 'true'
+        if: steps.cache-llvm-cov.outputs.cache-hit != 'true'
         run: cargo install cargo-llvm-cov
       - name: Test with coverage
-        if: env.IS_GENERATED_PR != 'true'
         run: cargo llvm-cov --lcov --output-path lcov.info --ignore-filename-regex 'main\.rs|auth/' -- --test-threads=1
       - name: Coverage summary
-        if: env.IS_GENERATED_PR != 'true'
         run: cargo llvm-cov report --ignore-filename-regex 'main\.rs|auth/'
       - name: Upload coverage artifact
-        if: env.IS_GENERATED_PR != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-report
           path: lcov.info
+      - name: Drop pup artifacts before caching
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: cargo llvm-cov clean --workspace
+      - name: Save cargo cache
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   # Generated client-bump branches only change platform-independent API client code,
   # which the host build above already compiles. They skip the cross-compile jobs;
   # main still builds every target on push.
+  # Required-check name. Aggregates the per-target Linux builds.
   cross-compile-linux:
     name: Cross Compile (Linux)
+    needs: cross-compile-linux-target
+    if: ${{ !cancelled() && !startsWith(github.ref_name, 'datadog-api-spec/generated/') && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every Linux target to build
+        env:
+          RESULT: ${{ needs.cross-compile-linux-target.result }}
+        run: |
+          if [[ "$RESULT" != "success" ]]; then
+            echo "::error::A Linux cross-compile job finished with '${RESULT}'"
+            exit 1
+          fi
+
+  cross-compile-linux-target:
+    name: Cross Compile (Linux ${{ matrix.target }})
     if: ${{ !startsWith(github.ref_name, 'datadog-api-spec/generated/') && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
     env:
       RUSTFLAGS: "-C target-feature=+crt-static"
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          rustup target add "$TARGET"
+      - name: Restore cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-ubuntu-cross-linux-musl-${{ env.BUILD_DIR }}-${{ hashFiles('**/Cargo.lock') }}
+          key: cargo-v2-ubuntu-cross-${{ matrix.target }}-${{ env.BUILD_DIR }}-${{ hashFiles('**/Cargo.lock') }}
           # Release PRs fall back to main's debug cache for the registry and git deps.
-          restore-keys: cargo-ubuntu-cross-linux-musl-debug-
+          restore-keys: ${{ env.SAVE_CACHE != 'true' && format('cargo-v2-ubuntu-cross-{0}-debug-', matrix.target) || '' }}
       - uses: ./.github/actions/install-musl-toolchain
-      - name: Build x86_64 musl
-        run: cargo build $BUILD_FLAGS --target x86_64-unknown-linux-musl --features vendored-openssl
+      - name: Build
+        run: cargo build $BUILD_FLAGS --target "$TARGET" --features vendored-openssl
       - name: Check mock-server build boundary
-        run: cargo test $BUILD_FLAGS --target x86_64-unknown-linux-musl --features vendored-openssl --test mock_server_build
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: cargo test $BUILD_FLAGS --target "$TARGET" --features vendored-openssl --test mock_server_build
       - name: Smoke test auth token credential command
+        if: matrix.target == 'x86_64-unknown-linux-musl'
         run: |
           set -euo pipefail
-          bin=target/x86_64-unknown-linux-musl/$BUILD_DIR/pup
+          bin=target/$TARGET/$BUILD_DIR/pup
           expected_token=pup-ci-placeholder-token
           config_dir="$(mktemp -d)"
           trap 'rm -rf "$config_dir"' EXIT
@@ -221,70 +314,93 @@ jobs:
           fi
           test ! -s "$config_dir/stdout"
           grep -q 'no token available' "$config_dir/stderr"
-      - name: Verify x86_64 static linkage
+      - name: Verify static linkage
         run: |
-          file target/x86_64-unknown-linux-musl/$BUILD_DIR/pup
-          if readelf -d target/x86_64-unknown-linux-musl/$BUILD_DIR/pup | grep -q "(NEEDED)"; then
+          file target/$TARGET/$BUILD_DIR/pup
+          if readelf -d target/$TARGET/$BUILD_DIR/pup | grep -q "(NEEDED)"; then
             echo "ERROR: binary has dynamic NEEDED entries"
             exit 1
           fi
-      - name: Build aarch64 musl
-        run: cargo build $BUILD_FLAGS --target aarch64-unknown-linux-musl --features vendored-openssl
-      - name: Verify aarch64 static linkage
-        run: |
-          file target/aarch64-unknown-linux-musl/$BUILD_DIR/pup
-          if readelf -d target/aarch64-unknown-linux-musl/$BUILD_DIR/pup | grep -q "(NEEDED)"; then
-            echo "ERROR: binary has dynamic NEEDED entries"
-            exit 1
-          fi
-      - name: Report sizes
-        run: |
-          ls -lh target/x86_64-unknown-linux-musl/$BUILD_DIR/pup
-          ls -lh target/aarch64-unknown-linux-musl/$BUILD_DIR/pup
-
-  cross-compile-macos:
-    name: Cross Compile (macOS)
-    if: ${{ !startsWith(github.ref_name, 'datadog-api-spec/generated/') && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) }}
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Report size
+        run: ls -lh target/$TARGET/$BUILD_DIR/pup
+      - name: Drop pup artifacts before caching
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: cargo clean -p pup --target "$TARGET"
+      - name: Save cargo cache
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-cross-macos-${{ env.BUILD_DIR }}-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  # Required-check name. Aggregates the per-target macOS builds.
+  cross-compile-macos:
+    name: Cross Compile (macOS)
+    needs: cross-compile-macos-target
+    if: ${{ !cancelled() && !startsWith(github.ref_name, 'datadog-api-spec/generated/') && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every macOS target to build
+        env:
+          RESULT: ${{ needs.cross-compile-macos-target.result }}
+        run: |
+          if [[ "$RESULT" != "success" ]]; then
+            echo "::error::A macOS cross-compile job finished with '${RESULT}'"
+            exit 1
+          fi
+
+  # One runner per target: building both targets at once on a single 3-core macOS
+  # runner made this the slowest CI job (about 29 minutes median).
+  cross-compile-macos-target:
+    name: Cross Compile (macOS ${{ matrix.target }})
+    if: ${{ !startsWith(github.ref_name, 'datadog-api-spec/generated/') && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) }}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restore cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-v2-macos-${{ matrix.target }}-${{ env.BUILD_DIR }}-${{ hashFiles('**/Cargo.lock') }}
           # Release PRs fall back to main's debug cache for the registry and git deps.
-          restore-keys: cargo-cross-macos-debug-
+          restore-keys: ${{ env.SAVE_CACHE != 'true' && format('cargo-v2-macos-{0}-debug-', matrix.target) || '' }}
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-          rustup target add x86_64-apple-darwin aarch64-apple-darwin
-      - name: Build all targets
-        run: |
-          PIDS=()
-          for target in x86_64-apple-darwin aarch64-apple-darwin; do
-            (set -o pipefail
-             echo "==> Starting ${target}"
-             cargo build $BUILD_FLAGS --target "${target}" 2>&1 \
-               | tee "/tmp/${target}.log"
-            ) &
-            PIDS+=($!)
-          done
-          status=0
-          for pid in "${PIDS[@]}"; do
-            wait "$pid" || status=1
-          done
-          exit $status
-      - name: Report sizes
-        run: |
-          for target in x86_64-apple-darwin aarch64-apple-darwin; do
-            echo "${target}:"
-            ls -lh "target/${target}/${BUILD_DIR}/pup"
-          done
+          rustup target add "$TARGET"
+      - name: Build
+        run: cargo build $BUILD_FLAGS --target "$TARGET"
+      - name: Report size
+        run: ls -lh "target/${TARGET}/${BUILD_DIR}/pup"
+      - name: Drop pup artifacts before caching
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: cargo clean -p pup --target "$TARGET"
+      - name: Save cargo cache
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   cross-compile-windows:
     name: Cross Compile (Windows)
@@ -295,16 +411,18 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-windows-${{ env.BUILD_DIR }}-${{ hashFiles('**/Cargo.lock') }}
+          key: cargo-v2-windows-${{ env.BUILD_DIR }}-${{ hashFiles('**/Cargo.lock') }}
           # Release PRs fall back to main's debug cache, which also warms the test build.
-          restore-keys: cargo-windows-debug-
+          restore-keys: ${{ env.SAVE_CACHE != 'true' && 'cargo-v2-windows-debug-' || '' }}
       - name: Enable long paths
         run: git config --global core.longpaths true
       - name: Install NASM
@@ -323,6 +441,19 @@ jobs:
         run: cargo test --verbose -- --test-threads=1
       - name: Report binary size
         run: ls -lh "target/${BUILD_DIR}/pup.exe"
+      - name: Drop pup artifacts before caching
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: cargo clean -p pup
+      - name: Save cargo cache
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   npm-packaging:
     name: npm Packaging
@@ -336,8 +467,11 @@ jobs:
       - name: Test launcher and package builder
         run: node --test 'npm/**/*.test.js'
 
+  # Required-check name. Aggregates the WASI and browser builds, which run in parallel.
   wasm:
     name: WASM (WASI + Browser)
+    needs: [wasm-wasi, wasm-browser]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -423,59 +557,114 @@ jobs:
           done
           echo "::error::Timed out waiting for push CI job '${JOB_NAME}'"
           exit 1
-      - if: env.IS_GENERATED_PR != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - if: env.IS_GENERATED_PR != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Require WASI and browser jobs
+        if: env.IS_GENERATED_PR != 'true'
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          if [[ "$RESULTS" != "success success" ]]; then
+            echo "::error::Expected the WASI and browser jobs to succeed, got: ${RESULTS}"
+            exit 1
+          fi
+
+  wasm-wasi:
+    name: WASM (WASI)
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restore cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-ubuntu-wasm-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-ubuntu-wasm-
+          key: cargo-v2-ubuntu-wasm-wasi-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ env.SAVE_CACHE != 'true' && 'cargo-v2-ubuntu-wasm-wasi-' || '' }}
       - name: Install Rust
-        if: env.IS_GENERATED_PR != 'true'
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-          rustup target add wasm32-wasip2 wasm32-unknown-unknown
+          rustup target add wasm32-wasip2
+      - name: Build WASI
+        run: cargo build --target wasm32-wasip2 --no-default-features --features wasi --release
+      - name: Report size
+        run: ls -lh target/wasm32-wasip2/release/pup.wasm
+      - name: Drop pup artifacts before caching
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: cargo clean -p pup --release --target wasm32-wasip2
+      - name: Save cargo cache
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  wasm-browser:
+    name: WASM (Browser)
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restore cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-v2-ubuntu-wasm-browser-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ env.SAVE_CACHE != 'true' && 'cargo-v2-ubuntu-wasm-browser-' || '' }}
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
       - name: Cache wasm-pack
         id: cache-wasm-pack
-        if: env.IS_GENERATED_PR != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/wasm-pack
           key: wasm-pack-${{ runner.os }}
-      - name: Build WASI
-        if: env.IS_GENERATED_PR != 'true'
-        run: cargo build --target wasm32-wasip2 --no-default-features --features wasi --release
       - name: Install wasm-pack
-        if: env.IS_GENERATED_PR != 'true' && steps.cache-wasm-pack.outputs.cache-hit != 'true'
+        if: steps.cache-wasm-pack.outputs.cache-hit != 'true'
         run: cargo install wasm-pack
       - name: Build browser WASM
-        if: env.IS_GENERATED_PR != 'true'
         run: |
           CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
           CARGO_PROFILE_RELEASE_LTO=thin \
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
           CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             wasm-pack build --target web --no-default-features --features browser
-      - if: env.IS_GENERATED_PR != 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Test browser WASM runner
-        if: env.IS_GENERATED_PR != 'true'
         run: node --test tests/browser_wasm_runner.mjs
-      - name: Report sizes
-        if: env.IS_GENERATED_PR != 'true'
-        run: |
-          echo "WASI:"
-          ls -lh target/wasm32-wasip2/release/pup.wasm
-          echo "Browser WASM:"
-          ls -lh pkg/pup_wasm_bg.wasm
+      - name: Report size
+        run: ls -lh pkg/pup_wasm_bg.wasm
+      - name: Drop pup artifacts before caching
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        run: cargo clean -p pup --release --target wasm32-unknown-unknown
+      - name: Save cargo cache
+        if: env.SAVE_CACHE == 'true' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   # Dependabot misses most RustSec advisories for Cargo; audit the lockfile directly.
   audit:
@@ -508,11 +697,19 @@ jobs:
     name: Report status to datadog-api-spec
     runs-on: ubuntu-latest
     if: always() && github.event_name == 'push' && startsWith(github.ref_name, 'datadog-api-spec/generated/')
+    # The inner jobs are listed too, so a cancelled or failed inner job is reported
+    # as such even when its aggregator job does not run.
     needs:
+      - lint
+      - coverage
       - check-test-coverage
+      - cross-compile-linux-target
       - cross-compile-linux
+      - cross-compile-macos-target
       - cross-compile-macos
       - cross-compile-windows
+      - wasm-wasi
+      - wasm-browser
       - wasm
     permissions:
       id-token: write

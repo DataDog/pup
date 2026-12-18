@@ -5,10 +5,10 @@ runs:
   using: composite
   steps:
     - name: Cache aarch64 musl cross compiler
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/musl-cross
-        key: aarch64-unknown-linux-musl-cross-tools-20260430
+        key: aarch64-unknown-linux-musl-cross-tools-20261001
     - name: Install musl toolchains
       shell: bash
       run: |
@@ -19,7 +19,7 @@ runs:
         done
         if [ ! -x "$HOME/musl-cross/aarch64-unknown-linux-musl/bin/aarch64-unknown-linux-musl-gcc" ]; then
           mkdir -p "$HOME/musl-cross"
-          curl -fL "https://github.com/cross-tools/musl-cross/releases/download/20260430/aarch64-unknown-linux-musl.tar.xz" \
+          curl -fL "https://github.com/cross-tools/musl-cross/releases/download/20261001/aarch64-unknown-linux-musl.tar.xz" \
             | tar -xJ -C "$HOME/musl-cross"
         fi
         {

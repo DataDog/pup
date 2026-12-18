@@ -6,7 +6,7 @@ use datadog_api_client::datadogV2::model::{
     AssigneeRequest, AttachCaseRequest, AttachJiraIssueRequest, AttachLinearIssueRequest,
     AttachServiceNowTicketRequest, CreateCaseRequestArray, CreateJiraIssueRequestArray,
     CreateLinearIssueRequestArray, CreateServiceNowTicketRequestArray, DetachCaseRequest,
-    MuteFindingsRequest, SeverityOverrideRequest,
+    MuteFindingsReason, MuteFindingsRequest, SeverityOverrideRequest,
 };
 
 use crate::config::Config;
@@ -32,7 +32,13 @@ pub enum Command {
     /// You can attach up to 100 security findings per Jira issue. If the Jira issue is not linked to any case, this operation will create a case for the security findings and link the Jira issue to the newly created case. To configure the Jira integration, see [Bidirectional ticket syncing with Jira](https://docs.datadoghq.com/security/ticketing_integrations/#bidirectional-ticket-syncing-with-jira). Security findings that are already attached to another Jira issue will be detached from their previous Jira issue and attached to the specified Jira issue.
     AttachJiraIssue {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// URL of the Jira issue to attach security findings to.
+        #[arg(long = "jira-issue-url")]
+        jira_issue_url: Option<String>,
+        /// Unique identifier of the case management project.
+        #[arg(long = "id")]
+        id: Option<String>,
     },
     /// Attach security findings to a Linear issue
     ///
@@ -40,7 +46,13 @@ pub enum Command {
     /// You can attach up to 100 security findings per Linear issue. If the Linear issue is not linked to any case, this operation will create a case for the security findings and link the Linear issue to the newly created case. Security findings that are already attached to another Linear issue will be detached from their previous Linear issue and attached to the specified Linear issue.
     AttachLinearIssue {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// URL of the Linear issue to attach security findings to.
+        #[arg(long = "linear-issue-url", required_unless_present = "file")]
+        linear_issue_url: Option<String>,
+        /// Unique identifier of the case management project.
+        #[arg(long = "id", required_unless_present = "file")]
+        id: Option<String>,
     },
     /// Attach security findings to a ServiceNow ticket
     ///
@@ -48,7 +60,13 @@ pub enum Command {
     /// You can attach up to 100 security findings per ServiceNow ticket. If the ServiceNow ticket is not linked to any case, this operation will create a case for the security findings and link the ServiceNow ticket to the newly created case. Security findings that are already attached to another ServiceNow ticket will be detached from their previous ServiceNow ticket and attached to the specified ServiceNow ticket.
     AttachServicenowTicket {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// URL of the ServiceNow incident to attach security findings to. Must be a service-now.com URL pointing to an incident record.
+        #[arg(long = "servicenow-ticket-url", required_unless_present = "file")]
+        servicenow_ticket_url: Option<String>,
+        /// Unique identifier of the case management project.
+        #[arg(long = "id", required_unless_present = "file")]
+        id: Option<String>,
     },
     /// Create cases for security findings
     ///
@@ -89,7 +107,10 @@ pub enum Command {
     /// This operation dissociates security findings from their associated cases without deleting the cases themselves. List the security findings to detach in `data.relationships.findings`. The API detaches each one from its current case, so you don't need to pass a case ID. You can detach security findings from multiple different cases in a single request, with a limit of 100 security findings per request. Security findings that are not currently attached to any case will be ignored.
     DetachCase {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Optional identifier of the detachment request. The API doesn't use it to select a case: it detaches each security finding in `relationships.findings` from the case it's attached to.
+        #[arg(long = "id")]
+        id: Option<String>,
     },
     /// Mute or unmute security findings
     ///
@@ -100,7 +121,22 @@ pub enum Command {
     ///   - To unmute a finding: `NO_PENDING_FIX`, `HUMAN_ERROR`, `NO_LONGER_ACCEPTED_RISK`, `OTHER`.
     Mute {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Additional information about the reason why the findings are muted or unmuted. This field has a limit of 280 characters.
+        #[arg(long = "description")]
+        description: Option<String>,
+        /// The expiration date of the mute action (Unix ms). It must be set to a value greater than the current timestamp. If this field is not provided, the findings remain muted indefinitely.
+        #[arg(long = "expire-at")]
+        expire_at: Option<i64>,
+        /// Whether the findings should be muted or unmuted.
+        #[arg(long = "is-muted", required_unless_present = "file")]
+        is_muted: Option<bool>,
+        /// The reason why the findings are muted or unmuted.
+        #[arg(long = "reason", required_unless_present = "file")]
+        reason: Option<String>,
+        /// Unique identifier of the mute request.
+        #[arg(long = "id")]
+        id: Option<String>,
     },
     /// Assign or unassign security findings
     ///
@@ -108,7 +144,13 @@ pub enum Command {
     /// You can assign up to 100 security findings per request. Set `assignee_id` to the unique identifier of the Datadog user you want to assign the findings to. Omit `assignee_id` (or set it to `null`) to unassign the findings. Per-finding warnings and failures are returned in the response `meta` object.
     Assign {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Unique identifier of the Datadog user to assign the security findings to. If this field is not provided, the security findings are unassigned.
+        #[arg(long = "assignee-id")]
+        assignee_id: Option<String>,
+        /// Unique identifier of the assignee request.
+        #[arg(long = "id")]
+        id: Option<String>,
     },
     /// Override the severity of security findings
     ///
@@ -131,23 +173,49 @@ pub enum Command {
     OverrideSeverity {
         #[arg(long = "file")]
         file: String,
+        /// Unique identifier of the severity override request. If not provided, an identifier is generated.
+        #[arg(long = "id")]
+        id: Option<String>,
     },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
         Command::AttachCase { case_id, file } => attach_case(cfg, case_id, &file).await,
-        Command::AttachJiraIssue { file } => attach_jira_issue(cfg, &file).await,
-        Command::AttachLinearIssue { file } => attach_linear_issue(cfg, &file).await,
-        Command::AttachServicenowTicket { file } => attach_servicenow_ticket(cfg, &file).await,
+        Command::AttachJiraIssue {
+            file,
+            jira_issue_url,
+            id,
+        } => attach_jira_issue(cfg, file, jira_issue_url, id).await,
+        Command::AttachLinearIssue {
+            file,
+            linear_issue_url,
+            id,
+        } => attach_linear_issue(cfg, file, linear_issue_url, id).await,
+        Command::AttachServicenowTicket {
+            file,
+            servicenow_ticket_url,
+            id,
+        } => attach_servicenow_ticket(cfg, file, servicenow_ticket_url, id).await,
         Command::CreateCases { file } => create_cases(cfg, &file).await,
         Command::CreateJiraIssues { file } => create_jira_issues(cfg, &file).await,
         Command::CreateLinearIssues { file } => create_linear_issues(cfg, &file).await,
         Command::CreateServicenowTickets { file } => create_servicenow_tickets(cfg, &file).await,
-        Command::DetachCase { file } => detach_case(cfg, &file).await,
-        Command::Mute { file } => mute(cfg, &file).await,
-        Command::Assign { file } => assign(cfg, &file).await,
-        Command::OverrideSeverity { file } => override_severity(cfg, &file).await,
+        Command::DetachCase { file, id } => detach_case(cfg, file, id).await,
+        Command::Mute {
+            file,
+            description,
+            expire_at,
+            is_muted,
+            reason,
+            id,
+        } => mute(cfg, file, description, expire_at, is_muted, reason, id).await,
+        Command::Assign {
+            file,
+            assignee_id,
+            id,
+        } => assign(cfg, file, assignee_id, id).await,
+        Command::OverrideSeverity { file, id } => override_severity(cfg, &file, id).await,
     }
 }
 
@@ -157,7 +225,10 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 /// Identify the existing Case Management case with the `case_id` path parameter, using the case `id` or `key` that `SearchCases` or `CreateCases` returns. To open a new case for security findings, use `CreateCases` instead.
 /// You can attach up to 100 security findings per case. Security findings that are already attached to another case will be detached from their previous case and attached to the specified case.
 pub async fn attach_case(cfg: &Config, case_id: String, file: &str) -> Result<()> {
-    let body: AttachCaseRequest = util::read_json_file(file)?;
+    let mut __raw: serde_json::Value = util::read_json_file(file)?;
+    util::set_json_path_default(&mut __raw, &["data", "id"], serde_json::json!(&case_id))?;
+    let body: AttachCaseRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
     let resp = api
         .attach_case(case_id, body)
@@ -170,8 +241,47 @@ pub async fn attach_case(cfg: &Config, case_id: String, file: &str) -> Result<()
 ///
 /// Attach security findings to a Jira issue by providing the Jira issue URL.
 /// You can attach up to 100 security findings per Jira issue. If the Jira issue is not linked to any case, this operation will create a case for the security findings and link the Jira issue to the newly created case. To configure the Jira integration, see [Bidirectional ticket syncing with Jira](https://docs.datadoghq.com/security/ticketing_integrations/#bidirectional-ticket-syncing-with-jira). Security findings that are already attached to another Jira issue will be detached from their previous Jira issue and attached to the specified Jira issue.
-pub async fn attach_jira_issue(cfg: &Config, file: &str) -> Result<()> {
-    let body: AttachJiraIssueRequest = util::read_json_file(file)?;
+pub async fn attach_jira_issue(
+    cfg: &Config,
+    file: Option<String>,
+    jira_issue_url: Option<String>,
+    id: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    if let Some(v) = jira_issue_url {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "type"],
+            serde_json::json!("jira_issues"),
+        )?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "jira_issue_url"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = id {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "relationships", "project", "data", "type"],
+            serde_json::json!("projects"),
+        )?;
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "type"],
+            serde_json::json!("jira_issues"),
+        )?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "relationships", "project", "data", "id"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: AttachJiraIssueRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
     let resp = api
         .attach_jira_issue(body)
@@ -184,8 +294,43 @@ pub async fn attach_jira_issue(cfg: &Config, file: &str) -> Result<()> {
 ///
 /// Attach security findings to a Linear issue by providing the Linear issue URL.
 /// You can attach up to 100 security findings per Linear issue. If the Linear issue is not linked to any case, this operation will create a case for the security findings and link the Linear issue to the newly created case. Security findings that are already attached to another Linear issue will be detached from their previous Linear issue and attached to the specified Linear issue.
-pub async fn attach_linear_issue(cfg: &Config, file: &str) -> Result<()> {
-    let body: AttachLinearIssueRequest = util::read_json_file(file)?;
+pub async fn attach_linear_issue(
+    cfg: &Config,
+    file: Option<String>,
+    linear_issue_url: Option<String>,
+    id: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "relationships", "project", "data", "type"],
+        serde_json::json!("projects"),
+    )?;
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("linear_issues"),
+    )?;
+    util::ensure_json_object(&mut __raw, &["data", "relationships", "findings"])?;
+    if let Some(v) = linear_issue_url {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "linear_issue_url"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = id {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "relationships", "project", "data", "id"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: AttachLinearIssueRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
     let resp = api
         .attach_linear_issue(body)
@@ -198,8 +343,43 @@ pub async fn attach_linear_issue(cfg: &Config, file: &str) -> Result<()> {
 ///
 /// Attach security findings to a ServiceNow ticket by providing the ServiceNow ticket URL.
 /// You can attach up to 100 security findings per ServiceNow ticket. If the ServiceNow ticket is not linked to any case, this operation will create a case for the security findings and link the ServiceNow ticket to the newly created case. Security findings that are already attached to another ServiceNow ticket will be detached from their previous ServiceNow ticket and attached to the specified ServiceNow ticket.
-pub async fn attach_servicenow_ticket(cfg: &Config, file: &str) -> Result<()> {
-    let body: AttachServiceNowTicketRequest = util::read_json_file(file)?;
+pub async fn attach_servicenow_ticket(
+    cfg: &Config,
+    file: Option<String>,
+    servicenow_ticket_url: Option<String>,
+    id: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "relationships", "project", "data", "type"],
+        serde_json::json!("projects"),
+    )?;
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("servicenow_tickets"),
+    )?;
+    util::ensure_json_object(&mut __raw, &["data", "relationships", "findings"])?;
+    if let Some(v) = servicenow_ticket_url {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "servicenow_ticket_url"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = id {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "relationships", "project", "data", "id"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: AttachServiceNowTicketRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
     let resp = api
         .attach_service_now_ticket(body)
@@ -293,8 +473,17 @@ pub async fn create_servicenow_tickets(cfg: &Config, file: &str) -> Result<()> {
 ///
 /// Detach security findings from their case.
 /// This operation dissociates security findings from their associated cases without deleting the cases themselves. List the security findings to detach in `data.relationships.findings`. The API detaches each one from its current case, so you don't need to pass a case ID. You can detach security findings from multiple different cases in a single request, with a limit of 100 security findings per request. Security findings that are not currently attached to any case will be ignored.
-pub async fn detach_case(cfg: &Config, file: &str) -> Result<()> {
-    let body: DetachCaseRequest = util::read_json_file(file)?;
+pub async fn detach_case(cfg: &Config, file: Option<String>, id: Option<String>) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    if let Some(v) = id {
+        util::set_json_path_default(&mut __raw, &["data", "type"], serde_json::json!("cases"))?;
+        util::set_json_path(&mut __raw, &["data", "id"], serde_json::json!(v))?;
+    }
+    let body: DetachCaseRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
     api.detach_case(body)
         .await
@@ -309,8 +498,54 @@ pub async fn detach_case(cfg: &Config, file: &str) -> Result<()> {
 /// You can mute or unmute up to 100 security findings per request. The request body must include `is_muted` and `reason` attributes. The allowed reasons depend on whether the finding is being muted or unmuted:
 ///   - To mute a finding: `PENDING_FIX`, `FALSE_POSITIVE`, `OTHER`, `NO_FIX`, `DUPLICATE`, `RISK_ACCEPTED`.
 ///   - To unmute a finding: `NO_PENDING_FIX`, `HUMAN_ERROR`, `NO_LONGER_ACCEPTED_RISK`, `OTHER`.
-pub async fn mute(cfg: &Config, file: &str) -> Result<()> {
-    let body: MuteFindingsRequest = util::read_json_file(file)?;
+pub async fn mute(
+    cfg: &Config,
+    file: Option<String>,
+    description: Option<String>,
+    expire_at: Option<i64>,
+    is_muted: Option<bool>,
+    reason: Option<String>,
+    id: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(&mut __raw, &["data", "type"], serde_json::json!("mute"))?;
+    util::ensure_json_object(&mut __raw, &["data", "relationships", "findings"])?;
+    if let Some(v) = description {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "mute", "description"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = expire_at {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "mute", "expire_at"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = is_muted {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "mute", "is_muted"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = reason {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "mute", "reason"],
+            serde_json::to_value(parse_mute_findings_reason(&v)?)?,
+        )?;
+    }
+    if let Some(v) = id {
+        util::set_json_path(&mut __raw, &["data", "id"], serde_json::json!(v))?;
+    }
+    let body: MuteFindingsRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
     let resp = api
         .mute_security_findings(body)
@@ -323,8 +558,30 @@ pub async fn mute(cfg: &Config, file: &str) -> Result<()> {
 ///
 /// Assign or unassign security findings.
 /// You can assign up to 100 security findings per request. Set `assignee_id` to the unique identifier of the Datadog user you want to assign the findings to. Omit `assignee_id` (or set it to `null`) to unassign the findings. Per-finding warnings and failures are returned in the response `meta` object.
-pub async fn assign(cfg: &Config, file: &str) -> Result<()> {
-    let body: AssigneeRequest = util::read_json_file(file)?;
+pub async fn assign(
+    cfg: &Config,
+    file: Option<String>,
+    assignee_id: Option<String>,
+    id: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(&mut __raw, &["data", "type"], serde_json::json!("assignee"))?;
+    util::ensure_json_object(&mut __raw, &["data", "relationships", "findings"])?;
+    if let Some(v) = assignee_id {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "assignee_id"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = id {
+        util::set_json_path(&mut __raw, &["data", "id"], serde_json::json!(v))?;
+    }
+    let body: AssigneeRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
     let resp = api
         .update_findings_assignee(body)
@@ -351,12 +608,38 @@ pub async fn assign(cfg: &Config, file: &str) -> Result<()> {
 /// If every finding is skipped this way, the request fails with a `400` error.
 /// Findings that cannot be found are skipped without a warning.
 /// The request fails with a `404` error only if none of the findings can be found.
-pub async fn override_severity(cfg: &Config, file: &str) -> Result<()> {
-    let body: SeverityOverrideRequest = util::read_json_file(file)?;
+pub async fn override_severity(cfg: &Config, file: &str, id: Option<String>) -> Result<()> {
+    let mut __raw: serde_json::Value = util::read_json_file(file)?;
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("severity_override"),
+    )?;
+    util::ensure_json_object(&mut __raw, &["data", "relationships", "findings"])?;
+    if let Some(v) = id {
+        util::set_json_path(&mut __raw, &["data", "id"], serde_json::json!(v))?;
+    }
+    let body: SeverityOverrideRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
     let resp = api
         .update_findings_severity(body)
         .await
         .map_err(|e| anyhow::anyhow!("failed to update_findings_severity: {:?}", e))?;
     formatter::output(cfg, &resp)
+}
+
+fn parse_mute_findings_reason(s: &str) -> Result<MuteFindingsReason> {
+    Ok(match s {
+        "PENDING_FIX" => MuteFindingsReason::PENDING_FIX,
+        "FALSE_POSITIVE" => MuteFindingsReason::FALSE_POSITIVE,
+        "OTHER" => MuteFindingsReason::OTHER,
+        "NO_FIX" => MuteFindingsReason::NO_FIX,
+        "DUPLICATE" => MuteFindingsReason::DUPLICATE,
+        "RISK_ACCEPTED" => MuteFindingsReason::RISK_ACCEPTED,
+        "NO_PENDING_FIX" => MuteFindingsReason::NO_PENDING_FIX,
+        "HUMAN_ERROR" => MuteFindingsReason::HUMAN_ERROR,
+        "NO_LONGER_ACCEPTED_RISK" => MuteFindingsReason::NO_LONGER_ACCEPTED_RISK,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: PENDING_FIX, FALSE_POSITIVE, OTHER, NO_FIX, DUPLICATE, RISK_ACCEPTED, NO_PENDING_FIX, HUMAN_ERROR, NO_LONGER_ACCEPTED_RISK"),
+    })
 }

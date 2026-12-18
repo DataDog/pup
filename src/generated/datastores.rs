@@ -6,8 +6,9 @@ use datadog_api_client::datadogV2::api_actions_datastores::{
 };
 use datadog_api_client::datadogV2::model::{
     BulkDeleteAppsDatastoreItemsRequest, BulkPutAppsDatastoreItemsRequest,
-    CreateAppsDatastoreRequest, DeleteAppsDatastoreItemRequest, UpdateAppsDatastoreItemRequest,
-    UpdateAppsDatastoreRequest,
+    CreateAppsDatastoreRequest, CreateAppsDatastoreRequestDataAttributesOrgAccess,
+    DatastoreItemConflictMode, DatastorePrimaryKeyGenerationStrategy,
+    DeleteAppsDatastoreItemRequest, UpdateAppsDatastoreItemRequest, UpdateAppsDatastoreRequest,
 };
 
 use crate::config::Config;
@@ -23,7 +24,13 @@ pub enum Command {
         /// The ID of the datastore.
         datastore_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// List of primary keys identifying items to delete from datastore. Up to 100 items can be deleted in a single request.
+        #[arg(long = "item-keys")]
+        item_keys: Option<String>,
+        /// ID for the datastore of the items to delete.
+        #[arg(long = "id")]
+        id: Option<String>,
     },
     /// Bulk write datastore items
     ///
@@ -32,14 +39,37 @@ pub enum Command {
         /// The unique identifier of the datastore to retrieve.
         datastore_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// How to handle conflicts when inserting items that already exist in the datastore.
+        #[arg(long = "conflict-mode")]
+        conflict_mode: Option<String>,
     },
     /// Create datastore
     ///
     /// Creates a new datastore.
     Create {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// A human-readable description about the datastore.
+        #[arg(long = "description")]
+        description: Option<String>,
+        /// The display name for the new datastore.
+        #[arg(long = "name")]
+        name: Option<String>,
+        /// The organization access level for the datastore. For example, 'contributor'.
+        #[arg(long = "org-access")]
+        org_access: Option<String>,
+        /// The name of the primary key column for this datastore. Primary column names:
+        ///   - Must abide by both [PostgreSQL naming conventions](https://www.postgresql.org/docs/7.0/syntax525.htm)
+        ///   - Cannot exceed 63 characters
+        #[arg(long = "primary-column-name")]
+        primary_column_name: Option<String>,
+        /// Can be set to `uuid` to automatically generate primary keys when new items are added. Default value is `none`, which requires you to supply a primary key for each new item.
+        #[arg(long = "primary-key-generation-strategy")]
+        primary_key_generation_strategy: Option<String>,
+        /// Optional ID for the new datastore. If not provided, one will be generated automatically.
+        #[arg(long = "id")]
+        id: Option<String>,
     },
     /// Delete datastore
     ///
@@ -55,7 +85,13 @@ pub enum Command {
         /// The unique identifier of the datastore to retrieve.
         datastore_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Optional unique identifier of the item to delete.
+        #[arg(long = "id")]
+        id: Option<String>,
+        /// The primary key value that identifies the item to delete. Cannot exceed 256 characters.
+        #[arg(long = "item-key")]
+        item_key: Option<String>,
     },
     /// Get datastore
     ///
@@ -97,7 +133,13 @@ pub enum Command {
         /// The unique identifier of the datastore to retrieve.
         datastore_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// A human-readable description about the datastore.
+        #[arg(long = "description")]
+        description: Option<String>,
+        /// The display name of the datastore.
+        #[arg(long = "name")]
+        name: Option<String>,
     },
     /// Update datastore item
     ///
@@ -106,17 +148,60 @@ pub enum Command {
         /// The unique identifier of the datastore to retrieve.
         datastore_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// The unique identifier of the item being updated.
+        #[arg(long = "item-id")]
+        item_id: Option<String>,
+        /// The primary key that identifies the item to update. Cannot exceed 256 characters.
+        #[arg(long = "item-key")]
+        item_key: Option<String>,
+        /// The unique identifier of the datastore item.
+        #[arg(long = "id")]
+        id: Option<String>,
     },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
-        Command::DeleteItems { datastore_id, file } => delete_items(cfg, datastore_id, &file).await,
-        Command::WriteItems { datastore_id, file } => write_items(cfg, datastore_id, &file).await,
-        Command::Create { file } => create(cfg, &file).await,
+        Command::DeleteItems {
+            datastore_id,
+            file,
+            item_keys,
+            id,
+        } => delete_items(cfg, datastore_id, file, item_keys, id).await,
+        Command::WriteItems {
+            datastore_id,
+            file,
+            conflict_mode,
+        } => write_items(cfg, datastore_id, file, conflict_mode).await,
+        Command::Create {
+            file,
+            description,
+            name,
+            org_access,
+            primary_column_name,
+            primary_key_generation_strategy,
+            id,
+        } => {
+            create(
+                cfg,
+                file,
+                description,
+                name,
+                org_access,
+                primary_column_name,
+                primary_key_generation_strategy,
+                id,
+            )
+            .await
+        }
         Command::Delete { datastore_id } => delete(cfg, datastore_id).await,
-        Command::DeleteItem { datastore_id, file } => delete_item(cfg, datastore_id, &file).await,
+        Command::DeleteItem {
+            datastore_id,
+            file,
+            id,
+            item_key,
+        } => delete_item(cfg, datastore_id, file, id, item_key).await,
         Command::Get { datastore_id } => get(cfg, datastore_id).await,
         Command::ListItems {
             datastore_id,
@@ -138,16 +223,56 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
             .await
         }
         Command::List {} => list(cfg).await,
-        Command::Update { datastore_id, file } => update(cfg, datastore_id, &file).await,
-        Command::UpdateItem { datastore_id, file } => update_item(cfg, datastore_id, &file).await,
+        Command::Update {
+            datastore_id,
+            file,
+            description,
+            name,
+        } => update(cfg, datastore_id, file, description, name).await,
+        Command::UpdateItem {
+            datastore_id,
+            file,
+            item_id,
+            item_key,
+            id,
+        } => update_item(cfg, datastore_id, file, item_id, item_key, id).await,
     }
 }
 
 /// Bulk delete datastore items
 ///
 /// Deletes multiple items from a datastore by their keys in a single operation.
-pub async fn delete_items(cfg: &Config, datastore_id: String, file: &str) -> Result<()> {
-    let body: BulkDeleteAppsDatastoreItemsRequest = util::read_json_file(file)?;
+pub async fn delete_items(
+    cfg: &Config,
+    datastore_id: String,
+    file: Option<String>,
+    item_keys: Option<String>,
+    id: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    if let Some(v) = item_keys {
+        let parsed: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        util::set_json_path_default(&mut __raw, &["data", "type"], serde_json::json!("items"))?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "item_keys"],
+            serde_json::json!(parsed),
+        )?;
+    }
+    if let Some(v) = id {
+        util::set_json_path_default(&mut __raw, &["data", "type"], serde_json::json!("items"))?;
+        util::set_json_path(&mut __raw, &["data", "id"], serde_json::json!(v))?;
+    }
+    let body: BulkDeleteAppsDatastoreItemsRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(ActionsDatastoresAPI, cfg);
     let resp = api
         .bulk_delete_datastore_items(datastore_id, body)
@@ -165,8 +290,26 @@ pub async fn delete_items(cfg: &Config, datastore_id: String, file: &str) -> Res
 /// Bulk write datastore items
 ///
 /// Creates or replaces multiple items in a datastore by their keys in a single operation.
-pub async fn write_items(cfg: &Config, datastore_id: String, file: &str) -> Result<()> {
-    let body: BulkPutAppsDatastoreItemsRequest = util::read_json_file(file)?;
+pub async fn write_items(
+    cfg: &Config,
+    datastore_id: String,
+    file: Option<String>,
+    conflict_mode: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    if let Some(v) = conflict_mode {
+        util::set_json_path_default(&mut __raw, &["data", "type"], serde_json::json!("items"))?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "conflict_mode"],
+            serde_json::to_value(parse_datastore_item_conflict_mode(&v)?)?,
+        )?;
+    }
+    let body: BulkPutAppsDatastoreItemsRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(ActionsDatastoresAPI, cfg);
     let resp = api
         .bulk_write_datastore_items(datastore_id, body)
@@ -184,8 +327,92 @@ pub async fn write_items(cfg: &Config, datastore_id: String, file: &str) -> Resu
 /// Create datastore
 ///
 /// Creates a new datastore.
-pub async fn create(cfg: &Config, file: &str) -> Result<()> {
-    let body: CreateAppsDatastoreRequest = util::read_json_file(file)?;
+pub async fn create(
+    cfg: &Config,
+    file: Option<String>,
+    description: Option<String>,
+    name: Option<String>,
+    org_access: Option<String>,
+    primary_column_name: Option<String>,
+    primary_key_generation_strategy: Option<String>,
+    id: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    if let Some(v) = description {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "type"],
+            serde_json::json!("datastores"),
+        )?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "description"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = name {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "type"],
+            serde_json::json!("datastores"),
+        )?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "name"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = org_access {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "type"],
+            serde_json::json!("datastores"),
+        )?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "org_access"],
+            serde_json::to_value(
+                parse_create_apps_datastore_request_data_attributes_org_access(&v)?,
+            )?,
+        )?;
+    }
+    if let Some(v) = primary_column_name {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "type"],
+            serde_json::json!("datastores"),
+        )?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "primary_column_name"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = primary_key_generation_strategy {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "type"],
+            serde_json::json!("datastores"),
+        )?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "primary_key_generation_strategy"],
+            serde_json::to_value(parse_datastore_primary_key_generation_strategy(&v)?)?,
+        )?;
+    }
+    if let Some(v) = id {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "type"],
+            serde_json::json!("datastores"),
+        )?;
+        util::set_json_path(&mut __raw, &["data", "id"], serde_json::json!(v))?;
+    }
+    let body: CreateAppsDatastoreRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(ActionsDatastoresAPI, cfg);
     let resp = api
         .create_datastore(body)
@@ -209,8 +436,35 @@ pub async fn delete(cfg: &Config, datastore_id: String) -> Result<()> {
 /// Delete datastore item
 ///
 /// Deletes an item from a datastore by its key.
-pub async fn delete_item(cfg: &Config, datastore_id: String, file: &str) -> Result<()> {
-    let body: DeleteAppsDatastoreItemRequest = util::read_json_file(file)?;
+pub async fn delete_item(
+    cfg: &Config,
+    datastore_id: String,
+    file: Option<String>,
+    id: Option<String>,
+    item_key: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    if let Some(v) = id {
+        util::set_json_path_default(&mut __raw, &["data", "type"], serde_json::json!("items"))?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "id"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = item_key {
+        util::set_json_path_default(&mut __raw, &["data", "type"], serde_json::json!("items"))?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "item_key"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: DeleteAppsDatastoreItemRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(ActionsDatastoresAPI, cfg);
     let resp = api
         .delete_datastore_item(datastore_id, body)
@@ -307,8 +561,48 @@ pub async fn list(cfg: &Config) -> Result<()> {
 /// Update datastore
 ///
 /// Updates an existing datastore's attributes.
-pub async fn update(cfg: &Config, datastore_id: String, file: &str) -> Result<()> {
-    let body: UpdateAppsDatastoreRequest = util::read_json_file(file)?;
+pub async fn update(
+    cfg: &Config,
+    datastore_id: String,
+    file: Option<String>,
+    description: Option<String>,
+    name: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "id"],
+        serde_json::json!(&datastore_id),
+    )?;
+    if let Some(v) = description {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "type"],
+            serde_json::json!("datastores"),
+        )?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "description"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = name {
+        util::set_json_path_default(
+            &mut __raw,
+            &["data", "type"],
+            serde_json::json!("datastores"),
+        )?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "name"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: UpdateAppsDatastoreRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(ActionsDatastoresAPI, cfg);
     let resp = api
         .update_datastore(datastore_id, body)
@@ -320,14 +614,77 @@ pub async fn update(cfg: &Config, datastore_id: String, file: &str) -> Result<()
 /// Update datastore item
 ///
 /// Partially updates an item in a datastore by its key.
-pub async fn update_item(cfg: &Config, datastore_id: String, file: &str) -> Result<()> {
-    let body: UpdateAppsDatastoreItemRequest = util::read_json_file(file)?;
+pub async fn update_item(
+    cfg: &Config,
+    datastore_id: String,
+    file: Option<String>,
+    item_id: Option<String>,
+    item_key: Option<String>,
+    id: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    if let Some(v) = item_id {
+        util::set_json_path_default(&mut __raw, &["data", "type"], serde_json::json!("items"))?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "id"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = item_key {
+        util::set_json_path_default(&mut __raw, &["data", "type"], serde_json::json!("items"))?;
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "item_key"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = id {
+        util::set_json_path_default(&mut __raw, &["data", "type"], serde_json::json!("items"))?;
+        util::set_json_path(&mut __raw, &["data", "id"], serde_json::json!(v))?;
+    }
+    let body: UpdateAppsDatastoreItemRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(ActionsDatastoresAPI, cfg);
     let resp = api
         .update_datastore_item(datastore_id, body)
         .await
         .map_err(|e| anyhow::anyhow!("failed to update_datastore_item: {:?}", e))?;
     formatter::output(cfg, &resp)
+}
+
+fn parse_create_apps_datastore_request_data_attributes_org_access(
+    s: &str,
+) -> Result<CreateAppsDatastoreRequestDataAttributesOrgAccess> {
+    Ok(match s {
+        "contributor" => CreateAppsDatastoreRequestDataAttributesOrgAccess::CONTRIBUTOR,
+        "viewer" => CreateAppsDatastoreRequestDataAttributesOrgAccess::VIEWER,
+        "manager" => CreateAppsDatastoreRequestDataAttributesOrgAccess::MANAGER,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: contributor, viewer, manager"),
+    })
+}
+
+fn parse_datastore_item_conflict_mode(s: &str) -> Result<DatastoreItemConflictMode> {
+    Ok(match s {
+        "fail_on_conflict" => DatastoreItemConflictMode::FAIL_ON_CONFLICT,
+        "overwrite_on_conflict" => DatastoreItemConflictMode::OVERWRITE_ON_CONFLICT,
+        _ => anyhow::bail!(
+            "invalid value {s:?}, valid values: fail_on_conflict, overwrite_on_conflict"
+        ),
+    })
+}
+
+fn parse_datastore_primary_key_generation_strategy(
+    s: &str,
+) -> Result<DatastorePrimaryKeyGenerationStrategy> {
+    Ok(match s {
+        "none" => DatastorePrimaryKeyGenerationStrategy::NONE,
+        "uuid" => DatastorePrimaryKeyGenerationStrategy::UUID,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: none, uuid"),
+    })
 }
 
 #[cfg(test)]

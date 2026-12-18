@@ -5,7 +5,8 @@ use datadog_api_client::datadogV2::api_rum_operations::{
     ListRUMOperationStrongLinksOptionalParams, RUMOperationsAPI,
 };
 use datadog_api_client::datadogV2::model::{
-    RUMOperationStrongLinkCreateRequest, RUMOperationStrongLinkUpdateRequest,
+    RUMOperationStrongLinkCreateRequest, RUMOperationStrongLinkStatus,
+    RUMOperationStrongLinkUpdateRequest, RUMOperationStrongLinkUpdateStatus,
 };
 
 use crate::config::Config;
@@ -21,7 +22,30 @@ pub enum Command {
     /// if `operation_name` does not match an existing operation, a stub operation is created.
     Create {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// RUM application ID.
+        #[arg(long = "application-id")]
+        application_id: Option<uuid::Uuid>,
+        /// A description of the link.
+        #[arg(long = "description")]
+        description: Option<String>,
+        /// The unique identifier of the journey to link.
+        #[arg(long = "feature-id", required_unless_present = "file")]
+        feature_id: Option<String>,
+        /// The unique identifier of the RUM operation to link. Either `operation_id` or
+        /// `operation_name` is required.
+        #[arg(long = "operation-id")]
+        operation_id: Option<String>,
+        /// The name of the RUM operation to link. Either `operation_id` or `operation_name` is
+        /// required. If no operation with this name exists, a stub operation is created.
+        #[arg(long = "operation-name")]
+        operation_name: Option<String>,
+        /// The status of a RUM operation link.
+        #[arg(long = "status")]
+        status: Option<String>,
+        /// A list of tags associated with the link.
+        #[arg(long = "tags")]
+        tags: Option<String>,
     },
     /// Delete a RUM operation link
     ///
@@ -62,13 +86,38 @@ pub enum Command {
         /// The unique identifier of the journey.
         feature_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// The status of a RUM operation link. Can only be set to `CONFIRMED` or `REJECTED`.
+        #[arg(long = "status", required_unless_present = "file")]
+        status: Option<String>,
     },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
-        Command::Create { file } => create(cfg, &file).await,
+        Command::Create {
+            file,
+            application_id,
+            description,
+            feature_id,
+            operation_id,
+            operation_name,
+            status,
+            tags,
+        } => {
+            create(
+                cfg,
+                file,
+                application_id,
+                description,
+                feature_id,
+                operation_id,
+                operation_name,
+                status,
+                tags,
+            )
+            .await
+        }
         Command::Delete {
             rum_operation_id,
             feature_id,
@@ -83,7 +132,8 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
             rum_operation_id,
             feature_id,
             file,
-        } => update(cfg, rum_operation_id, feature_id, &file).await,
+            status,
+        } => update(cfg, rum_operation_id, feature_id, file, status).await,
     }
 }
 
@@ -92,8 +142,83 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 /// Create a link between a RUM operation and a journey, confirming that the journey
 /// belongs to the operation. The operation can be identified by `operation_id` or `operation_name`;
 /// if `operation_name` does not match an existing operation, a stub operation is created.
-pub async fn create(cfg: &Config, file: &str) -> Result<()> {
-    let body: RUMOperationStrongLinkCreateRequest = util::read_json_file(file)?;
+pub async fn create(
+    cfg: &Config,
+    file: Option<String>,
+    application_id: Option<uuid::Uuid>,
+    description: Option<String>,
+    feature_id: Option<String>,
+    operation_id: Option<String>,
+    operation_name: Option<String>,
+    status: Option<String>,
+    tags: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("strong_links"),
+    )?;
+    if let Some(v) = application_id {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "application_id"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = description {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "description"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = feature_id {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "feature_id"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = operation_id {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "operation_id"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = operation_name {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "operation_name"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = status {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "status"],
+            serde_json::to_value(parse_r_u_m_operation_strong_link_status(&v)?)?,
+        )?;
+    }
+    if let Some(v) = tags {
+        let parsed: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "tags"],
+            serde_json::json!(parsed),
+        )?;
+    }
+    let body: RUMOperationStrongLinkCreateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMOperationsAPI, cfg);
     let resp = api
         .create_rum_operation_strong_link(body)
@@ -173,15 +298,52 @@ pub async fn update(
     cfg: &Config,
     rum_operation_id: String,
     feature_id: String,
-    file: &str,
+    file: Option<String>,
+    status: Option<String>,
 ) -> Result<()> {
-    let body: RUMOperationStrongLinkUpdateRequest = util::read_json_file(file)?;
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("strong_links"),
+    )?;
+    if let Some(v) = status {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "status"],
+            serde_json::to_value(parse_r_u_m_operation_strong_link_update_status(&v)?)?,
+        )?;
+    }
+    let body: RUMOperationStrongLinkUpdateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMOperationsAPI, cfg);
     let resp = api
         .update_rum_operation_strong_link(rum_operation_id, feature_id, body)
         .await
         .map_err(|e| anyhow::anyhow!("failed to update_rum_operation_strong_link: {:?}", e))?;
     formatter::output(cfg, &resp)
+}
+
+fn parse_r_u_m_operation_strong_link_status(s: &str) -> Result<RUMOperationStrongLinkStatus> {
+    Ok(match s {
+        "DRAFT" => RUMOperationStrongLinkStatus::DRAFT,
+        "CONFIRMED" => RUMOperationStrongLinkStatus::CONFIRMED,
+        "REJECTED" => RUMOperationStrongLinkStatus::REJECTED,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: DRAFT, CONFIRMED, REJECTED"),
+    })
+}
+
+fn parse_r_u_m_operation_strong_link_update_status(
+    s: &str,
+) -> Result<RUMOperationStrongLinkUpdateStatus> {
+    Ok(match s {
+        "CONFIRMED" => RUMOperationStrongLinkUpdateStatus::CONFIRMED,
+        "REJECTED" => RUMOperationStrongLinkUpdateStatus::REJECTED,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: CONFIRMED, REJECTED"),
+    })
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 use anyhow::Result;
 use datadog_api_client::datadogV2::api_rum_retention_filters::RUMRetentionFiltersAPI;
 use datadog_api_client::datadogV2::model::{
-    RUMRetentionFilterCreateRequest, RUMRetentionFilterUpdateRequest,
+    RUMRetentionFilterCreateRequest, RUMRetentionFilterEventType, RUMRetentionFilterUpdateRequest,
     RUMRetentionFiltersOrderRequest,
 };
 
@@ -21,7 +21,32 @@ pub enum Command {
         /// RUM application ID.
         app_id: uuid::Uuid,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Whether the cross-product retention filter for APM traces is enabled.
+        #[arg(long = "trace-enabled")]
+        trace_enabled: Option<bool>,
+        /// The sample rate for the APM cross-product retention filter, between 0 and 100.
+        #[arg(long = "trace-sample-rate", allow_negative_numbers = true)]
+        trace_sample_rate: Option<f64>,
+        /// Whether the retention filter is enabled.
+        #[arg(long = "enabled")]
+        enabled: Option<bool>,
+        /// The type of RUM events to filter on.
+        #[arg(long = "event-type", required_unless_present = "file")]
+        event_type: Option<String>,
+        /// The name of a RUM retention filter.
+        #[arg(long = "name", required_unless_present = "file")]
+        name: Option<String>,
+        /// The query string for a RUM retention filter.
+        #[arg(long = "query")]
+        query: Option<String>,
+        /// The sample rate for a RUM retention filter, between 0.1 and 100. Values are truncated to one decimal place.
+        #[arg(
+            long = "sample-rate",
+            required_unless_present = "file",
+            allow_negative_numbers = true
+        )]
+        sample_rate: Option<f64>,
     },
     /// Delete a RUM retention filter
     ///
@@ -82,13 +107,58 @@ pub enum Command {
         #[arg(id = "filter_id", value_name = "FILTER_ID")]
         rf_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Whether the cross-product retention filter for APM traces is enabled.
+        #[arg(long = "trace-enabled")]
+        trace_enabled: Option<bool>,
+        /// The sample rate for the APM cross-product retention filter, between 0 and 100.
+        #[arg(long = "trace-sample-rate", allow_negative_numbers = true)]
+        trace_sample_rate: Option<f64>,
+        /// Whether the retention filter is enabled.
+        #[arg(long = "enabled")]
+        enabled: Option<bool>,
+        /// The type of RUM events to filter on.
+        #[arg(long = "event-type")]
+        event_type: Option<String>,
+        /// The name of a RUM retention filter.
+        #[arg(long = "name")]
+        name: Option<String>,
+        /// The query string for a RUM retention filter.
+        #[arg(long = "query")]
+        query: Option<String>,
+        /// The sample rate for a RUM retention filter, between 0.1 and 100. Values are truncated to one decimal place.
+        #[arg(long = "sample-rate", allow_negative_numbers = true)]
+        sample_rate: Option<f64>,
     },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
-        Command::Create { app_id, file } => create(cfg, app_id, &file).await,
+        Command::Create {
+            app_id,
+            file,
+            trace_enabled,
+            trace_sample_rate,
+            enabled,
+            event_type,
+            name,
+            query,
+            sample_rate,
+        } => {
+            create(
+                cfg,
+                app_id,
+                file,
+                trace_enabled,
+                trace_sample_rate,
+                enabled,
+                event_type,
+                name,
+                query,
+                sample_rate,
+            )
+            .await
+        }
         Command::Delete { app_id, rf_id } => delete(cfg, app_id, rf_id).await,
         Command::Get { app_id, rf_id } => get(cfg, app_id, rf_id).await,
         Command::List { app_id } => list(cfg, app_id).await,
@@ -98,7 +168,29 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
             app_id,
             rf_id,
             file,
-        } => update(cfg, app_id, rf_id, &file).await,
+            trace_enabled,
+            trace_sample_rate,
+            enabled,
+            event_type,
+            name,
+            query,
+            sample_rate,
+        } => {
+            update(
+                cfg,
+                app_id,
+                rf_id,
+                file,
+                trace_enabled,
+                trace_sample_rate,
+                enabled,
+                event_type,
+                name,
+                query,
+                sample_rate,
+            )
+            .await
+        }
     }
 }
 
@@ -106,8 +198,94 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 ///
 /// Create a RUM retention filter for a RUM application.
 /// Returns RUM retention filter objects from the request body when the request is successful.
-pub async fn create(cfg: &Config, app_id: uuid::Uuid, file: &str) -> Result<()> {
-    let body: RUMRetentionFilterCreateRequest = util::read_json_file(file)?;
+pub async fn create(
+    cfg: &Config,
+    app_id: uuid::Uuid,
+    file: Option<String>,
+    trace_enabled: Option<bool>,
+    trace_sample_rate: Option<f64>,
+    enabled: Option<bool>,
+    event_type: Option<String>,
+    name: Option<String>,
+    query: Option<String>,
+    sample_rate: Option<f64>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("retention_filters"),
+    )?;
+    if let Some(v) = trace_enabled {
+        util::set_json_path(
+            &mut __raw,
+            &[
+                "data",
+                "attributes",
+                "cross_product_sampling",
+                "trace_enabled",
+            ],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = trace_sample_rate {
+        if !v.is_finite() {
+            anyhow::bail!("--trace-sample-rate must be a finite number");
+        }
+        util::set_json_path(
+            &mut __raw,
+            &[
+                "data",
+                "attributes",
+                "cross_product_sampling",
+                "trace_sample_rate",
+            ],
+            serde_json::to_value(v)?,
+        )?;
+    }
+    if let Some(v) = enabled {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "enabled"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = event_type {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "event_type"],
+            serde_json::to_value(parse_r_u_m_retention_filter_event_type(&v)?)?,
+        )?;
+    }
+    if let Some(v) = name {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "name"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = query {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "query"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = sample_rate {
+        if !v.is_finite() {
+            anyhow::bail!("--sample-rate must be a finite number");
+        }
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "sample_rate"],
+            serde_json::to_value(v)?,
+        )?;
+    }
+    let body: RUMRetentionFilterCreateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMRetentionFiltersAPI, cfg);
     let resp = api
         .create_retention_filter(app_id, body)
@@ -204,14 +382,118 @@ pub async fn order(cfg: &Config, app_id: uuid::Uuid, file: &str) -> Result<()> {
 ///
 /// Update a RUM retention filter for a RUM application.
 /// Returns RUM retention filter objects from the request body when the request is successful.
-pub async fn update(cfg: &Config, app_id: uuid::Uuid, rf_id: String, file: &str) -> Result<()> {
-    let body: RUMRetentionFilterUpdateRequest = util::read_json_file(file)?;
+pub async fn update(
+    cfg: &Config,
+    app_id: uuid::Uuid,
+    rf_id: String,
+    file: Option<String>,
+    trace_enabled: Option<bool>,
+    trace_sample_rate: Option<f64>,
+    enabled: Option<bool>,
+    event_type: Option<String>,
+    name: Option<String>,
+    query: Option<String>,
+    sample_rate: Option<f64>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("retention_filters"),
+    )?;
+    util::set_json_path_default(&mut __raw, &["data", "id"], serde_json::json!(&rf_id))?;
+    util::ensure_json_object(&mut __raw, &["data", "attributes"])?;
+    if let Some(v) = trace_enabled {
+        util::set_json_path(
+            &mut __raw,
+            &[
+                "data",
+                "attributes",
+                "cross_product_sampling",
+                "trace_enabled",
+            ],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = trace_sample_rate {
+        if !v.is_finite() {
+            anyhow::bail!("--trace-sample-rate must be a finite number");
+        }
+        util::set_json_path(
+            &mut __raw,
+            &[
+                "data",
+                "attributes",
+                "cross_product_sampling",
+                "trace_sample_rate",
+            ],
+            serde_json::to_value(v)?,
+        )?;
+    }
+    if let Some(v) = enabled {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "enabled"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = event_type {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "event_type"],
+            serde_json::to_value(parse_r_u_m_retention_filter_event_type(&v)?)?,
+        )?;
+    }
+    if let Some(v) = name {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "name"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = query {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "query"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = sample_rate {
+        if !v.is_finite() {
+            anyhow::bail!("--sample-rate must be a finite number");
+        }
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "sample_rate"],
+            serde_json::to_value(v)?,
+        )?;
+    }
+    let body: RUMRetentionFilterUpdateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMRetentionFiltersAPI, cfg);
     let resp = api
         .update_retention_filter(app_id, rf_id, body)
         .await
         .map_err(|e| anyhow::anyhow!("failed to update_retention_filter: {:?}", e))?;
     formatter::output(cfg, &resp)
+}
+
+fn parse_r_u_m_retention_filter_event_type(s: &str) -> Result<RUMRetentionFilterEventType> {
+    Ok(match s {
+        "session" => RUMRetentionFilterEventType::SESSION,
+        "view" => RUMRetentionFilterEventType::VIEW,
+        "action" => RUMRetentionFilterEventType::ACTION,
+        "error" => RUMRetentionFilterEventType::ERROR,
+        "resource" => RUMRetentionFilterEventType::RESOURCE,
+        "long_task" => RUMRetentionFilterEventType::LONG_TASK,
+        "vital" => RUMRetentionFilterEventType::VITAL,
+        "operation" => RUMRetentionFilterEventType::OPERATION,
+        "execution_context" => RUMRetentionFilterEventType::EXECUTION_CONTEXT,
+        _ => anyhow::bail!("invalid value {s:?}, valid values: session, view, action, error, resource, long_task, vital, operation, execution_context"),
+    })
 }
 
 #[cfg(test)]

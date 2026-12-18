@@ -20,7 +20,13 @@ pub enum Command {
     /// Create an AuthN Mapping.
     Create {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Key portion of a key/value pair of the attribute sent from the Identity Provider.
+        #[arg(long = "attribute-key")]
+        attribute_key: Option<String>,
+        /// Value portion of a key/value pair of the attribute sent from the Identity Provider.
+        #[arg(long = "attribute-value")]
+        attribute_value: Option<String>,
     },
     /// Delete an AuthN Mapping
     ///
@@ -66,13 +72,23 @@ pub enum Command {
         #[arg(id = "mapping_id", value_name = "MAPPING_ID")]
         authn_mapping_id: String,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Key portion of a key/value pair of the attribute sent from the Identity Provider.
+        #[arg(long = "attribute-key")]
+        attribute_key: Option<String>,
+        /// Value portion of a key/value pair of the attribute sent from the Identity Provider.
+        #[arg(long = "attribute-value")]
+        attribute_value: Option<String>,
     },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
-        Command::Create { file } => create(cfg, &file).await,
+        Command::Create {
+            file,
+            attribute_key,
+            attribute_value,
+        } => create(cfg, file, attribute_key, attribute_value).await,
         Command::Delete { authn_mapping_id } => delete(cfg, authn_mapping_id).await,
         Command::Get { authn_mapping_id } => get(cfg, authn_mapping_id).await,
         Command::List {
@@ -85,15 +101,46 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
         Command::Update {
             authn_mapping_id,
             file,
-        } => update(cfg, authn_mapping_id, &file).await,
+            attribute_key,
+            attribute_value,
+        } => update(cfg, authn_mapping_id, file, attribute_key, attribute_value).await,
     }
 }
 
 /// Create an AuthN Mapping
 ///
 /// Create an AuthN Mapping.
-pub async fn create(cfg: &Config, file: &str) -> Result<()> {
-    let body: AuthNMappingCreateRequest = util::read_json_file(file)?;
+pub async fn create(
+    cfg: &Config,
+    file: Option<String>,
+    attribute_key: Option<String>,
+    attribute_value: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("authn_mappings"),
+    )?;
+    if let Some(v) = attribute_key {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "attribute_key"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = attribute_value {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "attribute_value"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: AuthNMappingCreateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(AuthNMappingsAPI, cfg);
     let resp = api
         .create_authn_mapping(body)
@@ -170,8 +217,43 @@ pub async fn list(
 /// Edit an AuthN Mapping
 ///
 /// Edit an AuthN Mapping.
-pub async fn update(cfg: &Config, authn_mapping_id: String, file: &str) -> Result<()> {
-    let body: AuthNMappingUpdateRequest = util::read_json_file(file)?;
+pub async fn update(
+    cfg: &Config,
+    authn_mapping_id: String,
+    file: Option<String>,
+    attribute_key: Option<String>,
+    attribute_value: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("authn_mappings"),
+    )?;
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "id"],
+        serde_json::json!(&authn_mapping_id),
+    )?;
+    if let Some(v) = attribute_key {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "attribute_key"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = attribute_value {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "attribute_value"],
+            serde_json::json!(v),
+        )?;
+    }
+    let body: AuthNMappingUpdateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(AuthNMappingsAPI, cfg);
     let resp = api
         .update_authn_mapping(authn_mapping_id, body)

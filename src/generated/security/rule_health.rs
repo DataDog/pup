@@ -21,7 +21,10 @@ pub enum Command {
     /// requested rule IDs. A rule without health data is returned with the status `UNSUPPORTED`.
     BatchGet {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// The IDs of the detection rules to get the health status of.
+        #[arg(long = "rule-ids", required_unless_present = "file")]
+        rule_ids: Option<String>,
     },
     /// Get a rule's health
     ///
@@ -52,7 +55,7 @@ pub enum Command {
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
-        Command::BatchGet { file } => batch_get(cfg, &file).await,
+        Command::BatchGet { file, rule_ids } => batch_get(cfg, file, rule_ids).await,
         Command::Get {
             rule_id,
             include_log_counts,
@@ -66,8 +69,31 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 ///
 /// Get the health status of up to 500 Cloud SIEM detection rules, in the order of the
 /// requested rule IDs. A rule without health data is returned with the status `UNSUPPORTED`.
-pub async fn batch_get(cfg: &Config, file: &str) -> Result<()> {
-    let body: SecurityMonitoringRuleHealthBatchGetRequest = util::read_json_file(file)?;
+pub async fn batch_get(cfg: &Config, file: Option<String>, rule_ids: Option<String>) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("batch_get_rule_health_request"),
+    )?;
+    if let Some(v) = rule_ids {
+        let parsed: Vec<String> = v
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "ruleIds"],
+            serde_json::json!(parsed),
+        )?;
+    }
+    let body: SecurityMonitoringRuleHealthBatchGetRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
     let resp = api
         .batch_get_security_monitoring_rule_health(body)

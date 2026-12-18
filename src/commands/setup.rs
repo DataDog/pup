@@ -970,6 +970,8 @@ mod tests {
         let no_api_keys_write = without("api_keys_write");
         let no_user_app_keys = without("user_app_keys");
         let no_mcp_write = without("mcp_write");
+        let no_ccm_read = without("cloud_cost_management_read");
+        let no_ccm_write = without("cloud_cost_management_write");
         let cases = [
             (None, false),
             (Some(all.as_str()), false),
@@ -981,6 +983,8 @@ mod tests {
             (Some(no_api_keys_write.as_str()), true),
             (Some(no_user_app_keys.as_str()), true),
             (Some(no_mcp_write.as_str()), true),
+            (Some(no_ccm_read.as_str()), true),
+            (Some(no_ccm_write.as_str()), true),
             (Some("apm_read dashboards_read"), true),
             (Some(""), true),
         ];

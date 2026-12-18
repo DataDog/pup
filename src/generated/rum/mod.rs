@@ -2,6 +2,7 @@
 
 pub mod exclusion_filters;
 pub mod geoip_processing;
+pub mod insights;
 pub mod managed_archives;
 pub mod metrics;
 pub mod operation_links;
@@ -29,6 +30,11 @@ pub enum Command {
     GeoipProcessing {
         #[command(subcommand)]
         action: geoip_processing::Command,
+    },
+    /// insights commands
+    Insights {
+        #[command(subcommand)]
+        action: insights::Command,
     },
     /// managed_archives commands
     ManagedArchives {
@@ -81,6 +87,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
         Command::ExclusionFilters { action } => exclusion_filters::run(cfg, action).await,
         Command::GeoipProcessing { action } => geoip_processing::run(cfg, action).await,
+        Command::Insights { action } => insights::run(cfg, action).await,
         Command::ManagedArchives { action } => managed_archives::run(cfg, action).await,
         Command::OperationLinks { action } => operation_links::run(cfg, action).await,
         Command::Operations { action } => operations::run(cfg, action).await,

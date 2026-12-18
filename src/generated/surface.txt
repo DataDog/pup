@@ -42,6 +42,8 @@ rum.exclusion-filters.list
 rum.exclusion-filters.update
 rum.geoip-processing.get
 rum.geoip-processing.update
+rum.insights.aggregated-long-tasks
+rum.insights.aggregated-waterfall
 rum.managed-archives.delete
 rum.managed-archives.get
 rum.managed-archives.list
@@ -95,6 +97,7 @@ rum.timeseries.aggregate
 rum.timeseries.query
 rum/exclusion-filters
 rum/geoip-processing
+rum/insights
 rum/managed-archives
 rum/metrics
 rum/operation-links

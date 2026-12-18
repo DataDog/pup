@@ -214,6 +214,16 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["rum_apps_write"],
     },
     RequiredPermission {
+        command: "rum insights aggregated-long-tasks",
+        operator: Some(Operator::Or),
+        permissions: &["rum_apps_read"],
+    },
+    RequiredPermission {
+        command: "rum insights aggregated-waterfall",
+        operator: Some(Operator::Or),
+        permissions: &["rum_apps_read"],
+    },
+    RequiredPermission {
         command: "rum managed-archives delete",
         operator: Some(Operator::Or),
         permissions: &["rum_rehydration_filter_write"],

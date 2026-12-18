@@ -179,6 +179,36 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["monitors_downtime"],
     },
     RequiredPermission {
+        command: "error-tracking issues assign",
+        operator: Some(Operator::And),
+        permissions: &[
+            "error_tracking_read",
+            "error_tracking_write",
+            "cases_read",
+            "cases_write",
+        ],
+    },
+    RequiredPermission {
+        command: "error-tracking issues get",
+        operator: Some(Operator::And),
+        permissions: &["error_tracking_read"],
+    },
+    RequiredPermission {
+        command: "error-tracking issues unassign",
+        operator: Some(Operator::And),
+        permissions: &[
+            "error_tracking_read",
+            "error_tracking_write",
+            "cases_read",
+            "cases_write",
+        ],
+    },
+    RequiredPermission {
+        command: "error-tracking issues update-state",
+        operator: Some(Operator::And),
+        permissions: &["error_tracking_read", "error_tracking_write"],
+    },
+    RequiredPermission {
         command: "rum exclusion-filters create",
         operator: Some(Operator::Or),
         permissions: &["rum_retention_filters_write"],

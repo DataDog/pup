@@ -179,36 +179,6 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["monitors_downtime"],
     },
     RequiredPermission {
-        command: "error-tracking issues assign",
-        operator: Some(Operator::And),
-        permissions: &[
-            "error_tracking_read",
-            "error_tracking_write",
-            "cases_read",
-            "cases_write",
-        ],
-    },
-    RequiredPermission {
-        command: "error-tracking issues get",
-        operator: Some(Operator::And),
-        permissions: &["error_tracking_read"],
-    },
-    RequiredPermission {
-        command: "error-tracking issues unassign",
-        operator: Some(Operator::And),
-        permissions: &[
-            "error_tracking_read",
-            "error_tracking_write",
-            "cases_read",
-            "cases_write",
-        ],
-    },
-    RequiredPermission {
-        command: "error-tracking issues update-state",
-        operator: Some(Operator::And),
-        permissions: &["error_tracking_read", "error_tracking_write"],
-    },
-    RequiredPermission {
         command: "rum exclusion-filters create",
         operator: Some(Operator::Or),
         permissions: &["rum_retention_filters_write"],
@@ -516,6 +486,56 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["security_monitoring_signals_read"],
     },
     RequiredPermission {
+        command: "security default-inbox-rules disable",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security default-inbox-rules enable",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security default-inbox-rules get",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_read"],
+    },
+    RequiredPermission {
+        command: "security default-inbox-rules list",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_read"],
+    },
+    RequiredPermission {
+        command: "security due-date-rules create",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security due-date-rules delete",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security due-date-rules get",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_read"],
+    },
+    RequiredPermission {
+        command: "security due-date-rules list",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_read"],
+    },
+    RequiredPermission {
+        command: "security due-date-rules reorder",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security due-date-rules update",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
         command: "security dynamic-severity affecting",
         operator: Some(Operator::Or),
         permissions: &["security_monitoring_rules_read"],
@@ -610,6 +630,66 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         ],
     },
     RequiredPermission {
+        command: "security inbox-rules create",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security inbox-rules delete",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security inbox-rules get",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_read"],
+    },
+    RequiredPermission {
+        command: "security inbox-rules list",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_read"],
+    },
+    RequiredPermission {
+        command: "security inbox-rules reorder",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security inbox-rules update",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security mute-rules create",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security mute-rules delete",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security mute-rules get",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_read"],
+    },
+    RequiredPermission {
+        command: "security mute-rules list",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_read"],
+    },
+    RequiredPermission {
+        command: "security mute-rules reorder",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security mute-rules update",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
         command: "security rule-health batch-get",
         operator: Some(Operator::Or),
         permissions: &["security_monitoring_rules_read"],
@@ -638,6 +718,66 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         command: "security rule-hygiene-actions record",
         operator: Some(Operator::Or),
         permissions: &["security_monitoring_rules_write"],
+    },
+    RequiredPermission {
+        command: "security severity-modifier-rules create",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security severity-modifier-rules delete",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security severity-modifier-rules get",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_read"],
+    },
+    RequiredPermission {
+        command: "security severity-modifier-rules list",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_read"],
+    },
+    RequiredPermission {
+        command: "security severity-modifier-rules reorder",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security severity-modifier-rules update",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security ticket-creation-rules create",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security ticket-creation-rules delete",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security ticket-creation-rules get",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_read"],
+    },
+    RequiredPermission {
+        command: "security ticket-creation-rules list",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_read"],
+    },
+    RequiredPermission {
+        command: "security ticket-creation-rules reorder",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
+    },
+    RequiredPermission {
+        command: "security ticket-creation-rules update",
+        operator: Some(Operator::Or),
+        permissions: &["security_pipelines_write"],
     },
     RequiredPermission {
         command: "sensitive-data-scanner get",

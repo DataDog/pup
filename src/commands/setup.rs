@@ -19,7 +19,7 @@ const AI_SETUP_BIN: &str = "ai-setup-cli";
 //   3. Run `pup setup` end to end on a fresh `pup auth login` session.
 // A floating `latest` once shipped a release that needed product_analytics_apps_write
 // and 403'd.
-const AI_SETUP_DEFAULT_VERSION: &str = "2.0.42";
+const AI_SETUP_DEFAULT_VERSION: &str = "2.0.43";
 const AI_SETUP_PACKAGE_ENV: &str = "PUP_SETUP_AI_SETUP_PACKAGE";
 const MIN_NODE_MAJOR: u32 = 22;
 const NODE_DOWNLOAD_URL: &str = "https://nodejs.org/en/download";
@@ -38,9 +38,10 @@ const NODE_DOWNLOAD_URL: &str = "https://nodejs.org/en/download";
 // `mcp_write` lets the token call the onboarding MCP's browser setup tool, which
 // requires MCP write access because it can create the RUM application.
 pub const LOGIN_EXTRA_SCOPES: &str = "api_keys_read,api_keys_write,apm_read,\
-    hosts_read,incident_read,integrations_read,logs_read_data,\
-    manage_integrations,mcp_write,metrics_read,product_analytics_apps_write,\
-    repo_info_read,rum_apps_read,rum_apps_write,user_app_keys";
+    cloud_cost_management_read,cloud_cost_management_write,hosts_read,\
+    incident_read,integrations_read,logs_read_data,manage_integrations,\
+    mcp_write,metrics_read,product_analytics_apps_write,repo_info_read,\
+    rum_apps_read,rum_apps_write,user_app_keys";
 const TELEMETRY_TIMEOUT: Duration = Duration::from_secs(2);
 const TELEMETRY_EVENT: &str = "setup_prerequisite_missing";
 const TELEMETRY_SERVICE: &str = "setup-cli";
@@ -619,7 +620,7 @@ mod tests {
             args(&[
                 "-y",
                 "--package",
-                "@datadog/ai-setup-cli@2.0.42",
+                "@datadog/ai-setup-cli@2.0.43",
                 "ai-setup-cli",
                 "--headless",
                 "--site",
@@ -763,10 +764,10 @@ mod tests {
 
     #[test]
     fn package_spec_defaults_to_pinned_version() {
-        assert_eq!(package_spec(None).unwrap(), "@datadog/ai-setup-cli@2.0.42");
+        assert_eq!(package_spec(None).unwrap(), "@datadog/ai-setup-cli@2.0.43");
         assert_eq!(
             package_spec(Some("  ")).unwrap(),
-            "@datadog/ai-setup-cli@2.0.42"
+            "@datadog/ai-setup-cli@2.0.43"
         );
     }
 
@@ -969,6 +970,8 @@ mod tests {
         let no_api_keys_write = without("api_keys_write");
         let no_user_app_keys = without("user_app_keys");
         let no_mcp_write = without("mcp_write");
+        let no_ccm_read = without("cloud_cost_management_read");
+        let no_ccm_write = without("cloud_cost_management_write");
         let cases = [
             (None, false),
             (Some(all.as_str()), false),
@@ -980,6 +983,8 @@ mod tests {
             (Some(no_api_keys_write.as_str()), true),
             (Some(no_user_app_keys.as_str()), true),
             (Some(no_mcp_write.as_str()), true),
+            (Some(no_ccm_read.as_str()), true),
+            (Some(no_ccm_write.as_str()), true),
             (Some("apm_read dashboards_read"), true),
             (Some(""), true),
         ];

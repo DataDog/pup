@@ -18,19 +18,6 @@ const MAX_STDERR: usize = 1024;
 const ENV_CONFIG: &str = "DD_CREDENTIAL_CONFIG";
 const ENV_HELPER: &str = "DD_CREDENTIAL_HELPER";
 
-const STAGING_SITE: &str = "datad0g.com";
-const SITES: &[&str] = &[
-    "datadoghq.com",
-    "us3.datadoghq.com",
-    "us5.datadoghq.com",
-    "ap1.datadoghq.com",
-    "ap2.datadoghq.com",
-    "datadoghq.eu",
-    "ddog-gov.com",
-    "us2.ddog-gov.com",
-    STAGING_SITE,
-];
-
 pub type Getenv<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 #[derive(Deserialize, Default)]
@@ -88,8 +75,9 @@ pub struct HelperToken {
     pub site: String,
 }
 
-pub fn is_known_site(site: &str) -> bool {
-    SITES.contains(&site)
+// No allowlist: ensure_site_trusted decides whether credentials may go to a non-Datadog host.
+fn is_site(site: &str) -> bool {
+    crate::settings::validate_site(site).is_ok() && crate::settings::normalize_site(site) == site
 }
 
 fn is_uuid(s: &str) -> bool {
@@ -171,8 +159,11 @@ impl HelperConfig {
             }
         }
         for (site, sc) in &self.sites {
-            if !is_known_site(site) {
-                bail!("sites[{site:?}] is not a known Datadog site");
+            if !is_site(site) {
+                bail!(
+                    "sites[{site:?}] must be a bare site host such as {:?}",
+                    crate::settings::normalize_site(site)
+                );
             }
             if let Some(h) = &sc.helper {
                 if !valid_helper_name(h) {
@@ -250,8 +241,8 @@ impl HelperConfig {
 
     pub fn resolve(&self, mut sel: Selector, getenv: Getenv) -> Result<Resolved> {
         if let Some(site) = sel.site.as_deref() {
-            if !is_known_site(site) {
-                bail!("site {site:?} is not a known Datadog site; refusing to request a Datadog credential for it");
+            if !is_site(site) {
+                bail!("site {site:?} is not a valid site host");
             }
         }
         if let Some(org) = sel.org.take() {
@@ -348,15 +339,10 @@ impl HelperConfig {
                 })
                 .with_context(|| format!("org {org} is not configured under {site}"));
         }
-        let found: Vec<_> = self
-            .hits(None, |id, _| id == org)
-            .into_iter()
-            .filter(|(s, _, _)| *s != STAGING_SITE)
-            .collect();
-        match found.as_slice() {
+        match self.hits(None, |id, _| id == org).as_slice() {
             [hit] => Ok(*hit),
-            [] => bail!("org {org} is not configured under a production site (staging orgs need site {STAGING_SITE})"),
-            _ => bail!("org {org} is configured under more than one production site; org IDs are unique across production, so fix the config"),
+            [] => bail!("org {org} is not configured in the credential helper config"),
+            _ => bail!("org {org} is configured under more than one site; pass a site"),
         }
     }
 }
@@ -695,7 +681,8 @@ mod tests {
     fn malformed_config_is_an_error() {
         for bad in [
             r#"{"unknown": 1}"#.to_string(),
-            r#"{"sites": {"evil.example.com": {}}}"#.to_string(),
+            r#"{"sites": {"evil.com/x.datadoghq.com": {}}}"#.to_string(),
+            r#"{"sites": {"app.datadoghq.com": {}}}"#.to_string(),
             r#"{"sites": {"datadoghq.com": {"orgs": {"1": {"orgUUID": "nope"}}}}}"#.to_string(),
             format!(
                 r#"{{"sites": {{"datadoghq.com": {{"orgs": {{"1": {{"orgUUID": "{UUID}", "aliases": ["123"]}}}}}}}}}}"#
@@ -758,9 +745,9 @@ mod tests {
             "unknown org ID"
         );
         assert!(
-            cfg.resolve(sel(Some("evil.example.com"), Some("prod")), &getenv)
+            cfg.resolve(sel(Some("evil.com/x"), Some("prod")), &getenv)
                 .is_err(),
-            "unknown site"
+            "invalid site"
         );
         assert!(cfg
             .resolve(
@@ -778,6 +765,32 @@ mod tests {
             )
             .unwrap();
         assert_eq!(site_only.org_id, None);
+    }
+
+    #[test]
+    fn custom_domains_and_shared_org_ids() {
+        let cfg: HelperConfig = serde_json::from_str(&format!(
+            r#"{{"credsStore": "fake", "sites": {{
+              "acme.datadoghq.com": {{"orgs": {{"42": {{"orgUUID": "{UUID}"}}}}}},
+              "gw.example.com:8443": {{"orgs": {{"42": {{"orgUUID": "{OTHER_UUID}"}}}}}}
+            }}}}"#
+        ))
+        .unwrap();
+        cfg.validate().unwrap();
+        let getenv = env(&[]);
+        assert!(
+            cfg.resolve(sel(None, Some("42")), &getenv).is_err(),
+            "org ID under two sites needs a site"
+        );
+        let gw = cfg
+            .resolve(sel(Some("gw.example.com:8443"), Some("42")), &getenv)
+            .unwrap();
+        assert_eq!(
+            (gw.site.as_str(), gw.org_uuid.as_str()),
+            ("gw.example.com:8443", OTHER_UUID)
+        );
+        let acme = cfg.resolve(sel(None, Some(UUID)), &getenv).unwrap();
+        assert_eq!(acme.site, "acme.datadoghq.com");
     }
 
     #[test]

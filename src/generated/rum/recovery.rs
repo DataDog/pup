@@ -23,6 +23,9 @@ pub enum Command {
     Create {
         #[arg(long = "file")]
         file: String,
+        /// JSON:API resource type.
+        #[arg(long = "type")]
+        type_: Option<String>,
     },
     /// Get recovery request progress
     ///
@@ -36,7 +39,30 @@ pub enum Command {
     /// Return the full estimated number of recoverable sessions and the configured maximum per batch. The estimate is not capped at that maximum. This endpoint does not create a recovery request. Narrow the query or time range if the estimate exceeds max_recoverable_sessions. Creation checks a fresh estimate and returns 400 if it exceeds the configured maximum.
     Count {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Start of the range in Unix milliseconds. Must be positive and earlier than to.
+        #[arg(
+            long = "from",
+            required_unless_present = "file",
+            allow_negative_numbers = true
+        )]
+        from: Option<i64>,
+        /// RUM search query. Not blank, at most 4096 bytes for batch creation and count.
+        #[arg(long = "query", required_unless_present = "file")]
+        query: Option<String>,
+        /// End of the range in Unix milliseconds.
+        #[arg(
+            long = "to",
+            required_unless_present = "file",
+            allow_negative_numbers = true
+        )]
+        to: Option<i64>,
+        /// Optional resource identifier.
+        #[arg(long = "id")]
+        id: Option<String>,
+        /// JSON:API resource type.
+        #[arg(long = "type")]
+        type_: Option<String>,
     },
     /// List batch recovery requests
     ///
@@ -47,16 +73,16 @@ pub enum Command {
         #[arg(long = "type")]
         type_: String,
         /// Number of results returned per page, at most 100 (default 50). Omitted, zero, or negative values use 50. Invalid integers return 400.
-        #[arg(long = "limit")]
+        #[arg(long = "limit", allow_negative_numbers = true)]
         limit: Option<i32>,
         /// Opaque next-page cursor. Keep type, from, to, and query unchanged between pages.
         #[arg(long = "cursor")]
         cursor: Option<String>,
         /// Start of the request creation-time range in Unix milliseconds, inclusive. This filters created_at, not the time range of the sessions being recovered. Must be earlier than to when both are provided.
-        #[arg(long = "from")]
+        #[arg(long = "from", allow_negative_numbers = true)]
         from: Option<i64>,
         /// End of the request creation-time range in Unix milliseconds, exclusive. This filters created_at, not the time range of the sessions being recovered. Must be later than from when both are provided.
-        #[arg(long = "to")]
+        #[arg(long = "to", allow_negative_numbers = true)]
         to: Option<i64>,
         /// Filter recovery requests whose stored query selects matching facet values. Supports facet:value and facet:(A OR B) terms combined with AND, including * and ? wildcards in filter values. Attribute facets keep their leading @. At most 4096 bytes. Exclusions, repeated facets, free text, ranges, and OR between terms return 400. Stored queries that cannot be matched unambiguously are excluded. Blank values apply no query filter.
         #[arg(long = "query")]
@@ -67,7 +93,39 @@ pub enum Command {
     /// Search archived RUM sessions. Use `meta.page.next_cursor` to retrieve the next page.
     Search {
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// Opaque next-page cursor. Keep the query, time range, and hide_retained value unchanged.
+        #[arg(long = "cursor")]
+        cursor_: Option<String>,
+        /// Start of the range in Unix milliseconds. Must be positive and earlier than to.
+        #[arg(
+            long = "from",
+            required_unless_present = "file",
+            allow_negative_numbers = true
+        )]
+        from: Option<i64>,
+        /// When true, exclude sessions already present in hot RUM storage. When false, those sessions can appear in the results. Keep this value unchanged when continuing with a cursor.
+        #[arg(long = "hide-retained")]
+        hide_retained: Option<bool>,
+        /// Page size, at most 1000 (default 50). Values at or below zero use 50.
+        #[arg(long = "limit", allow_negative_numbers = true)]
+        limit: Option<i32>,
+        /// RUM search query. Must not be empty.
+        #[arg(long = "query", required_unless_present = "file")]
+        query: Option<String>,
+        /// End of the range in Unix milliseconds.
+        #[arg(
+            long = "to",
+            required_unless_present = "file",
+            allow_negative_numbers = true
+        )]
+        to: Option<i64>,
+        /// Optional resource identifier.
+        #[arg(long = "id")]
+        id: Option<String>,
+        /// JSON:API resource type.
+        #[arg(long = "type")]
+        type_: Option<String>,
     },
     /// Cancel a batch recovery request
     ///
@@ -76,15 +134,25 @@ pub enum Command {
         /// Recovery request UUID.
         request_id: uuid::Uuid,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// JSON:API resource type.
+        #[arg(long = "type")]
+        type_: Option<String>,
     },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
-        Command::Create { file } => create(cfg, &file).await,
+        Command::Create { file, type_ } => create(cfg, &file, type_).await,
         Command::Get { request_id } => get(cfg, request_id).await,
-        Command::Count { file } => count(cfg, &file).await,
+        Command::Count {
+            file,
+            from,
+            query,
+            to,
+            id,
+            type_,
+        } => count(cfg, file, from, query, to, id, type_).await,
         Command::List {
             type_,
             limit,
@@ -93,8 +161,36 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
             to,
             query,
         } => list(cfg, type_, limit, cursor, from, to, query).await,
-        Command::Search { file } => search(cfg, &file).await,
-        Command::Cancel { request_id, file } => cancel(cfg, request_id, &file).await,
+        Command::Search {
+            file,
+            cursor_,
+            from,
+            hide_retained,
+            limit,
+            query,
+            to,
+            id,
+            type_,
+        } => {
+            search(
+                cfg,
+                file,
+                cursor_,
+                from,
+                hide_retained,
+                limit,
+                query,
+                to,
+                id,
+                type_,
+            )
+            .await
+        }
+        Command::Cancel {
+            request_id,
+            file,
+            type_,
+        } => cancel(cfg, request_id, file, type_).await,
     }
 }
 
@@ -103,8 +199,13 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 /// Start targeted or query-based batch recovery. Use the returned `data.id` to poll the recovery request for progress. Batch creation checks a fresh recoverable-session estimate against the configured maximum (100,000 by default), accepting estimates equal to the maximum. Use the count operation to check the current maximum; creation can still reject a changed estimate. Narrow the query or time range if the maximum is exceeded. Returns `429` when rate limited or when the batch recovery queue is full.
 ///
 /// Creation is not idempotent. After an uncertain response, check session search or batch listing before retrying.
-pub async fn create(cfg: &Config, file: &str) -> Result<()> {
-    let body: RUMRecoveryCreateRequest = util::read_json_file(file)?;
+pub async fn create(cfg: &Config, file: &str, type_: Option<String>) -> Result<()> {
+    let mut __raw: serde_json::Value = util::read_json_file(file)?;
+    if let Some(v) = type_ {
+        util::set_json_path(&mut __raw, &["data", "type"], serde_json::json!(v))?;
+    }
+    let body: RUMRecoveryCreateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMRecoveryAPI, cfg);
     let resp = api
         .create_rum_recovery_request(body)
@@ -128,8 +229,48 @@ pub async fn get(cfg: &Config, request_id: uuid::Uuid) -> Result<()> {
 /// Estimate recoverable sessions
 ///
 /// Return the full estimated number of recoverable sessions and the configured maximum per batch. The estimate is not capped at that maximum. This endpoint does not create a recovery request. Narrow the query or time range if the estimate exceeds max_recoverable_sessions. Creation checks a fresh estimate and returns 400 if it exceeds the configured maximum.
-pub async fn count(cfg: &Config, file: &str) -> Result<()> {
-    let body: RUMRecoveryCountRequest = util::read_json_file(file)?;
+pub async fn count(
+    cfg: &Config,
+    file: Option<String>,
+    from: Option<i64>,
+    query: Option<String>,
+    to: Option<i64>,
+    id: Option<String>,
+    type_: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    if let Some(v) = from {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "from"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = query {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "query"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = to {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "to"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = id {
+        util::set_json_path(&mut __raw, &["data", "id"], serde_json::json!(v))?;
+    }
+    if let Some(v) = type_ {
+        util::set_json_path(&mut __raw, &["data", "type"], serde_json::json!(v))?;
+    }
+    let body: RUMRecoveryCountRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMRecoveryAPI, cfg);
     let resp = api
         .get_rum_recovery_session_count(body)
@@ -227,8 +368,72 @@ pub async fn list(
 /// Search archived sessions
 ///
 /// Search archived RUM sessions. Use `meta.page.next_cursor` to retrieve the next page.
-pub async fn search(cfg: &Config, file: &str) -> Result<()> {
-    let body: RUMArchiveSessionsSearchRequest = util::read_json_file(file)?;
+pub async fn search(
+    cfg: &Config,
+    file: Option<String>,
+    cursor_: Option<String>,
+    from: Option<i64>,
+    hide_retained: Option<bool>,
+    limit: Option<i32>,
+    query: Option<String>,
+    to: Option<i64>,
+    id: Option<String>,
+    type_: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    if let Some(v) = cursor_ {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "cursor"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = from {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "from"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = hide_retained {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "hide_retained"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = limit {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "limit"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = query {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "query"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = to {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "to"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = id {
+        util::set_json_path(&mut __raw, &["data", "id"], serde_json::json!(v))?;
+    }
+    if let Some(v) = type_ {
+        util::set_json_path(&mut __raw, &["data", "type"], serde_json::json!(v))?;
+    }
+    let body: RUMArchiveSessionsSearchRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMRecoveryAPI, cfg);
     let resp = api
         .search_rum_archive_sessions(body)
@@ -246,8 +451,27 @@ pub async fn search(cfg: &Config, file: &str) -> Result<()> {
 /// Cancel a batch recovery request
 ///
 /// Cancel pending work for a batch recovery request. Work already in progress can finish, and recovered data is not removed. Requests in a terminal state return `409`.
-pub async fn cancel(cfg: &Config, request_id: uuid::Uuid, file: &str) -> Result<()> {
-    let body: RUMRecoveryCancelRequest = util::read_json_file(file)?;
+pub async fn cancel(
+    cfg: &Config,
+    request_id: uuid::Uuid,
+    file: Option<String>,
+    type_: Option<String>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "attributes", "status"],
+        serde_json::json!("cancelled"),
+    )?;
+    util::set_json_path_default(&mut __raw, &["data", "id"], serde_json::json!(&request_id))?;
+    if let Some(v) = type_ {
+        util::set_json_path(&mut __raw, &["data", "type"], serde_json::json!(v))?;
+    }
+    let body: RUMRecoveryCancelRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMRecoveryAPI, cfg);
     let resp = api
         .update_rum_recovery_batch_request(request_id, body)

@@ -22,10 +22,10 @@ pub enum Command {
     /// List App Key Registrations
     List {
         /// The number of App Key Registrations to return per page.
-        #[arg(long = "page-size")]
+        #[arg(long = "page-size", allow_negative_numbers = true)]
         page_size: Option<i64>,
         /// The page number to return.
-        #[arg(long = "page-number")]
+        #[arg(long = "page-number", allow_negative_numbers = true)]
         page_number: Option<i64>,
     },
     /// Register a new App Key

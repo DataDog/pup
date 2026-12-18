@@ -29,10 +29,10 @@ pub enum Command {
         #[arg(long = "timeseries-name")]
         timeseries_name: String,
         /// Inclusive window start in Unix milliseconds.
-        #[arg(long = "from")]
+        #[arg(long = "from", allow_negative_numbers = true)]
         from: i64,
         /// Inclusive window end in Unix milliseconds. Must be greater than or equal to `from`.
-        #[arg(long = "to")]
+        #[arg(long = "to", allow_negative_numbers = true)]
         to: i64,
         /// Comma-separated operations per value column. Surrounding spaces and empty entries are ignored.
         #[arg(long = "aggregations")]
@@ -58,10 +58,10 @@ pub enum Command {
         #[arg(long = "timeseries-name")]
         timeseries_name: String,
         /// Inclusive window start in Unix milliseconds.
-        #[arg(long = "from")]
+        #[arg(long = "from", allow_negative_numbers = true)]
         from: i64,
         /// Inclusive window end in Unix milliseconds. Must be greater than or equal to `from`.
-        #[arg(long = "to")]
+        #[arg(long = "to", allow_negative_numbers = true)]
         to: i64,
     },
 }

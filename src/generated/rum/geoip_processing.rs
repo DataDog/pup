@@ -25,14 +25,29 @@ pub enum Command {
         /// RUM application ID.
         app_id: uuid::Uuid,
         #[arg(long = "file")]
-        file: String,
+        file: Option<String>,
+        /// If `true`, the geolocation attributes derived from the client IP are dropped from collected events.
+        #[arg(long = "remove-geo")]
+        remove_geo: Option<bool>,
+        /// If `true`, the client IP is dropped from collected events.
+        #[arg(long = "remove-ip")]
+        remove_ip: Option<bool>,
+        /// The RUM application ID. Must match the `app_id` path parameter.
+        #[arg(long = "id", required_unless_present = "file")]
+        id: Option<uuid::Uuid>,
     },
 }
 
 pub async fn run(cfg: &Config, command: Command) -> Result<()> {
     match command {
         Command::Get { app_id } => get(cfg, app_id).await,
-        Command::Update { app_id, file } => update(cfg, app_id, &file).await,
+        Command::Update {
+            app_id,
+            file,
+            remove_geo,
+            remove_ip,
+            id,
+        } => update(cfg, app_id, file, remove_geo, remove_ip, id).await,
     }
 }
 
@@ -52,8 +67,43 @@ pub async fn get(cfg: &Config, app_id: uuid::Uuid) -> Result<()> {
 ///
 /// Update the GeoIP processing configuration of a RUM application.
 /// This is a partial update: only the attributes present in the request are changed. `data.type` must be `rum_geoip_processing` and `data.id` must match the `app_id` path parameter, otherwise `409` is returned. `409` is also returned when the RUM pipelines of the organization change during the update: retry the request. The error `detail` tells the two cases apart.
-pub async fn update(cfg: &Config, app_id: uuid::Uuid, file: &str) -> Result<()> {
-    let body: RUMGeoIPProcessingUpdateRequest = util::read_json_file(file)?;
+pub async fn update(
+    cfg: &Config,
+    app_id: uuid::Uuid,
+    file: Option<String>,
+    remove_geo: Option<bool>,
+    remove_ip: Option<bool>,
+    id: Option<uuid::Uuid>,
+) -> Result<()> {
+    let mut __raw: serde_json::Value = match file {
+        Some(path) => util::read_json_file(&path)?,
+        None => serde_json::json!({}),
+    };
+    util::set_json_path_default(
+        &mut __raw,
+        &["data", "type"],
+        serde_json::json!("rum_geoip_processing"),
+    )?;
+    util::ensure_json_object(&mut __raw, &["data", "attributes"])?;
+    if let Some(v) = remove_geo {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "remove_geo"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = remove_ip {
+        util::set_json_path(
+            &mut __raw,
+            &["data", "attributes", "remove_ip"],
+            serde_json::json!(v),
+        )?;
+    }
+    if let Some(v) = id {
+        util::set_json_path(&mut __raw, &["data", "id"], serde_json::json!(v))?;
+    }
+    let body: RUMGeoIPProcessingUpdateRequest =
+        serde_json::from_value(__raw).map_err(|e| anyhow::anyhow!("invalid request body: {e}"))?;
     let api = crate::make_api!(RUMAPI, cfg);
     let resp = api
         .update_rum_geo_ip_processing(app_id, body)

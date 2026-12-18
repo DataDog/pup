@@ -38,9 +38,10 @@ const NODE_DOWNLOAD_URL: &str = "https://nodejs.org/en/download";
 // `mcp_write` lets the token call the onboarding MCP's browser setup tool, which
 // requires MCP write access because it can create the RUM application.
 pub const LOGIN_EXTRA_SCOPES: &str = "api_keys_read,api_keys_write,apm_read,\
-    hosts_read,incident_read,integrations_read,logs_read_data,\
-    manage_integrations,mcp_write,metrics_read,product_analytics_apps_write,\
-    repo_info_read,rum_apps_read,rum_apps_write,user_app_keys";
+    cloud_cost_management_read,cloud_cost_management_write,hosts_read,\
+    incident_read,integrations_read,logs_read_data,manage_integrations,\
+    mcp_write,metrics_read,product_analytics_apps_write,repo_info_read,\
+    rum_apps_read,rum_apps_write,user_app_keys";
 const TELEMETRY_TIMEOUT: Duration = Duration::from_secs(2);
 const TELEMETRY_EVENT: &str = "setup_prerequisite_missing";
 const TELEMETRY_SERVICE: &str = "setup-cli";

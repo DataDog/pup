@@ -10,6 +10,8 @@ action.execution-policies.list
 action.execution-policies.update
 action/app-key-registrations
 action/execution-policies
+ai-guard
+ai-guard.evaluate
 authn-mappings
 authn-mappings.create
 authn-mappings.delete

@@ -34,6 +34,12 @@ downtime.cancel
 downtime.create
 downtime.get
 downtime.list
+error-tracking
+error-tracking.issues.assign
+error-tracking.issues.get
+error-tracking.issues.unassign
+error-tracking.issues.update-state
+error-tracking/issues
 rum
 rum.exclusion-filters.create
 rum.exclusion-filters.delete

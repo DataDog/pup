@@ -292,6 +292,8 @@ which can break those commands.
 - `security_monitoring_signals_read` - Read security signals
 - `security_monitoring_rules_read` - Read security rules
 - `security_monitoring_findings_read` - Read security findings
+- `security_pipelines_read` - Read security findings automation rules
+- `security_pipelines_write` - Create/update/delete security findings automation rules
 
 ### RUM
 - `rum_apps_read` - Read RUM applications

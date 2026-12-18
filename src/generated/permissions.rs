@@ -481,6 +481,11 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["rum_apps_read"],
     },
     RequiredPermission {
+        command: "security agent-events search",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_signals_read"],
+    },
+    RequiredPermission {
         command: "security dynamic-severity affecting",
         operator: Some(Operator::Or),
         permissions: &["security_monitoring_rules_read"],

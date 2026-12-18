@@ -17235,6 +17235,8 @@ async fn main_inner() -> anyhow::Result<()> {
                     let mut cfg = config::Config::from_env()?;
                     parsed.globals.apply_to(&mut cfg)?;
                     #[cfg(not(feature = "browser"))]
+                    settings::apply_credential_helper(&mut cfg)?;
+                    #[cfg(not(feature = "browser"))]
                     {
                         let interactive = std::io::stdin().is_terminal();
                         let trusted_sites = settings::configured_trusted_sites();
@@ -17363,6 +17365,17 @@ fn is_local_discovery(command: &Commands) -> bool {
     }
 }
 
+// Login, logout and refresh manage pup's own OAuth session, so a broken helper must not block them.
+#[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+fn uses_credential_helper(command: &Commands) -> bool {
+    !matches!(
+        command,
+        Commands::Auth {
+            action: AuthActions::Login { .. } | AuthActions::Logout | AuthActions::Refresh
+        }
+    )
+}
+
 async fn dispatch_parsed(
     cmd: clap::Command,
     matches: clap::ArgMatches,
@@ -17448,6 +17461,9 @@ async fn execute_cli(
     }
 
     let local_discovery = is_local_discovery(&cli.command);
+    #[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+    let use_credential_helper =
+        provided_cfg.is_none() && !local_discovery && uses_credential_helper(&cli.command);
     let mut cfg = match provided_cfg {
         Some(c) => c,
         #[cfg(not(feature = "browser"))]
@@ -17482,6 +17498,10 @@ async fn execute_cli(
         {
             cfg.org = Some(org);
         }
+    }
+    #[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+    if use_credential_helper {
+        settings::apply_credential_helper(&mut cfg)?;
     }
 
     if cli.read_only {

@@ -287,7 +287,7 @@ JSON output is wrapped in an envelope:
 - `metadata.next_cursor` / `metadata.next_page` / `metadata.next_offset`: where the next page starts, when pup recognizes the response's paging fields. Pass the cursor back with the command's cursor flag (`--cursor` for most commands; `next_action` names the right one, such as `--page-token` for commands not yet migrated), `next_page` with `--page`, and `next_offset` with `--offset` (commands not yet migrated). They are present even when `--jq` filters out the response's own paging fields.
 - `metadata.next_action`: the suggested next command, when there is one.
 - `metadata.count`: number of items in `data` when it is a list (or a command-specific count).
-- `metadata.warnings`: non-fatal problems, such as a rate-limited partial lookup.
+- `metadata.warnings`: non-fatal problems, such as a rate-limited partial lookup or a `logs search`/`logs aggregate` that fell back from Flex to indexed logs (results may not cover the full time range).
 
 `--jq` runs on the raw API response (before wrapping), and its result becomes `data`:
 

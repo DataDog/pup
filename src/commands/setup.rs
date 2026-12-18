@@ -37,12 +37,7 @@ const NODE_DOWNLOAD_URL: &str = "https://nodejs.org/en/download";
 //
 // `mcp_write` lets the token call the onboarding MCP's browser setup tool, which
 // requires MCP write access because it can create the RUM application.
-//
-// The `cloud_cost_management_*` scopes are for the ai-infra cost skills (dd-aws-ccm,
-// dd-azure-ccm, dd-gcp-ccm), which read and register the account's cost export
-// through /api/v2/cost/{aws_cur,azure_uc,gcp_uc}_config.
 pub const LOGIN_EXTRA_SCOPES: &str = "api_keys_read,api_keys_write,apm_read,\
-    cloud_cost_management_read,cloud_cost_management_write,\
     hosts_read,incident_read,integrations_read,logs_read_data,\
     manage_integrations,mcp_write,metrics_read,product_analytics_apps_write,\
     repo_info_read,rum_apps_read,rum_apps_write,user_app_keys";
@@ -974,8 +969,6 @@ mod tests {
         let no_api_keys_write = without("api_keys_write");
         let no_user_app_keys = without("user_app_keys");
         let no_mcp_write = without("mcp_write");
-        let no_ccm_read = without("cloud_cost_management_read");
-        let no_ccm_write = without("cloud_cost_management_write");
         let cases = [
             (None, false),
             (Some(all.as_str()), false),
@@ -987,8 +980,6 @@ mod tests {
             (Some(no_api_keys_write.as_str()), true),
             (Some(no_user_app_keys.as_str()), true),
             (Some(no_mcp_write.as_str()), true),
-            (Some(no_ccm_read.as_str()), true),
-            (Some(no_ccm_write.as_str()), true),
             (Some("apm_read dashboards_read"), true),
             (Some(""), true),
         ];

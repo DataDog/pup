@@ -2469,6 +2469,83 @@ fn test_saved_widgets_get_parses() {
 }
 
 // -------------------------------------------------------------------------
+// Org-wide widget search (pup widgets search)
+// -------------------------------------------------------------------------
+
+#[test]
+fn test_widgets_search_parses() {
+    use clap::Parser;
+
+    let cli = crate::Cli::try_parse_from([
+        "pup",
+        "widgets",
+        "search",
+        "log",
+        "ingestion",
+        "--limit",
+        "5",
+        "--source-type",
+        "custom",
+        "--parent-type",
+        "dashboard",
+    ])
+    .expect("pup widgets search should parse");
+
+    match cli.command {
+        crate::Commands::Widgets { action } => {
+            let crate::WidgetSearchActions::Search {
+                query,
+                limit,
+                source_type,
+                parent_type,
+                widget_type,
+                ..
+            } = action;
+            assert_eq!(query, vec!["log", "ingestion"]);
+            assert_eq!(limit, 5);
+            assert_eq!(source_type.as_deref(), Some("custom"));
+            assert_eq!(parent_type.as_deref(), Some("dashboard"));
+            assert_eq!(widget_type, None);
+        }
+        _ => panic!("expected Commands::Widgets"),
+    }
+}
+
+#[test]
+fn test_widgets_search_default_limit() {
+    use clap::Parser;
+
+    let cli = crate::Cli::try_parse_from(["pup", "widgets", "search", "cpu"])
+        .expect("pup widgets search should parse");
+    match cli.command {
+        crate::Commands::Widgets { action } => {
+            let crate::WidgetSearchActions::Search { limit, .. } = action;
+            assert_eq!(limit, 10);
+        }
+        _ => panic!("expected Commands::Widgets"),
+    }
+}
+
+#[test]
+fn test_widgets_search_rejects_bad_input() {
+    use clap::Parser;
+
+    let cases: [&[&str]; 4] = [
+        &["pup", "widgets", "search"],
+        &["pup", "widgets", "search", "cpu", "--limit", "0"],
+        &["pup", "widgets", "search", "cpu", "--limit", "101"],
+        &["pup", "widgets", "search", "cpu", "--source-type", "both"],
+    ];
+    for args in cases {
+        assert!(
+            crate::Cli::try_parse_from(args).is_err(),
+            "expected parse error for {args:?}"
+        );
+    }
+    assert!(crate::Cli::try_parse_from(["pup", "widgets", "list"]).is_err());
+}
+
+// -------------------------------------------------------------------------
 // Envelope opt-out and legacy agent-mode flags
 // -------------------------------------------------------------------------
 

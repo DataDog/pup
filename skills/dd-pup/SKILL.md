@@ -124,6 +124,7 @@ pup dashboards get abc-123
 pup dashboards create --file dashboard.json
 pup dashboards update abc-123 --file dashboard.json
 pup dashboards delete abc-123
+pup widgets search "checkout error rate"   # widgets across all dashboards and notebooks
 ```
 
 ### SLOs

@@ -684,7 +684,7 @@ pub async fn owner(cfg: &Config, entity: &str) -> Result<()> {
         response["warnings"] = serde_json::to_value(warnings)?;
     }
 
-    formatter::format_and_print(&response, &cfg.output_format, cfg.jq.as_deref())
+    formatter::output(cfg, &response)
 }
 
 /// Show dependency and relationship context for an entity.

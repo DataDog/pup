@@ -83,13 +83,7 @@ fn render(cfg: &Config, raw: &str, options: FormatOptions<'_>) -> Result<()> {
             next_action,
             ..Default::default()
         };
-        return formatter::format_and_print_with(
-            &value,
-            &cfg.output_format,
-            cfg.jq.as_deref(),
-            Some(&meta),
-            Some(table),
-        );
+        return crate::output::output_with_meta_and_table(cfg, &value, &meta, table);
     };
     let meta = formatter::Metadata {
         count: count.or(piped_meta.count),
@@ -107,13 +101,7 @@ fn render(cfg: &Config, raw: &str, options: FormatOptions<'_>) -> Result<()> {
         return crate::output::print_envelope(&envelope, &cfg.output_format);
     }
     // Rows (table/CSV/TSV), `--jq`, and `--no-envelope` work on the body.
-    formatter::format_and_print_with(
-        &body,
-        &cfg.output_format,
-        cfg.jq.as_deref(),
-        Some(&meta),
-        Some(table),
-    )
+    crate::output::output_with_meta_and_table(cfg, &body, &meta, table)
 }
 
 #[cfg(test)]

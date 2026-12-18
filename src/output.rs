@@ -839,6 +839,25 @@ fn effective_table_input<'a>(
     }
 }
 
+/// Format and print using config settings (`-o` and `--jq`) with both
+/// command-provided envelope metadata and table guidance. Complements
+/// `formatter::output_with_meta` and `formatter::output_with_table` for commands
+/// that need both.
+pub fn output_with_meta_and_table<T: Serialize>(
+    cfg: &crate::config::Config,
+    data: &T,
+    meta: &Metadata,
+    table: TableOptions<'_>,
+) -> Result<()> {
+    format_and_print_with(
+        data,
+        &cfg.output_format,
+        cfg.jq.as_deref(),
+        Some(meta),
+        Some(table),
+    )
+}
+
 /// Format query results without changing the caller's object-key order.
 pub fn output_preserving_order<T: Serialize>(cfg: &crate::config::Config, data: &T) -> Result<()> {
     format_and_print_with_order(
@@ -3829,6 +3848,77 @@ mod tests {
         };
         let data = serde_json::json!({"hello": "world"});
         assert!(crate::formatter::output(&cfg, &data).is_ok());
+    }
+
+    fn output_cfg(output_format: OutputFormat, jq: Option<&str>) -> crate::config::Config {
+        crate::config::Config {
+            api_key: None,
+            app_key: None,
+            access_token: None,
+            site: "datadoghq.com".into(),
+            site_explicit: false,
+            org: None,
+            output_format,
+            auto_approve: false,
+            read_only: false,
+            enable_pii_redaction: false,
+            jq: jq.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn test_output_with_meta_and_table_renders_every_format() {
+        let data = serde_json::json!({"data": [{"id": 1, "name": "a"}]});
+        let meta = Metadata {
+            command: Some("test".into()),
+            count: Some(1),
+            ..Default::default()
+        };
+        for format in [
+            OutputFormat::Json,
+            OutputFormat::Yaml,
+            OutputFormat::Table,
+            OutputFormat::Csv,
+            OutputFormat::Tsv,
+        ] {
+            let cfg = output_cfg(format.clone(), None);
+            let table = TableOptions::new(&["name", "id"]).rows_at("/data");
+            assert!(
+                output_with_meta_and_table(&cfg, &data, &meta, table).is_ok(),
+                "{format:?}"
+            );
+        }
+        let cfg = output_cfg(OutputFormat::Csv, Some(".data"));
+        let table = TableOptions::new(&["id"]).rows_at("/data");
+        assert!(output_with_meta_and_table(&cfg, &data, &meta, table).is_ok());
+    }
+
+    #[test]
+    fn test_output_with_meta_and_table_uses_config_jq() {
+        let data = serde_json::json!({"data": []});
+        let cfg = output_cfg(OutputFormat::Json, Some(".["));
+        let table = TableOptions::default().rows_at("/data");
+        assert!(output_with_meta_and_table(&cfg, &data, &Metadata::default(), table).is_err());
+    }
+
+    #[test]
+    fn test_output_with_meta_and_table_uses_config_format() {
+        let data = serde_json::json!({"data": []});
+        let cfg = output_cfg(OutputFormat::Markdown, None);
+        let table = TableOptions::default().rows_at("/data");
+        let error = output_with_meta_and_table(&cfg, &data, &Metadata::default(), table)
+            .expect_err("Markdown needs command-specific rendering");
+        assert!(error
+            .to_string()
+            .contains("commands with a Markdown representation"));
+    }
+
+    #[test]
+    fn test_output_with_meta_and_table_applies_table_options() {
+        let data = serde_json::json!({"data": []});
+        let cfg = output_cfg(OutputFormat::Table, None);
+        let table = TableOptions::default().rows_at("/missing");
+        assert!(output_with_meta_and_table(&cfg, &data, &Metadata::default(), table).is_err());
     }
 
     #[test]

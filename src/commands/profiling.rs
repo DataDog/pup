@@ -100,7 +100,7 @@ pub async fn profiles_list(
     )
     .await
     .context("failed to list profile events")?;
-    formatter::format_and_print(&resp, &cfg.output_format, cfg.jq.as_deref())
+    formatter::output(cfg, &resp)
 }
 
 pub async fn profiles_download(

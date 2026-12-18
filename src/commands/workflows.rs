@@ -205,7 +205,7 @@ pub async fn instance_list(cfg: &Config, workflow_id: &str, limit: i64, page: i6
         .await
         .map_err(|e| anyhow::anyhow!("failed to list workflow instances: {:?}", e))?;
 
-    formatter::format_and_print(&resp, &cfg.output_format, cfg.jq.as_deref())
+    formatter::output(cfg, &resp)
 }
 
 pub async fn instance_get(cfg: &Config, workflow_id: &str, instance_id: &str) -> Result<()> {

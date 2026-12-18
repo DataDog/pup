@@ -54,10 +54,9 @@ pub async fn list(
         return Ok(());
     }
 
-    formatter::format_and_print_with_table(
+    formatter::output_with_table(
+        cfg,
         &monitors,
-        &cfg.output_format,
-        cfg.jq.as_deref(),
         formatter::TableOptions::new(MONITOR_LIST_COLUMNS),
     )?;
     Ok(())
@@ -69,7 +68,7 @@ pub async fn get(cfg: &Config, monitor_id: i64) -> Result<()> {
         .get_monitor(monitor_id, GetMonitorOptionalParams::default())
         .await
         .map_err(|e| anyhow::anyhow!("failed to get monitor: {:?}", e))?;
-    formatter::format_and_print(&resp, &cfg.output_format, cfg.jq.as_deref())
+    formatter::output(cfg, &resp)
 }
 
 pub async fn create(cfg: &Config, file: &str) -> Result<()> {

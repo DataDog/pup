@@ -392,12 +392,11 @@ pub async fn search(cfg: &Config, args: SearchArgs) -> Result<()> {
         }),
         ..Default::default()
     };
-    formatter::format_and_print_with(
+    crate::output::output_with_meta_and_table(
+        cfg,
         &resp,
-        &cfg.output_format,
-        cfg.jq.as_deref(),
-        Some(&meta),
-        Some(formatter::TableOptions::new(LOG_SEARCH_COLUMNS).rows_at("/data")),
+        &meta,
+        formatter::TableOptions::new(LOG_SEARCH_COLUMNS).rows_at("/data"),
     )
 }
 

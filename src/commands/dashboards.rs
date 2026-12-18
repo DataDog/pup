@@ -205,7 +205,7 @@ pub async fn widget_list(cfg: &Config, dash_id: &str) -> Result<()> {
             })
         })
         .collect();
-    formatter::format_and_print(&rows, &cfg.output_format, cfg.jq.as_deref())
+    formatter::output(cfg, &rows)
 }
 
 pub async fn widget_get(
@@ -305,7 +305,7 @@ pub fn widget_types(cfg: &Config) -> Result<()> {
         .iter()
         .map(|(t, d)| serde_json::json!({"type": t, "description": d}))
         .collect();
-    formatter::format_and_print(&types, &cfg.output_format, cfg.jq.as_deref())
+    formatter::output(cfg, &types)
 }
 
 pub fn widget_schema(cfg: &Config, type_str: &str) -> Result<()> {

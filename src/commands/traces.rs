@@ -116,7 +116,7 @@ pub async fn get_pruned(cfg: &Config, trace_id: &str, opts: &PrunedTraceOptions)
         .await
         .context("failed to get pruned trace")?;
     validate_pruned_trace_response(&response)?;
-    formatter::format_and_print(&response, &cfg.output_format, cfg.jq.as_deref())
+    formatter::output(cfg, &response)
 }
 
 // ---------------------------------------------------------------------------
@@ -320,7 +320,7 @@ pub async fn aggregate(
         .await
         .map_err(|e| anyhow::anyhow!("failed to aggregate spans: {:?}", e))?;
 
-    formatter::format_and_print(&resp, &cfg.output_format, cfg.jq.as_deref())?;
+    formatter::output(cfg, &resp)?;
     Ok(())
 }
 

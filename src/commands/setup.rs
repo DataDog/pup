@@ -12,10 +12,13 @@ use crate::extensions::exec;
 const AI_SETUP_PACKAGE: &str = "@datadog/ai-setup-cli";
 const AI_SETUP_BIN: &str = "ai-setup-cli";
 // Pinned to an exact release, not a dist-tag or range: AI Setup's API calls must be
-// covered by LOGIN_EXTRA_SCOPES. Only bump after checking the new release's API calls
-// against that list and running `pup setup` end to end on a fresh `pup auth login`
-// session. A floating `latest` once shipped a release that needed
-// product_analytics_apps_write and 403'd.
+// covered by LOGIN_EXTRA_SCOPES. When bumping:
+//   1. Check the new release's API and MCP tool calls against that list and add any
+//      missing scope.
+//   2. Remove scopes the release no longer needs, so sessions are not over-privileged.
+//   3. Run `pup setup` end to end on a fresh `pup auth login` session.
+// A floating `latest` once shipped a release that needed product_analytics_apps_write
+// and 403'd.
 const AI_SETUP_DEFAULT_VERSION: &str = "2.0.42";
 const AI_SETUP_PACKAGE_ENV: &str = "PUP_SETUP_AI_SETUP_PACKAGE";
 const MIN_NODE_MAJOR: u32 = 22;
@@ -31,9 +34,12 @@ const NODE_DOWNLOAD_URL: &str = "https://nodejs.org/en/download";
 // current-user application keys (POST /api/v2/current_user/application_keys),
 // so `user_app_keys` alone is sufficient; organization-wide
 // `org_app_keys_read` / `org_app_keys_write` would be over-privileged.
+//
+// `mcp_write` lets the token call the onboarding MCP's browser setup tool, which
+// requires MCP write access because it can create the RUM application.
 pub const LOGIN_EXTRA_SCOPES: &str = "api_keys_read,api_keys_write,apm_read,\
     hosts_read,incident_read,integrations_read,logs_read_data,\
-    manage_integrations,metrics_read,product_analytics_apps_write,\
+    manage_integrations,mcp_write,metrics_read,product_analytics_apps_write,\
     repo_info_read,rum_apps_read,rum_apps_write,user_app_keys";
 const TELEMETRY_TIMEOUT: Duration = Duration::from_secs(2);
 const TELEMETRY_EVENT: &str = "setup_prerequisite_missing";
@@ -961,6 +967,7 @@ mod tests {
         let no_repo_info_read = without("repo_info_read");
         let no_api_keys_write = without("api_keys_write");
         let no_user_app_keys = without("user_app_keys");
+        let no_mcp_write = without("mcp_write");
         let cases = [
             (None, false),
             (Some(all.as_str()), false),
@@ -971,6 +978,7 @@ mod tests {
             (Some(no_repo_info_read.as_str()), true),
             (Some(no_api_keys_write.as_str()), true),
             (Some(no_user_app_keys.as_str()), true),
+            (Some(no_mcp_write.as_str()), true),
             (Some("apm_read dashboards_read"), true),
             (Some(""), true),
         ];

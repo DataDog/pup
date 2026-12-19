@@ -16,6 +16,9 @@ pub struct SessionEntry {
     /// existed deserialize cleanly (treated as None).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org_uuid: Option<String>,
+    /// Name of the `datadog-credential-<name>` helper that supplies this session's tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_helper: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1658,6 +1661,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("prod-child".into()),
             org_uuid: Some("00000000-1111-2222-3333-444444444444".into()),
+            credential_helper: None,
         };
         let json = serde_json::to_string(&entry).unwrap();
         let parsed: SessionEntry = serde_json::from_str(&json).unwrap();
@@ -1672,9 +1676,28 @@ mod tests {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            credential_helper: None,
         };
         let json = serde_json::to_string(&entry).unwrap();
         assert!(!json.contains("org_uuid"), "got: {json}");
+    }
+
+    #[test]
+    fn test_session_entry_credential_helper_is_optional() {
+        let legacy = r#"[{"site":"datadoghq.com","org":"prod","org_uuid":"00000000-1111-2222-3333-444444444444"}]"#;
+        let parsed: Vec<SessionEntry> = serde_json::from_str(legacy).unwrap();
+        assert!(parsed[0].credential_helper.is_none());
+        assert!(!serde_json::to_string(&parsed[0])
+            .unwrap()
+            .contains("credential_helper"));
+
+        let entry = SessionEntry {
+            credential_helper: Some("example".into()),
+            ..parsed[0].clone()
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        assert!(json.contains(r#""credential_helper":"example""#), "{json}");
+        assert_eq!(serde_json::from_str::<SessionEntry>(&json).unwrap(), entry);
     }
 
     // --- Session registry ---------------------------------------------------
@@ -1687,6 +1710,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("legacy-org".into()),
             org_uuid: None,
+            credential_helper: None,
         };
         std::fs::write(
             legacy.path().join("sessions.json"),
@@ -1722,12 +1746,14 @@ mod tests {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         save_session(&SessionEntry {
             site: "datadoghq.com".into(),
             org: Some("prod-child".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         let sessions = list_sessions().unwrap();
@@ -1752,12 +1778,14 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("prod".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         save_session(&SessionEntry {
             site: "datadoghq.com".into(),
             org: Some("prod".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap(); // duplicate
         let sessions = list_sessions().unwrap();
@@ -1776,12 +1804,14 @@ mod tests {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         save_session(&SessionEntry {
             site: "datadoghq.com".into(),
             org: Some("prod".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         remove_session("datadoghq.com", Some("prod")).unwrap();
@@ -1812,12 +1842,14 @@ mod tests {
             site: "custom.datadoghq.com".into(),
             org: Some("prod-child".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         save_session(&SessionEntry {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         let result = find_session_site("prod-child");
@@ -1836,6 +1868,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("prod-child".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         let result = find_session_site("nonexistent");
@@ -1855,6 +1888,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("myorg".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         // Re-login: same org name but different site → overwrites the first.
@@ -1862,6 +1896,7 @@ mod tests {
             site: "datadoghq.eu".into(),
             org: Some("myorg".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
 
@@ -1885,6 +1920,7 @@ mod tests {
             site: "datadoghq.eu".into(),
             org: None,
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         let result = find_session_site("anything");
@@ -1914,6 +1950,7 @@ mod tests {
             site: "datadoghq.eu".into(),
             org: None,
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         // Named-org sessions on other sites must not interfere.
@@ -1921,6 +1958,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("prod".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         let result = find_default_session_site();
@@ -1941,11 +1979,13 @@ mod tests {
                 site: "datadoghq.com".into(),
                 org: None,
                 org_uuid: None,
+                credential_helper: None,
             },
             SessionEntry {
                 site: "datadoghq.eu".into(),
                 org: None,
                 org_uuid: None,
+                credential_helper: None,
             },
         ])
         .unwrap();
@@ -1968,6 +2008,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         // Named-org session on .com — must survive.
@@ -1975,6 +2016,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("prod".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         // New default session we are keeping.
@@ -1982,6 +2024,7 @@ mod tests {
             site: "datadoghq.eu".into(),
             org: None,
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
 
@@ -2016,6 +2059,7 @@ mod tests {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
 
@@ -2044,12 +2088,14 @@ mod tests {
             site: "datadoghq.com".into(),
             org: Some("prod".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         save_session(&SessionEntry {
             site: "datadoghq.eu".into(),
             org: Some("staging".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
 
@@ -2086,11 +2132,13 @@ mod tests {
                 site: "datadoghq.com".into(),
                 org: None,
                 org_uuid: None,
+                credential_helper: None,
             },
             SessionEntry {
                 site: "datadoghq.eu".into(),
                 org: None,
                 org_uuid: None,
+                credential_helper: None,
             },
         ])
         .unwrap();
@@ -2138,11 +2186,13 @@ mod tests {
                 site: "datadoghq.com".into(),
                 org: None,
                 org_uuid: None,
+                credential_helper: None,
             },
             SessionEntry {
                 site: "datadoghq.eu".into(),
                 org: None,
                 org_uuid: None,
+                credential_helper: None,
             },
         ])
         .unwrap();

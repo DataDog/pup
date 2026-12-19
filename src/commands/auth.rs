@@ -254,6 +254,7 @@ pub async fn login(
         site: effective_site.to_string(),
         org: saved_org.map(String::from),
         org_uuid: saved_org_uuid,
+        credential_helper: None,
     };
     storage::save_session(&session)?;
 
@@ -374,6 +375,57 @@ fn resolve_save_target(
     }
 }
 
+#[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+pub fn login_with_credential_helper(
+    cfg: &Config,
+    name: &str,
+    org_uuid: Option<&str>,
+) -> Result<storage::SessionEntry> {
+    use crate::auth::credhelper;
+
+    credhelper::validate_name(name)?;
+    let site = &cfg.site;
+    let org = cfg.org.as_deref();
+    if org.is_none() && org_uuid.is_none() {
+        bail!("--credential-helper needs --org or --org-uuid to name the org to get tokens for");
+    }
+    let request = credhelper::Request {
+        site,
+        org,
+        org_uuid,
+    };
+    let credential = credhelper::get(name, &request)?;
+
+    let session = storage::SessionEntry {
+        site: site.clone(),
+        org: org.map(String::from),
+        org_uuid: Some(credential.org_uuid),
+        credential_helper: Some(name.to_string()),
+    };
+    storage::save_session(&session)?;
+    // Drop any OAuth tokens left from an earlier login so they can't shadow the helper.
+    let _ = with_storage(|store| store.delete_tokens(site, org));
+    if org.is_none() {
+        storage::prune_other_default_sessions(site)?;
+    }
+
+    let org_label = org_suffix(org);
+    eprintln!(
+        "✅ Logged in to {site}{org_label} with credential helper {}{name}",
+        credhelper::HELPER_PREFIX
+    );
+    Ok(session)
+}
+
+#[cfg(any(feature = "browser", target_arch = "wasm32"))]
+pub fn login_with_credential_helper(
+    _cfg: &Config,
+    _name: &str,
+    _org_uuid: Option<&str>,
+) -> Result<()> {
+    bail!("Credential helpers are not available in WASM builds.")
+}
+
 #[cfg(target_arch = "wasm32")]
 pub async fn login(
     _cfg: &Config,
@@ -400,6 +452,10 @@ pub async fn logout(cfg: &Config) -> Result<()> {
         .into_iter()
         .filter(|s| s.org.as_deref() == org)
         .collect();
+    #[cfg(not(feature = "browser"))]
+    for s in &sessions_to_remove {
+        erase_credential_helper(s);
+    }
     with_storage(|store| {
         for s in &sessions_to_remove {
             store.delete_tokens(&s.site, org)?;
@@ -421,6 +477,20 @@ pub async fn logout(cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+fn erase_credential_helper(session: &storage::SessionEntry) {
+    use crate::auth::credhelper;
+
+    let Some(name) = session.credential_helper.as_deref() else {
+        return;
+    };
+    let result = credhelper::Request::for_session(session)
+        .and_then(|request| credhelper::erase(name, &request));
+    if let Err(e) = result {
+        eprintln!("⚠️  {e:#}");
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 pub async fn logout(_cfg: &Config) -> Result<()> {
     bail!(
@@ -433,6 +503,15 @@ pub fn status(cfg: &Config) -> Result<()> {
     let site = &cfg.site;
     let org = cfg.org.as_deref();
 
+    #[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+    if cfg.access_token.is_none() {
+        if let Some(session) = crate::settings::credential_helper_session(site, org) {
+            let json = credential_helper_status_json(&session);
+            println!("{}", serde_json::to_string_pretty(&json).unwrap());
+            return Ok(());
+        }
+    }
+
     // In WASM, just report env var status
     with_storage(|store| {
         let json = match store.load_tokens(site, org)? {
@@ -444,6 +523,41 @@ pub fn status(cfg: &Config) -> Result<()> {
         };
         println!("{}", serde_json::to_string_pretty(&json).unwrap());
         Ok(())
+    })
+}
+
+/// Runs the helper so the status reflects whether it can currently supply a token.
+#[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+fn credential_helper_status_json(session: &storage::SessionEntry) -> serde_json::Value {
+    use crate::auth::credhelper;
+
+    let name = session.credential_helper.as_deref().unwrap_or_default();
+    let bin = format!("{}{name}", credhelper::HELPER_PREFIX);
+    let site = &session.site;
+    let org = session.org.as_deref();
+    let org_label = org_suffix(org);
+    let result = credhelper::Request::for_session(session)
+        .and_then(|request| credhelper::get(name, &request));
+    let (authenticated, status, status_message) = match result {
+        Ok(_) => (
+            true,
+            "valid",
+            format!("✅ Authenticated for site: {site}{org_label} (credential helper {bin})"),
+        ),
+        Err(e) => (
+            false,
+            "error",
+            format!("❌ Credential helper failed for site: {site}{org_label}: {e:#}"),
+        ),
+    };
+    serde_json::json!({
+        "authenticated": authenticated,
+        "auth_method": "credential_helper",
+        "credential_helper": name,
+        "org": org,
+        "site": site,
+        "status": status,
+        "status_message": status_message,
     })
 }
 
@@ -589,6 +703,11 @@ pub async fn refresh(cfg: &Config) -> Result<()> {
     let site = &cfg.site;
     let org = cfg.org.as_deref();
 
+    #[cfg(not(feature = "browser"))]
+    if let Some(session) = crate::settings::credential_helper_session(site, org) {
+        return refresh_credential_helper(&session);
+    }
+
     let tokens = with_storage(|store| store.load_tokens(site, org))?.ok_or_else(|| {
         anyhow::anyhow!("no tokens found for site {site} — run 'pup auth login' first")
     })?;
@@ -629,6 +748,23 @@ pub async fn refresh(cfg: &Config) -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+fn refresh_credential_helper(session: &storage::SessionEntry) -> Result<()> {
+    use crate::auth::credhelper;
+
+    let name = session.credential_helper.as_deref().unwrap_or_default();
+    let request = credhelper::Request::for_session(session)?;
+    credhelper::erase(name, &request)?;
+    credhelper::get(name, &request)?;
+    let org_label = org_suffix(session.org.as_deref());
+    eprintln!(
+        "✅ Refreshed credential for site: {}{org_label} with credential helper {}{name}",
+        session.site,
+        credhelper::HELPER_PREFIX
+    );
+    Ok(())
+}
+
 #[cfg(target_arch = "wasm32")]
 pub async fn refresh(_cfg: &Config) -> Result<()> {
     bail!("OAuth token refresh is not available in WASM builds.")
@@ -642,6 +778,18 @@ pub fn list(cfg: &Config) -> Result<()> {
     let enriched: Vec<serde_json::Value> = sessions
         .into_iter()
         .map(|s| {
+            if let Some(helper) = &s.credential_helper {
+                return serde_json::json!({
+                    "credential_helper": helper,
+                    "expires_at": null,
+                    "has_refresh": false,
+                    "org": s.org,
+                    "org_uuid": s.org_uuid,
+                    "scopes": [],
+                    "site": s.site,
+                    "status": "credential_helper",
+                });
+            }
             let tokens = with_storage(|store| store.load_tokens(&s.site, s.org.as_deref()))
                 .ok()
                 .flatten();
@@ -818,12 +966,14 @@ mod tests {
             site: "datadoghq.com".into(),
             org: None,
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         storage::save_session(&SessionEntry {
             site: "datadoghq.com".into(),
             org: Some("prod-child".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
 
@@ -1388,12 +1538,14 @@ mod tests {
             site: site.into(),
             org: None,
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
         storage::save_session(&SessionEntry {
             site: site.into(),
             org: Some("keep-me".into()),
             org_uuid: None,
+            credential_helper: None,
         })
         .unwrap();
 
@@ -1419,5 +1571,231 @@ mod tests {
                 .any(|s| s.site == site && s.org.as_deref() == Some("keep-me")),
             "logged-out org session should be removed"
         );
+    }
+
+    #[cfg(unix)]
+    mod credential_helper {
+        use super::*;
+        use crate::auth::credhelper::tests::{PathHelper, SECRET, UUID};
+
+        const OTHER_UUID: &str = "9e8d7c6b-5a49-4382-a716-0f1e2d3c4b5a";
+
+        struct Env {
+            _tmp: TempDir,
+        }
+
+        impl Env {
+            fn new(label: &str) -> Self {
+                let tmp = TempDir::new(label);
+                std::env::set_var("PUP_CONFIG_DIR", tmp.path());
+                std::env::set_var("DD_TOKEN_STORAGE", "file");
+                std::env::remove_var("DD_ACCESS_TOKEN");
+                Env { _tmp: tmp }
+            }
+        }
+
+        impl Drop for Env {
+            fn drop(&mut self) {
+                std::env::remove_var("DD_TOKEN_STORAGE");
+                std::env::remove_var("PUP_CONFIG_DIR");
+            }
+        }
+
+        fn org_cfg(site: &str, org: &str) -> Config {
+            let mut cfg = base_config();
+            cfg.site = site.into();
+            cfg.org = Some(org.into());
+            cfg
+        }
+
+        fn login_session(site: &str, org: &str) -> SessionEntry {
+            let session = SessionEntry {
+                site: site.into(),
+                org: Some(org.into()),
+                org_uuid: Some(UUID.into()),
+                credential_helper: Some("example".into()),
+            };
+            storage::save_session(&session).unwrap();
+            session
+        }
+
+        #[tokio::test]
+        async fn login_sends_org_and_pins_the_returned_org_uuid() {
+            let _lock = crate::test_support::lock_env().await;
+            let _env = Env::new("helper_login");
+            let helper = PathHelper::install("example", "datadoghq.com", UUID);
+
+            let session =
+                login_with_credential_helper(&org_cfg("datadoghq.com", "1234567"), "example", None)
+                    .unwrap();
+
+            assert_eq!(helper.calls(), "get\n");
+            assert_eq!(
+                helper.request("get")["spec"],
+                serde_json::json!({"site": "datadoghq.com", "org": "1234567"})
+            );
+            assert_eq!(session.org_uuid.as_deref(), Some(UUID));
+            assert_eq!(session.credential_helper.as_deref(), Some("example"));
+            assert_eq!(storage::find_session(Some("1234567")), Some(session));
+        }
+
+        #[tokio::test]
+        async fn login_without_org_or_bad_name_runs_nothing() {
+            let _lock = crate::test_support::lock_env().await;
+            let _env = Env::new("helper_login_noorg");
+            let helper = PathHelper::install("example", "datadoghq.com", UUID);
+
+            let mut cfg = base_config();
+            let err = login_with_credential_helper(&cfg, "example", None).unwrap_err();
+            assert!(err.to_string().contains("--org"), "{err}");
+            cfg.org = Some("prod".into());
+            assert!(login_with_credential_helper(&cfg, "../example", None).is_err());
+            assert_eq!(helper.calls(), "");
+            assert!(storage::list_sessions().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn login_rejects_a_different_org_than_the_uuid_requested() {
+            let _lock = crate::test_support::lock_env().await;
+            let _env = Env::new("helper_login_mismatch");
+            let _helper = PathHelper::install("example", "datadoghq.com", OTHER_UUID);
+
+            let cfg = org_cfg("datadoghq.com", "prod");
+            let err = login_with_credential_helper(&cfg, "example", Some(UUID)).unwrap_err();
+            let err = format!("{err:#}");
+            assert!(err.contains("different org"), "{err}");
+            assert!(!err.contains(OTHER_UUID), "{err}");
+            assert!(storage::list_sessions().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn later_commands_send_the_pinned_org_uuid() {
+            let _lock = crate::test_support::lock_env().await;
+            let _env = Env::new("helper_get");
+            let helper = PathHelper::install("example", "datadoghq.com", UUID);
+            login_session("datadoghq.com", "prod");
+
+            let mut cfg = org_cfg("datadoghq.com", "prod");
+            assert!(crate::settings::uses_credential_helper(&cfg));
+            crate::settings::apply_credential_helper(&mut cfg).unwrap();
+
+            assert_eq!(cfg.access_token.as_deref(), Some(SECRET));
+            assert_eq!(
+                helper.request("get")["spec"],
+                serde_json::json!({"site": "datadoghq.com", "orgUUID": UUID})
+            );
+        }
+
+        #[tokio::test]
+        async fn later_commands_reject_an_echo_mismatch() {
+            let _lock = crate::test_support::lock_env().await;
+            let _env = Env::new("helper_get_mismatch");
+            login_session("datadoghq.com", "prod");
+
+            for (site, uuid) in [("datadoghq.com", OTHER_UUID), ("datadoghq.eu", UUID)] {
+                let _helper = PathHelper::install("example", site, uuid);
+                let mut cfg = org_cfg("datadoghq.com", "prod");
+                let err = format!(
+                    "{:#}",
+                    crate::settings::apply_credential_helper(&mut cfg).unwrap_err()
+                );
+                assert!(err.contains("different"), "{err}");
+                assert!(!err.contains(OTHER_UUID), "{err}");
+                assert!(!err.contains(SECRET), "{err}");
+                assert!(cfg.access_token.is_none());
+            }
+        }
+
+        #[tokio::test]
+        async fn explicit_token_or_other_site_skips_the_helper() {
+            let _lock = crate::test_support::lock_env().await;
+            let _env = Env::new("helper_skip");
+            let helper = PathHelper::install("example", "datadoghq.com", UUID);
+            login_session("datadoghq.com", "prod");
+
+            let mut cfg = org_cfg("datadoghq.com", "prod");
+            cfg.access_token = Some("explicit".into());
+            crate::settings::apply_credential_helper(&mut cfg).unwrap();
+            assert_eq!(cfg.access_token.as_deref(), Some("explicit"));
+
+            let mut cfg = org_cfg("datadoghq.eu", "prod");
+            crate::settings::apply_credential_helper(&mut cfg).unwrap();
+            assert!(cfg.access_token.is_none());
+            assert_eq!(helper.calls(), "");
+        }
+
+        #[tokio::test]
+        async fn untrusted_custom_host_is_gated_before_the_helper_runs() {
+            let _lock = crate::test_support::lock_env().await;
+            let _env = Env::new("helper_gate");
+            std::env::remove_var("PUP_TRUST_SITE");
+            let helper = PathHelper::install("example", "dd.example.com", UUID);
+            login_session("dd.example.com", "prod");
+
+            // Loading stored credentials never runs the helper; only apply_credential_helper does.
+            assert!(
+                crate::settings::load_token_from_storage("dd.example.com", Some("prod")).is_none()
+            );
+            let cfg = org_cfg("dd.example.com", "prod");
+            assert!(crate::settings::uses_credential_helper(&cfg));
+            assert!(cfg.ensure_site_trusted(false, false, &[]).is_err());
+            assert!(cfg
+                .ensure_site_trusted(false, false, &["dd.example.com".into()])
+                .is_ok());
+            assert_eq!(helper.calls(), "");
+        }
+
+        #[tokio::test]
+        async fn logout_erases_and_removes_the_session() {
+            let _lock = crate::test_support::lock_env().await;
+            let _env = Env::new("helper_logout");
+            let helper = PathHelper::install("example", "datadoghq.com", UUID);
+            login_session("datadoghq.com", "prod");
+
+            logout(&org_cfg("datadoghq.com", "prod")).await.unwrap();
+
+            assert_eq!(helper.calls(), "erase\n");
+            assert_eq!(
+                helper.request("erase")["spec"],
+                serde_json::json!({"site": "datadoghq.com", "orgUUID": UUID})
+            );
+            assert!(storage::find_session(Some("prod")).is_none());
+        }
+
+        #[tokio::test]
+        async fn logout_removes_the_session_when_erase_fails() {
+            let _lock = crate::test_support::lock_env().await;
+            let _env = Env::new("helper_logout_missing");
+            login_session("datadoghq.com", "prod");
+
+            logout(&org_cfg("datadoghq.com", "prod")).await.unwrap();
+            assert!(storage::find_session(Some("prod")).is_none());
+        }
+
+        #[tokio::test]
+        async fn refresh_erases_then_gets() {
+            let _lock = crate::test_support::lock_env().await;
+            let _env = Env::new("helper_refresh");
+            let helper = PathHelper::install("example", "datadoghq.com", UUID);
+            login_session("datadoghq.com", "prod");
+
+            refresh(&org_cfg("datadoghq.com", "prod")).await.unwrap();
+            assert_eq!(helper.calls(), "erase\nget\n");
+        }
+
+        #[tokio::test]
+        async fn status_names_the_helper_without_the_token() {
+            let _lock = crate::test_support::lock_env().await;
+            let _env = Env::new("helper_status");
+            let _helper = PathHelper::install("example", "datadoghq.com", UUID);
+            let session = login_session("datadoghq.com", "prod");
+
+            let json = credential_helper_status_json(&session);
+            assert_eq!(json["authenticated"], true);
+            assert_eq!(json["auth_method"], "credential_helper");
+            assert_eq!(json["credential_helper"], "example");
+            assert!(!json.to_string().contains(SECRET), "{json}");
+            assert_status_message_follows_status(&json);
+        }
     }
 }

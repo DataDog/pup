@@ -13904,6 +13904,15 @@ enum AuthActions {
         /// the UUID; malformed values are rejected there.
         #[arg(long, value_name = "UUID")]
         org_uuid: Option<String>,
+        /// Get this session's tokens from the credential helper `datadog-credential-<NAME>` on
+        /// PATH instead of OAuth. Pup passes the site and --org (or --org-uuid) to the helper,
+        /// pins the org UUID it returns, and runs the helper again for each command.
+        #[arg(
+            long,
+            value_name = "NAME",
+            conflicts_with_all = ["scopes", "extra_scopes", "read_only", "callback_port"]
+        )]
+        credential_helper: Option<String>,
     },
     /// Logout and clear tokens
     Logout,
@@ -17235,8 +17244,6 @@ async fn main_inner() -> anyhow::Result<()> {
                     let mut cfg = config::Config::from_env()?;
                     parsed.globals.apply_to(&mut cfg)?;
                     #[cfg(not(feature = "browser"))]
-                    settings::apply_credential_helper(&mut cfg)?;
-                    #[cfg(not(feature = "browser"))]
                     {
                         let interactive = std::io::stdin().is_terminal();
                         let trusted_sites = settings::configured_trusted_sites();
@@ -17245,6 +17252,7 @@ async fn main_inner() -> anyhow::Result<()> {
                             interactive,
                             &trusted_sites,
                         )?;
+                        settings::apply_credential_helper(&mut cfg)?;
                     }
                     let exit_code = extensions::exec_extension(&ext_path, &parsed.ext_args, &cfg)?;
                     std::process::exit(exit_code);
@@ -17365,17 +17373,6 @@ fn is_local_discovery(command: &Commands) -> bool {
     }
 }
 
-// Login, logout and refresh manage pup's own OAuth session, so a broken helper must not block them.
-#[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
-fn uses_credential_helper(command: &Commands) -> bool {
-    !matches!(
-        command,
-        Commands::Auth {
-            action: AuthActions::Login { .. } | AuthActions::Logout | AuthActions::Refresh
-        }
-    )
-}
-
 async fn dispatch_parsed(
     cmd: clap::Command,
     matches: clap::ArgMatches,
@@ -17461,9 +17458,6 @@ async fn execute_cli(
     }
 
     let local_discovery = is_local_discovery(&cli.command);
-    #[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
-    let use_credential_helper =
-        provided_cfg.is_none() && !local_discovery && uses_credential_helper(&cli.command);
     let mut cfg = match provided_cfg {
         Some(c) => c,
         #[cfg(not(feature = "browser"))]
@@ -17498,10 +17492,6 @@ async fn execute_cli(
         {
             cfg.org = Some(org);
         }
-    }
-    #[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
-    if use_credential_helper {
-        settings::apply_credential_helper(&mut cfg)?;
     }
 
     if cli.read_only {
@@ -17565,6 +17555,8 @@ async fn execute_cli(
     #[cfg(not(feature = "browser"))]
     if !local_discovery && !matches!(cli.command, Commands::Auth { .. }) {
         cfg.ensure_site_trusted(cli.trust_site, interactive, &trusted_sites)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        settings::apply_credential_helper(&mut cfg)?;
     }
 
     match cli.command {
@@ -22739,6 +22731,7 @@ async fn execute_cli(
                 site,
                 callback_port,
                 org_uuid,
+                credential_helper,
             } => {
                 if let Some(s) = site {
                     cfg.set_site_explicit(s)?;
@@ -22749,18 +22742,22 @@ async fn execute_cli(
                 // when --site was not passed (the from_env site is still the target).
                 #[cfg(not(feature = "browser"))]
                 cfg.ensure_site_trusted(cli.trust_site, interactive, &trusted_sites)?;
-                let is_read_only = read_only || cfg.read_only;
-                let resolved = resolve_login_scopes(
-                    scopes.as_deref(),
-                    extra_scopes.as_deref(),
-                    cfg.org.as_deref(),
-                    is_read_only,
-                );
-                let resolved_port = resolve_callback_port(callback_port)?;
                 // Coerce empty `--org-uuid ""` to no-hint so callees treat
                 // it the same as omitting the flag, not as `dd_oid=`.
                 let org_uuid_hint = org_uuid.as_deref().filter(|s| !s.is_empty());
-                commands::auth::login(&cfg, resolved, resolved_port, org_uuid_hint).await?;
+                if let Some(name) = credential_helper.as_deref() {
+                    commands::auth::login_with_credential_helper(&cfg, name, org_uuid_hint)?;
+                } else {
+                    let is_read_only = read_only || cfg.read_only;
+                    let resolved = resolve_login_scopes(
+                        scopes.as_deref(),
+                        extra_scopes.as_deref(),
+                        cfg.org.as_deref(),
+                        is_read_only,
+                    );
+                    let resolved_port = resolve_callback_port(callback_port)?;
+                    commands::auth::login(&cfg, resolved, resolved_port, org_uuid_hint).await?;
+                }
             }
             AuthActions::Logout => commands::auth::logout(&cfg).await?,
             AuthActions::Status { site } => {
@@ -22772,7 +22769,14 @@ async fn execute_cli(
                 commands::auth::status(&cfg)?
             }
             #[cfg(not(target_arch = "wasm32"))]
-            AuthActions::Token => commands::auth::token(&cfg)?,
+            AuthActions::Token => {
+                #[cfg(not(feature = "browser"))]
+                if settings::uses_credential_helper(&cfg) {
+                    cfg.ensure_site_trusted(cli.trust_site, interactive, &trusted_sites)?;
+                    settings::apply_credential_helper(&mut cfg)?;
+                }
+                commands::auth::token(&cfg)?
+            }
             AuthActions::Refresh => {
                 // Refresh POSTs the stored refresh token to cfg.site; gate it like
                 // login/status (the pre-match gate skips all Auth subcommands).

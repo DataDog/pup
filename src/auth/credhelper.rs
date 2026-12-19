@@ -2,82 +2,98 @@
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use super::storage::SessionEntry;
+
 pub const API_VERSION: &str = "credentials.datadoghq.com/v1alpha1";
 const KIND_REQUEST: &str = "CredentialRequest";
 const KIND_CREDENTIAL: &str = "Credential";
-const HELPER_PREFIX: &str = "datadog-credential-";
+pub const HELPER_PREFIX: &str = "datadog-credential-";
 const HELPER_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_STDERR: usize = 1024;
+const EXIT_BAD_REQUEST: i32 = 2;
 
-const ENV_CONFIG: &str = "DD_CREDENTIAL_CONFIG";
-const ENV_HELPER: &str = "DD_CREDENTIAL_HELPER";
-
-pub type Getenv<'a> = &'a dyn Fn(&str) -> Option<String>;
-
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct HelperConfig {
-    default: Option<String>,
-    #[serde(rename = "credsStore")]
-    creds_store: Option<String>,
-    #[serde(default)]
-    sites: BTreeMap<String, SiteConfig>,
+pub struct Request<'a> {
+    pub site: &'a str,
+    pub org: Option<&'a str>,
+    pub org_uuid: Option<&'a str>,
 }
 
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-struct SiteConfig {
-    helper: Option<String>,
-    #[serde(default)]
-    options: BTreeMap<String, String>,
-    #[serde(default)]
-    orgs: BTreeMap<String, OrgConfig>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OrgConfig {
-    #[serde(rename = "orgUUID")]
-    org_uuid: String,
-    audience: Option<String>,
-    helper: Option<String>,
-    #[serde(default)]
-    options: BTreeMap<String, String>,
-    #[serde(default)]
-    aliases: Vec<String>,
-}
-
-#[derive(Default, Clone)]
-pub struct Selector {
-    pub site: Option<String>,
-    pub org: Option<String>,
-    pub org_uuid: Option<String>,
-}
-
-#[derive(Debug, PartialEq)]
-pub struct Resolved {
-    pub site: String,
-    pub org_id: Option<String>,
-    pub org_uuid: String,
-    pub audience: String,
-    pub helper: String,
-    pub options: BTreeMap<String, String>,
-}
-
-pub struct HelperToken {
+pub struct Credential {
     pub token: String,
-    pub site: String,
+    pub org_uuid: String,
 }
 
-// No allowlist: ensure_site_trusted decides whether credentials may go to a non-Datadog host.
-fn is_site(site: &str) -> bool {
-    crate::settings::validate_site(site).is_ok() && crate::settings::normalize_site(site) == site
+impl<'a> Request<'a> {
+    /// Later requests for a helper session send only the org UUID pinned at login.
+    pub fn for_session(session: &'a SessionEntry) -> Result<Self> {
+        let Some(org_uuid) = session.org_uuid.as_deref() else {
+            bail!("credential helper session has no org UUID; run 'pup auth login --credential-helper' again");
+        };
+        Ok(Request {
+            site: &session.site,
+            org: None,
+            org_uuid: Some(org_uuid),
+        })
+    }
+
+    fn to_json(&self) -> Vec<u8> {
+        let mut spec = serde_json::json!({ "site": self.site });
+        if let Some(org) = self.org {
+            spec["org"] = serde_json::json!(org);
+        }
+        if let Some(uuid) = self.org_uuid {
+            spec["orgUUID"] = serde_json::json!(uuid);
+        }
+        serde_json::to_vec(&serde_json::json!({
+            "apiVersion": API_VERSION,
+            "kind": KIND_REQUEST,
+            "spec": spec,
+        }))
+        .unwrap_or_default()
+    }
+}
+
+pub fn validate_name(name: &str) -> Result<()> {
+    if name.is_empty() || name.contains(['/', '\\']) {
+        bail!(
+            "invalid credential helper name {name:?}: it must be non-empty and contain no / or \\"
+        );
+    }
+    Ok(())
+}
+
+pub fn get(name: &str, req: &Request) -> Result<Credential> {
+    get_in(name, req, std::env::var_os("PATH"), HELPER_TIMEOUT)
+}
+
+pub fn erase(name: &str, req: &Request) -> Result<()> {
+    let program = find_helper(name, std::env::var_os("PATH"))?;
+    run_helper(&program, "erase", req.to_json(), HELPER_TIMEOUT).map(|_| ())
+}
+
+fn get_in(
+    name: &str,
+    req: &Request,
+    path: Option<OsString>,
+    timeout: Duration,
+) -> Result<Credential> {
+    if req.org.is_none() && req.org_uuid.is_none() {
+        bail!("a credential helper request needs an org or an org UUID");
+    }
+    let program = find_helper(name, path)?;
+    let stdout = run_helper(&program, "get", req.to_json(), timeout)?;
+    check_credential(
+        &format!("{HELPER_PREFIX}{name}"),
+        &stdout,
+        req,
+        chrono::Utc::now(),
+    )
 }
 
 fn is_uuid(s: &str) -> bool {
@@ -88,283 +104,6 @@ fn is_uuid(s: &str) -> bool {
             .iter()
             .zip(lens)
             .all(|(p, n)| p.len() == n && p.chars().all(|c| c.is_ascii_hexdigit()))
-}
-
-fn is_org_id(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
-}
-
-fn valid_helper_name(name: &str) -> bool {
-    !name.is_empty() && !name.contains(['/', '\\'])
-}
-
-pub fn config_path(getenv: Getenv, windows: bool) -> Option<PathBuf> {
-    if let Some(p) = getenv(ENV_CONFIG) {
-        return Some(PathBuf::from(p));
-    }
-    if windows {
-        return getenv("APPDATA").map(|d| Path::new(&d).join("datadog").join("credentials.json"));
-    }
-    if let Some(xdg) = getenv("XDG_CONFIG_HOME") {
-        return Some(Path::new(&xdg).join("datadog").join("credentials.json"));
-    }
-    getenv("HOME").map(|h| {
-        Path::new(&h)
-            .join(".config")
-            .join("datadog")
-            .join("credentials.json")
-    })
-}
-
-/// Missing file is `None` unless `DD_CREDENTIAL_CONFIG` named it; a malformed file is an error.
-pub fn load(getenv: Getenv) -> Result<Option<HelperConfig>> {
-    let Some(path) = config_path(getenv, cfg!(windows)) else {
-        return Ok(None);
-    };
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && getenv(ENV_CONFIG).is_none() => {
-            return Ok(None)
-        }
-        Err(e) => {
-            return Err(e).with_context(|| format!("credential helper config {}", path.display()))
-        }
-    };
-    let cfg: HelperConfig = serde_json::from_slice(&bytes)
-        .with_context(|| format!("credential helper config {}", path.display()))?;
-    cfg.validate()
-        .with_context(|| format!("credential helper config {}", path.display()))?;
-    Ok(Some(cfg))
-}
-
-/// True when a helper is configured, or when the config can't be read, so the error surfaces.
-pub fn configured(getenv: Getenv) -> bool {
-    match load(getenv) {
-        Ok(cfg) => is_configured(cfg.as_ref(), getenv),
-        Err(_) => true,
-    }
-}
-
-fn is_configured(cfg: Option<&HelperConfig>, getenv: Getenv) -> bool {
-    getenv(ENV_HELPER).is_some()
-        || cfg.is_some_and(|c| c.creds_store.is_some() || !c.sites.is_empty())
-}
-
-impl HelperConfig {
-    fn validate(&self) -> Result<()> {
-        let mut aliases: BTreeMap<&str, String> = BTreeMap::new();
-        for helper in self.creds_store.iter() {
-            if !valid_helper_name(helper) {
-                bail!("invalid credential helper name {helper:?}");
-            }
-        }
-        for (site, sc) in &self.sites {
-            if !is_site(site) {
-                bail!(
-                    "sites[{site:?}] must be a bare site host such as {:?}",
-                    crate::settings::normalize_site(site)
-                );
-            }
-            if let Some(h) = &sc.helper {
-                if !valid_helper_name(h) {
-                    bail!("sites[{site:?}]: invalid credential helper name {h:?}");
-                }
-            }
-            for (id, org) in &sc.orgs {
-                if !is_org_id(id) {
-                    bail!("sites[{site:?}].orgs[{id:?}]: org keys must be numeric org IDs");
-                }
-                if !is_uuid(&org.org_uuid) {
-                    bail!("sites[{site:?}].orgs[{id:?}]: orgUUID is required and must be a UUID");
-                }
-                if let Some(h) = &org.helper {
-                    if !valid_helper_name(h) {
-                        bail!("sites[{site:?}].orgs[{id:?}]: invalid credential helper name {h:?}");
-                    }
-                }
-                for alias in &org.aliases {
-                    if alias.is_empty() || is_org_id(alias) || alias.contains('/') {
-                        bail!("sites[{site:?}].orgs[{id:?}]: alias {alias:?} must be non-numeric and contain no /");
-                    }
-                    if let Some(prev) = aliases.insert(alias, format!("{site}/{id}")) {
-                        bail!("alias {alias:?} is used by both {prev} and {site}/{id}");
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn by_alias(&self, alias: &str) -> Option<(&str, &str, &OrgConfig)> {
-        self.sites.iter().find_map(|(site, sc)| {
-            sc.orgs
-                .iter()
-                .find(|(_, org)| org.aliases.iter().any(|a| a == alias))
-                .map(|(id, org)| (site.as_str(), id.as_str(), org))
-        })
-    }
-
-    fn hits(
-        &self,
-        site: Option<&str>,
-        matches: impl Fn(&str, &OrgConfig) -> bool,
-    ) -> Vec<(&str, &str, &OrgConfig)> {
-        self.sites
-            .iter()
-            .filter(|(s, _)| site.is_none_or(|want| want == s.as_str()))
-            .flat_map(|(s, sc)| {
-                sc.orgs
-                    .iter()
-                    .map(move |(id, org)| (s.as_str(), id.as_str(), org))
-            })
-            .filter(|(_, id, org)| matches(id, org))
-            .collect()
-    }
-
-    fn apply_default(&self, sel: &mut Selector) -> Result<()> {
-        let Some(default) = self.default.as_deref() else {
-            return Ok(());
-        };
-        let (site, org) = match default.split_once('/') {
-            Some((site, id)) => (site.to_string(), id.to_string()),
-            None => match self.by_alias(default) {
-                Some((site, _, _)) => (site.to_string(), default.to_string()),
-                None => bail!("default {default:?} is not an alias in the config (use an alias or site/orgID)"),
-            },
-        };
-        if sel.site.as_deref().is_none_or(|s| s == site) {
-            sel.site = Some(site);
-            sel.org = Some(org);
-        }
-        Ok(())
-    }
-
-    pub fn resolve(&self, mut sel: Selector, getenv: Getenv) -> Result<Resolved> {
-        if let Some(site) = sel.site.as_deref() {
-            if !is_site(site) {
-                bail!("site {site:?} is not a valid site host");
-            }
-        }
-        if let Some(org) = sel.org.take() {
-            if is_uuid(&org) {
-                sel.org_uuid.get_or_insert(org);
-            } else {
-                sel.org = Some(org);
-            }
-        }
-        if sel.org.is_none() && sel.org_uuid.is_none() {
-            self.apply_default(&mut sel)?;
-        }
-
-        let (site, org_id, entry, org_uuid) = if let Some(org) = sel.org.as_deref() {
-            let (site, id, entry) = self.find_org(org, sel.site.as_deref())?;
-            (
-                site.to_string(),
-                Some(id.to_string()),
-                Some(entry),
-                entry.org_uuid.clone(),
-            )
-        } else if let Some(uuid) = sel.org_uuid.as_deref() {
-            let found = self.hits(sel.site.as_deref(), |_, o| {
-                o.org_uuid.eq_ignore_ascii_case(uuid)
-            });
-            match (found.as_slice(), sel.site.as_deref()) {
-                ([(site, id, entry)], _) => (
-                    site.to_string(),
-                    Some(id.to_string()),
-                    Some(*entry),
-                    entry.org_uuid.clone(),
-                ),
-                ([], Some(site)) => (site.to_string(), None, None, uuid.to_string()),
-                ([], None) => {
-                    bail!("org UUID {uuid} is not configured; pass a site to use it anyway")
-                }
-                _ => bail!("org UUID {uuid} is configured under more than one site; pass a site"),
-            }
-        } else {
-            bail!("no Datadog org selected for the credential helper: pass --org, set DD_ORG or DD_ORG_UUID, or set default in the config");
-        };
-
-        let site_cfg = self.sites.get(&site);
-        let helper = getenv(ENV_HELPER)
-            .or_else(|| entry.and_then(|o| o.helper.clone()))
-            .or_else(|| site_cfg.and_then(|s| s.helper.clone()))
-            .or_else(|| self.creds_store.clone());
-        let Some(helper) = helper else {
-            bail!("no credential helper for {site}: set a helper or credsStore in the config, or {ENV_HELPER}");
-        };
-        if !valid_helper_name(&helper) {
-            bail!("invalid credential helper name {helper:?}");
-        }
-        let mut options = site_cfg.map(|s| s.options.clone()).unwrap_or_default();
-        if let Some(o) = entry {
-            options.extend(o.options.clone());
-        }
-        let audience = entry
-            .and_then(|o| o.audience.clone())
-            .unwrap_or_else(|| format!("datadog/{org_uuid}"));
-        Ok(Resolved {
-            site,
-            org_id,
-            org_uuid,
-            audience,
-            helper,
-            options,
-        })
-    }
-
-    fn find_org(&self, org: &str, site: Option<&str>) -> Result<(&str, &str, &OrgConfig)> {
-        if !is_org_id(org) {
-            return match self.by_alias(org) {
-                Some((s, _, _)) if site.is_some_and(|want| want != s) => {
-                    bail!(
-                        "org alias {org:?} is on site {s}, not {}",
-                        site.unwrap_or_default()
-                    )
-                }
-                Some(hit) => Ok(hit),
-                None => bail!(
-                    "org {org:?} is not an org ID, UUID or alias in the credential helper config"
-                ),
-            };
-        }
-        if let Some(site) = site {
-            return self
-                .sites
-                .get_key_value(site)
-                .and_then(|(s, sc)| {
-                    sc.orgs
-                        .get_key_value(org)
-                        .map(|(id, o)| (s.as_str(), id.as_str(), o))
-                })
-                .with_context(|| format!("org {org} is not configured under {site}"));
-        }
-        match self.hits(None, |id, _| id == org).as_slice() {
-            [hit] => Ok(*hit),
-            [] => bail!("org {org} is not configured in the credential helper config"),
-            _ => bail!("org {org} is configured under more than one site; pass a site"),
-        }
-    }
-}
-
-fn request_json(r: &Resolved) -> Vec<u8> {
-    let mut spec = serde_json::json!({
-        "site": r.site,
-        "orgUUID": r.org_uuid,
-        "audience": r.audience,
-    });
-    if let Some(id) = &r.org_id {
-        spec["orgID"] = serde_json::json!(id);
-    }
-    if !r.options.is_empty() {
-        spec["options"] = serde_json::json!(r.options);
-    }
-    serde_json::to_vec(&serde_json::json!({
-        "apiVersion": API_VERSION,
-        "kind": KIND_REQUEST,
-        "spec": spec,
-    }))
-    .unwrap_or_default()
 }
 
 #[derive(Deserialize)]
@@ -393,60 +132,62 @@ struct CredentialStatus {
 fn check_credential(
     bin: &str,
     stdout: &[u8],
-    r: &Resolved,
+    req: &Request,
     now: chrono::DateTime<chrono::Utc>,
-) -> Result<String> {
+) -> Result<Credential> {
     // serde errors can quote values, and the output may hold a token, so never surface them.
     let Ok(doc) = serde_json::from_slice::<CredentialDoc>(stdout) else {
         bail!("{bin} printed an invalid credential");
     };
     if doc.api_version != API_VERSION || doc.kind != KIND_CREDENTIAL {
-        bail!(
-            "{bin} returned apiVersion {:?} kind {:?}, want {API_VERSION:?} {KIND_CREDENTIAL:?}",
-            doc.api_version,
-            doc.kind
-        );
+        bail!("{bin} returned an unexpected apiVersion or kind");
     }
     let s = doc.status;
     if s.token.is_empty() {
         bail!("{bin} returned an empty token");
     }
     if s.token_type != "Bearer" {
-        bail!("{bin} returned unsupported tokenType {:?}", s.token_type);
+        bail!("{bin} returned an unsupported tokenType");
     }
-    if s.site != r.site {
-        bail!(
-            "{bin} returned a credential for site {:?}, but {} was requested",
-            s.site,
-            r.site
-        );
+    if s.site != req.site {
+        bail!("{bin} returned a credential for a different site than the one requested");
     }
-    if !s.org_uuid.eq_ignore_ascii_case(&r.org_uuid) {
+    if req
+        .org_uuid
+        .is_some_and(|want| !s.org_uuid.eq_ignore_ascii_case(want))
+    {
         bail!("{bin} returned a credential for a different org than the one requested");
     }
+    if !is_uuid(&s.org_uuid) {
+        bail!("{bin} returned an invalid orgUUID");
+    }
     if let Some(exp) = s.expiration_timestamp.as_deref() {
-        let exp = chrono::DateTime::parse_from_rfc3339(exp)
-            .map_err(|_| anyhow::anyhow!("{bin} returned an invalid expirationTimestamp"))?;
+        let Ok(exp) = chrono::DateTime::parse_from_rfc3339(exp) else {
+            bail!("{bin} returned an invalid expirationTimestamp");
+        };
         if exp <= now {
-            bail!("{bin} returned a credential that expired at {exp}");
+            bail!("{bin} returned an expired credential");
         }
     }
-    Ok(s.token)
+    Ok(Credential {
+        token: s.token,
+        org_uuid: s.org_uuid,
+    })
 }
 
-fn find_helper(name: &str, getenv: Getenv) -> Result<PathBuf> {
+fn find_helper(name: &str, path: Option<OsString>) -> Result<PathBuf> {
+    validate_name(name)?;
     let bin = format!("{HELPER_PREFIX}{name}");
-    let path = getenv("PATH").unwrap_or_default();
     let mut names = vec![bin.clone()];
     if cfg!(windows) {
-        let exts = getenv("PATHEXT").unwrap_or_else(|| ".EXE;.CMD;.BAT".into());
+        let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT".into());
         names.extend(
             exts.split(';')
                 .filter(|e| !e.is_empty())
                 .map(|e| format!("{bin}{e}")),
         );
     }
-    for dir in std::env::split_paths(&path) {
+    for dir in std::env::split_paths(&path.unwrap_or_default()) {
         for n in &names {
             let candidate = dir.join(n);
             if is_executable(&candidate) {
@@ -469,9 +210,10 @@ fn is_executable(p: &Path) -> bool {
 }
 
 fn truncate_reason(stderr: &[u8]) -> String {
-    let msg = String::from_utf8_lossy(stderr).trim().to_string();
+    let msg = String::from_utf8_lossy(stderr);
+    let msg = msg.lines().next().unwrap_or_default().trim();
     if msg.len() <= MAX_STDERR {
-        return msg;
+        return msg.to_string();
     }
     let mut end = MAX_STDERR;
     while !msg.is_char_boundary(end) {
@@ -534,46 +276,33 @@ fn run_helper(program: &Path, verb: &str, request: Vec<u8>, timeout: Duration) -
     let stdout = reader.join().unwrap_or_default();
     let stderr = err_reader.join().unwrap_or_default();
     if !status.success() {
+        let what = if status.code() == Some(EXIT_BAD_REQUEST) {
+            "rejected the request".to_string()
+        } else {
+            format!("failed ({status})")
+        };
         let reason = truncate_reason(&stderr);
         if reason.is_empty() {
-            bail!("credential helper {bin} {verb} failed: {status}");
+            bail!("credential helper {bin} {verb} {what}");
         }
-        bail!("credential helper {bin} {verb} failed: {status}: {reason}");
+        bail!("credential helper {bin} {verb} {what}: {reason}");
     }
     Ok(stdout)
 }
 
-/// Returns `Ok(None)` when no helper is configured; a configured helper that fails is an error.
-pub fn token(sel: Selector, getenv: Getenv) -> Result<Option<HelperToken>> {
-    let cfg = load(getenv)?;
-    if !is_configured(cfg.as_ref(), getenv) {
-        return Ok(None);
-    }
-    let resolved = cfg.unwrap_or_default().resolve(sel, getenv)?;
-    let program = find_helper(&resolved.helper, getenv)?;
-    let bin = format!("{HELPER_PREFIX}{}", resolved.helper);
-    let stdout = run_helper(&program, "get", request_json(&resolved), HELPER_TIMEOUT)?;
-    let token = check_credential(&bin, &stdout, &resolved, chrono::Utc::now())?;
-    Ok(Some(HelperToken {
-        token,
-        site: resolved.site,
-    }))
-}
-
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use std::collections::HashMap;
     use std::os::unix::fs::PermissionsExt;
 
-    const UUID: &str = "3f1c7e2a-5b8d-4e6f-9a01-2b3c4d5e6f70";
+    pub const UUID: &str = "3f1c7e2a-5b8d-4e6f-9a01-2b3c4d5e6f70";
     const OTHER_UUID: &str = "9e8d7c6b-5a49-4382-a716-0f1e2d3c4b5a";
-    const SECRET: &str = "eyJsecret-helper-token";
+    pub const SECRET: &str = "eyJsecret-helper-token";
 
-    struct TempDir(PathBuf);
+    pub struct TempDir(pub PathBuf);
 
     impl TempDir {
-        fn new(label: &str) -> Self {
+        pub fn new(label: &str) -> Self {
             let p = std::env::temp_dir().join(format!(
                 "pup-credhelper-{label}-{}-{}",
                 std::process::id(),
@@ -590,250 +319,147 @@ mod tests {
         }
     }
 
-    fn env(vars: &[(&str, String)]) -> impl Fn(&str) -> Option<String> {
-        let map: HashMap<String, String> = vars
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.clone()))
-            .collect();
-        move |k: &str| map.get(k).cloned()
-    }
-
-    fn config_json() -> String {
-        format!(
-            r#"{{
-              "default": "prod",
-              "sites": {{
-                "datadoghq.com": {{
-                  "helper": "fake",
-                  "options": {{"datacenter": "us1.prod.dog", "profile": "site"}},
-                  "orgs": {{"1234567": {{"orgUUID": "{UUID}", "aliases": ["prod"], "options": {{"profile": "prod"}}}}}}
-                }},
-                "datadoghq.eu": {{
-                  "orgs": {{"7654321": {{"orgUUID": "{OTHER_UUID}", "aliases": ["eu"], "helper": "eu"}}}}
-                }}
-              }}
-            }}"#
-        )
-    }
-
-    // A fake helper that answers with $FAKE_SITE/$FAKE_ORG, or fails with $FAKE_FAIL on stderr.
-    fn write_helper(dir: &Path, name: &str, body: &str) {
+    pub fn write_helper(dir: &Path, name: &str, body: &str) {
         let path = dir.join(format!("{HELPER_PREFIX}{name}"));
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn credential(site: &str, org: &str, exp: &str) -> String {
+    pub fn credential(site: &str, org: &str, exp: &str) -> String {
         format!(
             r#"{{"apiVersion":"{API_VERSION}","kind":"Credential","status":{{"token":"{SECRET}","tokenType":"Bearer","expirationTimestamp":"{exp}","site":"{site}","orgUUID":"{org}"}}}}"#
         )
     }
 
-    struct Fixture {
-        dir: TempDir,
-        vars: Vec<(&'static str, String)>,
+    /// Fake `datadog-credential-<name>` prepended to PATH; callers must hold `ENV_LOCK`.
+    pub struct PathHelper {
+        pub dir: TempDir,
+        old_path: Option<OsString>,
     }
 
-    fn fixture(config: Option<&str>) -> Fixture {
-        let dir = TempDir::new("fx");
-        let mut vars = vec![
-            ("PATH", dir.0.display().to_string()),
-            ("HOME", dir.0.display().to_string()),
-        ];
-        if let Some(c) = config {
-            let path = dir.0.join("credentials.json");
-            std::fs::write(&path, c).unwrap();
-            vars.push(("DD_CREDENTIAL_CONFIG", path.display().to_string()));
-        }
-        Fixture { dir, vars }
-    }
-
-    fn sel(site: Option<&str>, org: Option<&str>) -> Selector {
-        Selector {
-            site: site.map(Into::into),
-            org: org.map(Into::into),
-            org_uuid: None,
-        }
-    }
-
-    #[test]
-    fn no_config_is_not_configured() {
-        let fx = fixture(None);
-        let getenv = env(&fx.vars);
-        assert!(!configured(&getenv));
-        assert!(token(sel(None, None), &getenv).unwrap().is_none());
-    }
-
-    #[test]
-    fn explicit_config_path_must_exist() {
-        let fx = fixture(None);
-        let mut vars = fx.vars.clone();
-        vars.push((
-            "DD_CREDENTIAL_CONFIG",
-            fx.dir.0.join("missing.json").display().to_string(),
-        ));
-        let getenv = env(&vars);
-        assert!(configured(&getenv));
-        assert!(token(sel(None, None), &getenv).is_err());
-    }
-
-    #[test]
-    fn malformed_config_is_an_error() {
-        for bad in [
-            r#"{"unknown": 1}"#.to_string(),
-            r#"{"sites": {"evil.com/x.datadoghq.com": {}}}"#.to_string(),
-            r#"{"sites": {"app.datadoghq.com": {}}}"#.to_string(),
-            r#"{"sites": {"datadoghq.com": {"orgs": {"1": {"orgUUID": "nope"}}}}}"#.to_string(),
-            format!(
-                r#"{{"sites": {{"datadoghq.com": {{"orgs": {{"1": {{"orgUUID": "{UUID}", "aliases": ["123"]}}}}}}}}}}"#
-            ),
-            format!(
-                r#"{{"credsStore": "../x", "sites": {{"datadoghq.com": {{"orgs": {{"1": {{"orgUUID": "{UUID}"}}}}}}}}}}"#
-            ),
-        ] {
-            let fx = fixture(Some(&bad));
-            let getenv = env(&fx.vars);
-            assert!(token(sel(None, None), &getenv).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn resolves_default_alias_id_and_uuid() {
-        let cfg: HelperConfig = serde_json::from_str(&config_json()).unwrap();
-        cfg.validate().unwrap();
-        let getenv = env(&[]);
-        let by_default = cfg.resolve(sel(None, None), &getenv).unwrap();
-        assert_eq!(by_default.site, "datadoghq.com");
-        assert_eq!(by_default.org_id.as_deref(), Some("1234567"));
-        assert_eq!(by_default.helper, "fake");
-        assert_eq!(by_default.audience, format!("datadog/{UUID}"));
-        assert_eq!(
-            by_default.options.get("profile").map(String::as_str),
-            Some("prod")
-        );
-        assert_eq!(
-            by_default.options.get("datacenter").map(String::as_str),
-            Some("us1.prod.dog")
-        );
-
-        assert_eq!(
-            cfg.resolve(sel(None, Some("1234567")), &getenv).unwrap(),
-            by_default
-        );
-        assert_eq!(
-            cfg.resolve(sel(None, Some(UUID)), &getenv).unwrap(),
-            by_default
-        );
-        let eu = cfg.resolve(sel(None, Some("eu")), &getenv).unwrap();
-        assert_eq!(
-            (eu.site.as_str(), eu.helper.as_str()),
-            ("datadoghq.eu", "eu")
-        );
-    }
-
-    #[test]
-    fn resolution_errors() {
-        let cfg: HelperConfig = serde_json::from_str(&config_json()).unwrap();
-        let getenv = env(&[]);
-        assert!(
-            cfg.resolve(sel(Some("datadoghq.eu"), Some("prod")), &getenv)
-                .is_err(),
-            "alias on another site"
-        );
-        assert!(
-            cfg.resolve(sel(None, Some("999")), &getenv).is_err(),
-            "unknown org ID"
-        );
-        assert!(
-            cfg.resolve(sel(Some("evil.com/x"), Some("prod")), &getenv)
-                .is_err(),
-            "invalid site"
-        );
-        assert!(cfg
-            .resolve(
-                sel(None, Some("11111111-1111-4111-8111-111111111111")),
-                &getenv
-            )
-            .is_err());
-        let site_only = cfg
-            .resolve(
-                sel(
-                    Some("datadoghq.com"),
-                    Some("11111111-1111-4111-8111-111111111111"),
+    impl PathHelper {
+        // Logs each verb to `calls`, saves its request to `<verb>.json`, and answers get.
+        pub fn install(name: &str, site: &str, org_uuid: &str) -> Self {
+            let dir = TempDir::new("path");
+            let d = dir.0.display();
+            write_helper(
+                &dir.0,
+                name,
+                &format!(
+                    "echo \"$1\" >> '{d}/calls'\ncat > \"{d}/$1.json\"\n[ \"$1\" = get ] && echo '{}'\nexit 0",
+                    credential(site, org_uuid, "2999-01-01T00:00:00Z")
                 ),
-                &getenv,
-            )
-            .unwrap();
-        assert_eq!(site_only.org_id, None);
+            );
+            let old_path = std::env::var_os("PATH");
+            let mut paths = vec![dir.0.clone()];
+            paths.extend(std::env::split_paths(&old_path.clone().unwrap_or_default()));
+            std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
+            PathHelper { dir, old_path }
+        }
+
+        pub fn calls(&self) -> String {
+            std::fs::read_to_string(self.dir.0.join("calls")).unwrap_or_default()
+        }
+
+        pub fn request(&self, verb: &str) -> serde_json::Value {
+            let raw = std::fs::read(self.dir.0.join(format!("{verb}.json"))).unwrap();
+            serde_json::from_slice(&raw).unwrap()
+        }
+    }
+
+    impl Drop for PathHelper {
+        fn drop(&mut self) {
+            match &self.old_path {
+                Some(p) => std::env::set_var("PATH", p),
+                None => std::env::remove_var("PATH"),
+            }
+        }
+    }
+
+    fn get_from(dir: &TempDir, name: &str, req: &Request) -> Result<Credential> {
+        get_in(name, req, Some(dir.0.clone().into()), HELPER_TIMEOUT)
+    }
+
+    const PINNED: Request = Request {
+        site: "datadoghq.com",
+        org: None,
+        org_uuid: Some(UUID),
+    };
+
+    #[test]
+    fn invalid_names_are_rejected() {
+        for bad in ["", "../x", "a/b", "a\\b"] {
+            assert!(validate_name(bad).is_err(), "{bad:?}");
+        }
+        assert!(validate_name("example").is_ok());
     }
 
     #[test]
-    fn custom_domains_and_shared_org_ids() {
-        let cfg: HelperConfig = serde_json::from_str(&format!(
-            r#"{{"credsStore": "fake", "sites": {{
-              "acme.datadoghq.com": {{"orgs": {{"42": {{"orgUUID": "{UUID}"}}}}}},
-              "gw.example.com:8443": {{"orgs": {{"42": {{"orgUUID": "{OTHER_UUID}"}}}}}}
-            }}}}"#
-        ))
-        .unwrap();
-        cfg.validate().unwrap();
-        let getenv = env(&[]);
-        assert!(
-            cfg.resolve(sel(None, Some("42")), &getenv).is_err(),
-            "org ID under two sites needs a site"
-        );
-        let gw = cfg
-            .resolve(sel(Some("gw.example.com:8443"), Some("42")), &getenv)
-            .unwrap();
-        assert_eq!(
-            (gw.site.as_str(), gw.org_uuid.as_str()),
-            ("gw.example.com:8443", OTHER_UUID)
-        );
-        let acme = cfg.resolve(sel(None, Some(UUID)), &getenv).unwrap();
-        assert_eq!(acme.site, "acme.datadoghq.com");
+    fn request_needs_org_or_org_uuid() {
+        let dir = TempDir::new("noorg");
+        let req = Request {
+            site: "datadoghq.com",
+            org: None,
+            org_uuid: None,
+        };
+        assert!(get_from(&dir, "example", &req).is_err());
     }
 
     #[test]
-    fn env_helper_overrides_config() {
-        let cfg: HelperConfig = serde_json::from_str(&config_json()).unwrap();
-        let getenv = env(&[("DD_CREDENTIAL_HELPER", "other".into())]);
-        assert_eq!(
-            cfg.resolve(sel(None, None), &getenv).unwrap().helper,
-            "other"
-        );
-    }
-
-    #[test]
-    fn helper_token_is_returned_and_request_is_sent() {
-        let fx = fixture(Some(&config_json()));
-        let req_file = fx.dir.0.join("request.json");
+    fn get_sends_the_request_and_returns_the_resolved_org() {
+        let dir = TempDir::new("get");
+        let req_file = dir.0.join("request.json");
         write_helper(
-            &fx.dir.0,
-            "fake",
+            &dir.0,
+            "example",
             &format!(
                 "[ \"$1\" = get ] || exit 2\ncat > '{}'\necho '{}'",
                 req_file.display(),
                 credential("datadoghq.com", UUID, "2999-01-01T00:00:00Z")
             ),
         );
-        let getenv = env(&fx.vars);
-        assert!(configured(&getenv));
-        let tok = token(sel(None, Some("prod")), &getenv).unwrap().unwrap();
-        assert_eq!(tok.token, SECRET);
-        assert_eq!(tok.site, "datadoghq.com");
+        let req = Request {
+            site: "datadoghq.com",
+            org: Some("1234567"),
+            org_uuid: None,
+        };
+        let cred = get_from(&dir, "example", &req).unwrap();
+        assert_eq!(cred.token, SECRET);
+        assert_eq!(cred.org_uuid, UUID);
 
-        let req: serde_json::Value =
+        let sent: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&req_file).unwrap()).unwrap();
-        assert_eq!(req["apiVersion"], API_VERSION);
-        assert_eq!(req["kind"], "CredentialRequest");
-        assert_eq!(req["spec"]["site"], "datadoghq.com");
-        assert_eq!(req["spec"]["orgID"], "1234567");
-        assert_eq!(req["spec"]["orgUUID"], UUID);
-        assert_eq!(req["spec"]["options"]["profile"], "prod");
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "apiVersion": API_VERSION,
+                "kind": "CredentialRequest",
+                "spec": {"site": "datadoghq.com", "org": "1234567"},
+            })
+        );
     }
 
     #[test]
-    fn mismatched_or_bad_credentials_are_rejected_without_quoting_the_token() {
+    fn org_uuid_echo_is_case_insensitive() {
+        let dir = TempDir::new("case");
+        write_helper(
+            &dir.0,
+            "example",
+            &format!(
+                "cat >/dev/null\necho '{}'",
+                credential(
+                    "datadoghq.com",
+                    &UUID.to_uppercase(),
+                    "2999-01-01T00:00:00Z"
+                )
+            ),
+        );
+        assert!(get_from(&dir, "example", &PINNED).is_ok());
+    }
+
+    #[test]
+    fn mismatched_or_bad_credentials_are_rejected_without_quoting_values() {
+        let good = credential("datadoghq.com", UUID, "2999-01-01T00:00:00Z");
         let cases = [
             (
                 "site",
@@ -847,69 +473,92 @@ mod tests {
                 "expired",
                 credential("datadoghq.com", UUID, "2000-01-01T00:00:00Z"),
             ),
-            ("not json", format!("{SECRET} is not json")),
+            ("invalid credential", format!("{SECRET} is not json")),
+            ("tokenType", good.replace("Bearer", "Basic")),
+            ("apiVersion", good.replace("v1alpha1", "v9")),
+            ("empty token", good.replace(SECRET, "")),
             (
-                "token type",
-                credential("datadoghq.com", UUID, "2999-01-01T00:00:00Z")
-                    .replace("Bearer", "Basic"),
-            ),
-            (
-                "api version",
-                credential("datadoghq.com", UUID, "2999-01-01T00:00:00Z").replace("v1alpha1", "v9"),
-            ),
-            (
-                "token is a number",
+                "invalid credential",
                 format!(
-                    r#"{{"apiVersion":"{API_VERSION}","kind":"Credential","status":{{"token":{}}}}}"#,
-                    424242
+                    r#"{{"apiVersion":"{API_VERSION}","kind":"Credential","status":{{"token":424242}}}}"#
                 ),
             ),
         ];
-        for (name, output) in cases {
-            let fx = fixture(Some(&config_json()));
+        for (kind, output) in cases {
+            let dir = TempDir::new("bad");
             write_helper(
-                &fx.dir.0,
-                "fake",
+                &dir.0,
+                "example",
                 &format!("cat >/dev/null\necho '{output}'"),
             );
-            let getenv = env(&fx.vars);
             let err = format!(
                 "{:#}",
-                token(sel(None, Some("prod")), &getenv).err().expect(name)
+                get_from(&dir, "example", &PINNED).err().expect(kind)
             );
-            assert!(!err.contains(SECRET), "{name}: {err}");
-            assert!(!err.contains("424242"), "{name}: {err}");
-            assert!(!err.contains(OTHER_UUID), "{name}: {err}");
+            assert!(err.contains(kind), "{kind}: {err}");
+            assert!(!err.contains(SECRET), "{kind}: {err}");
+            assert!(!err.contains("424242"), "{kind}: {err}");
+            assert!(!err.contains(OTHER_UUID), "{kind}: {err}");
+            assert!(!err.contains("datadoghq.eu"), "{kind}: {err}");
         }
     }
 
     #[test]
-    fn helper_failure_surfaces_stderr_reason_but_not_stdout() {
-        let fx = fixture(Some(&config_json()));
+    fn resolved_org_must_be_a_uuid() {
+        let dir = TempDir::new("resolved");
         write_helper(
-            &fx.dir.0,
-            "fake",
-            &format!("cat >/dev/null\necho '{SECRET}'\necho 'no session; run the helper login command' >&2\nexit 1"),
+            &dir.0,
+            "example",
+            &format!(
+                "cat >/dev/null\necho '{}'",
+                credential("datadoghq.com", "", "2999-01-01T00:00:00Z")
+            ),
         );
-        let getenv = env(&fx.vars);
-        let err = format!(
-            "{:#}",
-            token(sel(None, Some("prod")), &getenv).err().unwrap()
+        let req = Request {
+            site: "datadoghq.com",
+            org: Some("prod"),
+            org_uuid: None,
+        };
+        let err = format!("{:#}", get_from(&dir, "example", &req).err().unwrap());
+        assert!(err.contains("invalid orgUUID"), "{err}");
+    }
+
+    #[test]
+    fn failure_shows_first_stderr_line_but_not_stdout() {
+        let dir = TempDir::new("fail");
+        write_helper(
+            &dir.0,
+            "example",
+            &format!("cat >/dev/null\necho '{SECRET}'\necho 'no session; log in to the helper' >&2\necho second >&2\nexit 1"),
         );
+        let err = format!("{:#}", get_from(&dir, "example", &PINNED).err().unwrap());
+        assert!(err.contains("failed"), "{err}");
         assert!(err.contains("no session"), "{err}");
+        assert!(!err.contains("second"), "{err}");
         assert!(!err.contains(SECRET), "{err}");
     }
 
     #[test]
-    fn missing_helper_is_an_error() {
-        let fx = fixture(Some(&config_json()));
-        let getenv = env(&fx.vars);
-        let err = format!(
-            "{:#}",
-            token(sel(None, Some("prod")), &getenv).err().unwrap()
+    fn exit_2_is_reported_as_a_rejected_request() {
+        let dir = TempDir::new("exit2");
+        write_helper(
+            &dir.0,
+            "example",
+            "cat >/dev/null\necho 'site not served' >&2\nexit 2",
         );
+        let err = format!("{:#}", get_from(&dir, "example", &PINNED).err().unwrap());
         assert!(
-            err.contains("datadog-credential-fake not found on PATH"),
+            err.contains("rejected the request: site not served"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn missing_helper_is_an_error() {
+        let dir = TempDir::new("missing");
+        let err = format!("{:#}", get_from(&dir, "example", &PINNED).err().unwrap());
+        assert!(
+            err.contains("datadog-credential-example not found on PATH"),
             "{err}"
         );
     }
@@ -923,9 +572,9 @@ mod tests {
 
     #[test]
     fn slow_helper_times_out() {
-        let fx = fixture(None);
-        write_helper(&fx.dir.0, "slow", "exec sleep 5");
-        let program = fx.dir.0.join(format!("{HELPER_PREFIX}slow"));
+        let dir = TempDir::new("slow");
+        write_helper(&dir.0, "slow", "exec sleep 5");
+        let program = dir.0.join(format!("{HELPER_PREFIX}slow"));
         let err = run_helper(&program, "get", Vec::new(), Duration::from_millis(200))
             .err()
             .unwrap();

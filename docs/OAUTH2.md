@@ -94,35 +94,40 @@ pup --org staging-child auth token
 ```
 
 The command writes only the current access token and a trailing newline to
-stdout. It uses the normal `DD_ACCESS_TOKEN`, then credential helper (see
-below), then stored OAuth precedence and
+stdout. It uses the normal `DD_ACCESS_TOKEN`-then-stored-session precedence and
 refreshes an expired stored token automatically when possible. Diagnostics and
 errors are written to stderr. Treat stdout as a secret: do not record it in logs,
 terminal transcripts, or shell traces. This explicit export command is omitted
 from Pup's AI-agent command schemas and is not available in WASM builds.
 
-### 6. Use a Datadog credential helper
+### 6. Log in with a Datadog credential helper
 
-When a Datadog credential helper is configured, native Pup builds get their
-access token from it instead of the stored OAuth session. A helper counts as
-configured when `DD_CREDENTIAL_HELPER` is set, or when the credential helper
-config (`$DD_CREDENTIAL_CONFIG`, or `~/.config/datadog/credentials.json`) has a
-`credsStore` or any site. Pup runs `datadog-credential-<name> get` with a
-`credentials.datadoghq.com/v1alpha1` request and uses the returned Bearer token
-for every command, including `pup auth token`.
+Native Pup builds can get a session's access tokens from a Datadog credential
+helper instead of OAuth. A helper named `example` is the program
+`datadog-credential-example` on `PATH`.
 
 ```bash
-pup --org prod monitors list   # org ID, org UUID or alias from credentials.json
-DD_ORG_UUID=3f1c7e2a-5b8d-4e6f-9a01-2b3c4d5e6f70 DD_SITE=datadoghq.com pup auth token
+pup auth login --credential-helper example --org 1234567 --site datadoghq.com
+pup --org 1234567 monitors list
+pup --org 1234567 auth token
 ```
 
-Precedence is `DD_ACCESS_TOKEN` (or `access_token` in Pup's config), then the
-configured helper, then the stored OAuth session. With a helper configured,
-`--org` and `DD_ORG` name an org in the helper config, not a Pup login session.
-A configured helper that fails is an error; Pup does not fall back to the
-stored session. Pup rejects a credential whose site or org differs from the
-request, and never prints the helper's stdout in errors. `pup auth login`,
-`logout` and `refresh` still manage the OAuth session and don't run the helper.
+`pup auth login --credential-helper <name>` passes the site and the `--org`
+value (or `--org-uuid`) to `datadog-credential-<name> get`, checks the returned
+credential, and saves the session with the org UUID the helper returned and the
+helper name. Pup stores no token for the session; the helper does any caching.
+At least one of `--org` and `--org-uuid` is required.
+
+Every later command for that session (selected with `--org` or `DD_ORG` as
+usual) runs the helper again with the site and the pinned org UUID and uses the
+returned Bearer token. Pup rejects a credential whose site or org differs from
+the request, and a helper that fails is an error; Pup does not fall back to
+OAuth. `DD_ACCESS_TOKEN` still takes precedence. The helper runs only for sites
+Pup already trusts (see `--trust-site` and `trusted_sites`).
+
+`pup auth status` names the helper without printing the token, `pup auth
+refresh` runs the helper's `erase` and then `get`, and `pup auth logout` runs
+`erase` and removes the session.
 
 ## OAuth2 Flow Details
 

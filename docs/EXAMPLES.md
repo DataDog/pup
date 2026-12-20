@@ -1630,10 +1630,34 @@ export PUP_OUTPUT="json"
 export PUP_LOG_LEVEL="debug"
 ```
 
+## Bits AI Chat
+
+`pup bits ask` sends a question to Datadog Bits AI and prints the answer. Each run
+starts or continues a Bits AI conversation, and prints its ID to stderr.
+
+```bash
+# Ask a question (the answer streams as it arrives)
+pup bits ask "what's causing high latency in the checkout service?"
+
+# Continue the same conversation
+pup bits ask --conversation-id <uuid> "and in staging?"
+
+# Interactive conversation
+pup bits ask --interactive
+
+# List recent conversations, or show one
+pup bits conversations list --page-size 20
+pup bits conversations get <uuid>
+```
+
+`--agent-id` and `--auto-create` are still accepted but ignored; Bits AI no
+longer uses agent IDs. OAuth logins request the `assistant_access` scope by default.
+
 ## ACP Server (AI Agent Integration)
 
 `pup acp serve` starts a local HTTP server that lets AI coding assistants and agents
-talk directly to Datadog Bits AI. It speaks two protocols:
+talk directly to Datadog Bits AI. Each request runs as a Datadog Bits Code session,
+and pup returns the session's reply. It speaks two protocols:
 
 - **ACP** ([Agent Communication Protocol](https://agentcommunicationprotocol.dev/)) — for ACP-native clients
 - **OpenAI-compatible** — for tools like [opencode](https://opencode.ai), Cursor, or any `@ai-sdk/openai-compatible` client
@@ -1641,19 +1665,25 @@ talk directly to Datadog Bits AI. It speaks two protocols:
 ### Quick Start
 
 ```bash
-# Authenticate first (notebooks_read + notebooks_write scopes required)
-pup auth login
+# Authenticate first (Bits Code needs the bits_dev_write scope)
+pup auth login --extra-scopes bits_dev_write
 
-# Start the server (auto-discovers your first Datadog Bits AI agent)
+# Start the server
 pup acp serve
 
-# Specify a particular agent
-pup acp serve --agent-id <uuid>
+# Attach a repository to each new session (needed when your organization
+# does not allow sessions without a repository)
+pup acp serve --repo github.com/my-org/my-repo
 
 # Custom port or bind address
 pup acp serve --port 8080
 pup acp serve --host 0.0.0.0 --port 9099
 ```
+
+A run's `session_id` is the Bits Code session ID. Send it back in the next ACP
+request to continue the same session. OpenAI-compatible requests always start a
+new session. Bits Code sessions run asynchronously, so pup polls them and streams
+the reply as it appears; a run can take minutes.
 
 ### Endpoints
 

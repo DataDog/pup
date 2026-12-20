@@ -22,6 +22,7 @@ pup <domain> <subgroup> <action> [options] # Nested commands
 | Domain | Subcommands | File | Status |
 |--------|-------------|------|--------|
 | acp | serve | src/commands/acp.rs | ✅ |
+| bits | ask, conversations (list, get) | src/commands/bits.rs | ✅ |
 | auth | login, logout, status, token, refresh | src/commands/auth.rs | ✅ |
 | metrics | query, list, search, timeseries, metadata, tags, submit | src/commands/metrics.rs | ✅ |
 | logs | search, list, aggregate, patterns, saved-views (list, get, create, delete) | src/commands/logs.rs | ✅ |
@@ -404,6 +405,16 @@ expression for each command as `returns.jq_root`.
 steps) bypass `format_and_print` and do not honor `--jq`.
 
 ## Recent Enhancements
+
+### Bits AI chat and ACP server use the assistant and codegen APIs
+
+- `bits ask` uses the Bits AI assistant (chat) API. Each run starts a conversation,
+  or continues one with `--conversation-id <uuid>`; the conversation ID is printed to stderr.
+- New `bits conversations list` and `bits conversations get <uuid>`.
+- `acp serve` runs each request as a Bits Code session through the codegen API. An ACP
+  `session_id` continues the same session, and `--repo` attaches a repository to new sessions.
+  OAuth logins need the `bits_dev_write` scope (`pup auth login --extra-scopes bits_dev_write`).
+- `--agent-id` and `--auto-create` are still accepted on both commands but ignored.
 
 ### v3.0.x — Notebook documents and resources
 

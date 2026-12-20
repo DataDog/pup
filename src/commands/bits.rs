@@ -1,17 +1,43 @@
 use anyhow::Result;
 
-use crate::commands::lassie;
+use crate::commands::assistant_api;
 use crate::config::Config;
+use crate::formatter;
 
-/// Ask Datadog Bits AI a natural-language question.
+/// Warning for the legacy agent flags, which the assistant and codegen APIs
+/// have no equivalent for. Returns `None` when neither flag was used.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn ignored_agent_flags_warning(
+    agent_id: Option<&str>,
+    auto_create: bool,
+) -> Option<String> {
+    let mut flags = Vec::new();
+    if agent_id.is_some_and(|id| !id.is_empty()) {
+        flags.push("--agent-id");
+    }
+    if auto_create {
+        flags.push("--auto-create");
+    }
+    if flags.is_empty() {
+        return None;
+    }
+    let verb = if flags.len() == 1 { "is" } else { "are" };
+    Some(format!(
+        "Warning: {} {verb} ignored; Bits AI no longer uses agent IDs.",
+        flags.join(" and ")
+    ))
+}
+
+/// Ask Datadog Bits AI a natural-language question through the Bits Chat API.
 ///
-/// If `interactive` is true, enters a conversation loop after the optional
-/// initial `query`, maintaining session context across turns via the
-/// `session_id` returned by the API.
+/// Every turn goes to one conversation: `conversation_id` when given,
+/// otherwise a new one. With `interactive`, keeps reading questions from stdin
+/// after the optional initial `query`.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn ask(
     cfg: &Config,
     query: Option<&str>,
+    conversation_id: Option<String>,
     agent_id: Option<String>,
     stream: bool,
     interactive: bool,
@@ -22,41 +48,40 @@ pub async fn ask(
     if !interactive && query.is_none() {
         anyhow::bail!("a query is required (or use --interactive for a conversation)");
     }
+    if let Some(warning) = ignored_agent_flags_warning(agent_id.as_deref(), auto_create) {
+        eprintln!("{warning}");
+    }
 
-    let app_base = format!("https://{}", cfg.auth_host());
-
-    let agent_id = match agent_id {
-        Some(id) if !id.is_empty() => id,
-        _ => {
-            lassie::resolve_agent_id(
-                &app_base,
-                cfg.access_token.as_deref(),
-                cfg.api_key.as_deref(),
-                cfg.app_key.as_deref(),
-                auto_create,
-            )
-            .await?
+    let conversation_id = match conversation_id.filter(|id| !id.is_empty()) {
+        Some(id) => {
+            assistant_api::validate_conversation_id(&id)?;
+            id
         }
+        None => assistant_api::new_conversation_id(),
     };
 
-    let mut session_id: Option<String> = None;
-
-    // Send the initial query if provided.
     if let Some(q) = query {
-        session_id = send_turn(cfg, &app_base, &agent_id, q, session_id, stream).await?;
+        send_turn(cfg, &conversation_id, q, stream).await?;
     }
 
-    if !interactive {
-        return Ok(());
+    if interactive {
+        interactive_loop(cfg, &conversation_id, stream).await?;
     }
 
-    // Interactive conversation loop.
+    eprintln!(
+        "Conversation: {conversation_id} (continue it with: pup bits ask --conversation-id {conversation_id} \"...\")"
+    );
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn interactive_loop(cfg: &Config, conversation_id: &str, stream: bool) -> Result<()> {
+    use std::io::{BufRead, Write};
+
     eprintln!("Bits AI interactive session (Ctrl+D or 'exit' to quit)");
     eprintln!("─────────────────────────────────────────────────────");
 
-    use std::io::{BufRead, Write};
     let stdin = std::io::stdin();
-
     loop {
         eprint!("> ");
         let _ = std::io::stderr().flush();
@@ -76,188 +101,89 @@ pub async fn ask(
             break;
         }
 
-        session_id = send_turn(cfg, &app_base, &agent_id, input, session_id, stream).await?;
+        send_turn(cfg, conversation_id, input, stream).await?;
         eprintln!(); // blank line between turns for readability
     }
-
     Ok(())
 }
 
-/// Send one message to Bits AI, print the response, and return the session ID
-/// for the next turn.
+/// Sends one question and prints the answer: as it streams, or all at once.
 #[cfg(not(target_arch = "wasm32"))]
-async fn send_turn(
-    cfg: &Config,
-    app_base: &str,
-    agent_id: &str,
-    query: &str,
-    session_id: Option<String>,
-    stream: bool,
-) -> Result<Option<String>> {
-    let url = format!(
-        "{app_base}{}/agents/{agent_id}/messages",
-        lassie::LASSIE_BASE
-    );
+async fn send_turn(cfg: &Config, conversation_id: &str, query: &str, stream: bool) -> Result<()> {
+    use std::io::Write;
 
-    let mut body = serde_json::json!({ "input": query, "stream": stream });
-    if let Some(ref sid) = session_id {
-        body["session_id"] = serde_json::Value::String(sid.clone());
-    }
-
-    let client = reqwest::Client::new();
-    let req = client
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .header(
-            "Accept",
+    let mut answer = String::new();
+    assistant_api::send_message(cfg, conversation_id, query, |event| match event {
+        assistant_api::StreamEvent::Text(text) => {
             if stream {
-                "text/event-stream"
-            } else {
-                "application/json"
-            },
-        );
-    let req = add_auth(req, cfg)?;
+                print!("{text}");
+                let _ = std::io::stdout().flush();
+            }
+            answer.push_str(text);
+        }
+        assistant_api::StreamEvent::ApprovalRequested(title) => {
+            eprintln!("\n{}", approval_notice(title));
+        }
+        assistant_api::StreamEvent::Error(_) | assistant_api::StreamEvent::TurnEnded => {}
+    })
+    .await?;
 
-    let resp = req
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| anyhow::anyhow!("Request to Bits AI failed: {e}"))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let err_body = resp.text().await.unwrap_or_default();
-        anyhow::bail!("Bits AI error (HTTP {status}): {err_body}");
+    let streamed = !answer.trim().is_empty();
+    if !streamed {
+        // The stream carried no answer text pup recognizes; read the saved turn.
+        let history = assistant_api::conversation_history(cfg, conversation_id).await?;
+        answer = assistant_api::last_answer(&history);
     }
 
-    if stream {
-        stream_response(resp).await
+    if answer.trim().is_empty() {
+        eprintln!("Bits AI returned no text answer for this question.");
+    } else if stream && streamed {
+        println!();
     } else {
-        collect_response(resp).await
+        println!("{answer}");
     }
+    Ok(())
 }
 
-/// Stream SSE chunks from Bits AI to stdout. Returns the captured session ID.
+/// Message shown when the assistant asks to run an action that needs approval.
 #[cfg(not(target_arch = "wasm32"))]
-async fn stream_response(resp: reqwest::Response) -> Result<Option<String>> {
-    use futures::StreamExt;
-
-    let mut buffer = String::new();
-    let mut session_id: Option<String> = None;
-    let mut bytes_stream = resp.bytes_stream();
-
-    while let Some(chunk_result) = bytes_stream.next().await {
-        let chunk = chunk_result.map_err(|e| anyhow::anyhow!("Stream read error: {e}"))?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-        while let Some(end) = buffer.find("\n\n") {
-            let event_block = buffer[..end].to_string();
-            buffer = buffer[end + 2..].to_string();
-
-            for line in event_block.lines() {
-                let Some(data_str) = line.strip_prefix("data: ") else {
-                    continue;
-                };
-
-                if data_str.trim() == "[DONE]" {
-                    println!();
-                    return Ok(session_id);
-                }
-
-                let Ok(val) = serde_json::from_str::<serde_json::Value>(data_str) else {
-                    continue;
-                };
-
-                // Capture run_id for session continuity across turns.
-                if session_id.is_none() {
-                    if let Some(rid) = val.get("run_id").and_then(|v| v.as_str()) {
-                        session_id = Some(rid.to_string());
-                    }
-                }
-
-                if val
-                    .get("message_type")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|t| t == "assistant_message")
-                {
-                    if let Some(content) = val.get("content").and_then(|v| v.as_str()) {
-                        print!("{content}");
-                        use std::io::Write;
-                        let _ = std::io::stdout().flush();
-                    }
-                }
-            }
-        }
-    }
-
-    println!();
-    Ok(session_id)
-}
-
-/// Collect a non-streaming Bits AI response, print it, and return the session ID.
-#[cfg(not(target_arch = "wasm32"))]
-async fn collect_response(resp: reqwest::Response) -> Result<Option<String>> {
-    let val: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to parse Bits AI response: {e}"))?;
-
-    let session_id = val
-        .get("run_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
-    let text = extract_text(&val);
-    if text.is_empty() {
-        println!("{}", serde_json::to_string_pretty(&val)?);
-    } else {
-        println!("{text}");
-    }
-
-    Ok(session_id)
-}
-
-/// Extract assistant text from a non-streaming response.
-fn extract_text(val: &serde_json::Value) -> String {
-    let Some(messages) = val.get("messages").and_then(|v| v.as_array()) else {
-        return String::new();
-    };
-    let mut parts = Vec::new();
-    for msg in messages {
-        if msg.get("role").and_then(|v| v.as_str()) == Some("assistant") {
-            if let Some(content) = msg.get("content").and_then(|v| v.as_str()) {
-                if !content.is_empty() {
-                    parts.push(content.to_string());
-                }
-            }
-        }
-        if msg
-            .get("message_type")
-            .and_then(|v| v.as_str())
-            .is_some_and(|t| t == "assistant_message")
-        {
-            if let Some(content) = msg
-                .pointer("/assistant_message/content")
-                .and_then(|v| v.as_str())
-            {
-                if !content.is_empty() {
-                    parts.push(content.to_string());
-                }
-            }
-        }
-    }
-    parts.join("\n")
-}
-
-/// Convenience wrapper that extracts credentials from `Config`.
-#[cfg(not(target_arch = "wasm32"))]
-fn add_auth(req: reqwest::RequestBuilder, cfg: &Config) -> Result<reqwest::RequestBuilder> {
-    lassie::add_auth(
-        req,
-        cfg.access_token.as_deref(),
-        cfg.api_key.as_deref(),
-        cfg.app_key.as_deref(),
+fn approval_notice(title: &str) -> String {
+    format!(
+        "Bits AI wants to run \"{title}\", which needs your approval. pup cannot approve actions; \
+         open this conversation in Bits AI in the Datadog app to review it."
     )
+}
+
+/// Lists your recent Bits AI conversations.
+pub async fn conversations_list(
+    cfg: &Config,
+    page_size: Option<u32>,
+    page_token: Option<&str>,
+) -> Result<()> {
+    cfg.validate_auth()?;
+    let resp = assistant_api::list_conversations(cfg, page_size, page_token).await?;
+    let conversations = resp
+        .pointer("/data/attributes/conversations")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+    let meta = formatter::Metadata {
+        count: conversations.as_array().map(Vec::len),
+        next_cursor: resp
+            .pointer("/data/attributes/next_page_token")
+            .and_then(|v| v.as_str())
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned),
+        ..Default::default()
+    };
+    formatter::output_with_meta(cfg, &conversations, &meta)
+}
+
+/// Shows the messages of one Bits AI conversation.
+pub async fn conversations_get(cfg: &Config, conversation_id: &str) -> Result<()> {
+    cfg.validate_auth()?;
+    let resp = assistant_api::conversation_history(cfg, conversation_id).await?;
+    let attributes = resp.pointer("/data/attributes").cloned().unwrap_or(resp);
+    formatter::output(cfg, &attributes)
 }
 
 // ---------------------------------------------------------------------------
@@ -268,10 +194,257 @@ fn add_auth(req: reqwest::RequestBuilder, cfg: &Config) -> Result<reqwest::Reque
 pub async fn ask(
     _cfg: &Config,
     _query: Option<&str>,
+    _conversation_id: Option<String>,
     _agent_id: Option<String>,
     _stream: bool,
     _interactive: bool,
     _auto_create: bool,
 ) -> Result<()> {
     anyhow::bail!("bits ask is not supported in WASM builds")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::*;
+
+    const CONV: &str = "d0c017f6-c926-45d4-ad35-03b12e1c0aa1";
+
+    fn fragment(text: &str) -> String {
+        serde_json::json!({"data": {"attributes": {"conversation_id": CONV, "structured_message": {
+            "role": "assistant", "message_id": "m1",
+            "content": {"type": "markdown_fragment", "content": text}
+        }}}})
+        .to_string()
+    }
+
+    #[test]
+    fn test_ignored_agent_flags_warning() {
+        assert_eq!(ignored_agent_flags_warning(None, false), None);
+        assert_eq!(ignored_agent_flags_warning(Some(""), false), None);
+        let w = ignored_agent_flags_warning(Some("abc"), false).unwrap();
+        assert!(w.contains("--agent-id") && !w.contains("--auto-create"));
+        assert!(w.contains("--agent-id is ignored"));
+        let w = ignored_agent_flags_warning(Some("abc"), true).unwrap();
+        assert!(w.contains("--agent-id and --auto-create are ignored"));
+        assert!(ignored_agent_flags_warning(None, true)
+            .unwrap()
+            .contains("--auto-create"));
+    }
+
+    #[test]
+    fn test_approval_notice_names_action() {
+        assert!(approval_notice("Create notebook").contains("\"Create notebook\""));
+    }
+
+    #[tokio::test]
+    async fn test_ask_requires_query_without_interactive() {
+        let _lock = lock_env().await;
+        let server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let err = ask(&cfg, None, None, None, true, false, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("a query is required"));
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_ask_requires_auth() {
+        let _lock = lock_env().await;
+        let mut cfg = default_test_config();
+        cfg.api_key = None;
+        cfg.app_key = None;
+        let err = ask(&cfg, Some("q"), None, None, true, false, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("authentication"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn test_ask_rejects_invalid_conversation_id() {
+        let _lock = lock_env().await;
+        let server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let err = ask(
+            &cfg,
+            Some("q"),
+            Some("../../x".into()),
+            None,
+            true,
+            false,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("expected a UUID"));
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_ask_streams_answer_to_given_conversation() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let mock = server
+            .mock(
+                "POST",
+                format!("{}/{CONV}", assistant_api::CONVERSATION_PATH).as_str(),
+            )
+            .with_status(200)
+            .with_body(format!("{}\n\n{}\n\n", fragment("All "), fragment("good")))
+            .expect(1)
+            .create_async()
+            .await;
+        // Deprecated flags are accepted and ignored.
+        ask(
+            &cfg,
+            Some("status?"),
+            Some(CONV.into()),
+            Some("agent".into()),
+            true,
+            false,
+            true,
+        )
+        .await
+        .expect("ask should succeed");
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_ask_new_conversation_without_stream() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let mock = server
+            .mock(
+                "POST",
+                mockito::Matcher::Regex(format!(
+                    "^{}/[0-9a-f-]{{36}}$",
+                    assistant_api::CONVERSATION_PATH
+                )),
+            )
+            .with_status(200)
+            .with_body(fragment("answer"))
+            .expect(1)
+            .create_async()
+            .await;
+        ask(&cfg, Some("q"), None, None, false, false, false)
+            .await
+            .unwrap();
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_ask_falls_back_to_history_when_stream_has_no_text() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let post = server
+            .mock(
+                "POST",
+                format!("{}/{CONV}", assistant_api::CONVERSATION_PATH).as_str(),
+            )
+            .with_status(200)
+            .with_body("{\"data\":{\"attributes\":{\"structured_message\":null}}}\n\n")
+            .create_async()
+            .await;
+        let history = server
+            .mock(
+                "GET",
+                format!("{}/{CONV}", assistant_api::CONVERSATION_HISTORY_PATH).as_str(),
+            )
+            .with_status(200)
+            .with_body(
+                r#"{"data":{"attributes":{"messages":[
+                    {"role":"user","content":{"type":"markdown_fragment","content":"q"}},
+                    {"role":"assistant","content":{"type":"markdown_fragment","content":"saved"}}
+                ]}}}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        ask(&cfg, Some("q"), Some(CONV.into()), None, true, false, false)
+            .await
+            .unwrap();
+        post.assert_async().await;
+        history.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_ask_propagates_http_errors() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _m = server
+            .mock(
+                "POST",
+                format!("{}/{CONV}", assistant_api::CONVERSATION_PATH).as_str(),
+            )
+            .with_status(500)
+            .with_body("boom")
+            .create_async()
+            .await;
+        let err = ask(&cfg, Some("q"), Some(CONV.into()), None, true, false, false)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<crate::raw_client::HttpError>()
+                .unwrap()
+                .status,
+            500
+        );
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_conversations_list_and_get() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let list = server
+            .mock("GET", assistant_api::USER_CONVERSATIONS_PATH)
+            .match_query(mockito::Matcher::UrlEncoded("page_size".into(), "2".into()))
+            .with_status(200)
+            .with_body(
+                r#"{"data":{"attributes":{"conversations":[{"conversation_id":"c1","title":"t"}],"next_page_token":"n"}}}"#,
+            )
+            .create_async()
+            .await;
+        conversations_list(&cfg, Some(2), None).await.unwrap();
+        list.assert_async().await;
+
+        let get = server
+            .mock(
+                "GET",
+                format!("{}/{CONV}", assistant_api::CONVERSATION_HISTORY_PATH).as_str(),
+            )
+            .with_status(200)
+            .with_body(r#"{"data":{"attributes":{"title":"t","messages":[]}}}"#)
+            .create_async()
+            .await;
+        conversations_get(&cfg, CONV).await.unwrap();
+        get.assert_async().await;
+
+        assert!(conversations_get(&cfg, "nope").await.is_err());
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_conversations_list_tolerates_missing_attributes() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _m = server
+            .mock("GET", assistant_api::USER_CONVERSATIONS_PATH)
+            .with_status(200)
+            .with_body("{}")
+            .create_async()
+            .await;
+        conversations_list(&cfg, None, None).await.unwrap();
+        cleanup_env();
+    }
 }

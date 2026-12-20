@@ -411,6 +411,38 @@ pub async fn raw_post_with_headers(
     raw_post_impl(cfg, path, &url, body, useragent::get(), extra_headers).await
 }
 
+/// Like `raw_post_with_headers`, but return the successful response unread so
+/// the caller can consume a streamed body (for example `text/event-stream`).
+/// Non-success statuses still return an [`HttpError`].
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn raw_post_stream(
+    cfg: &Config,
+    path: &str,
+    body: serde_json::Value,
+    accept: &str,
+    extra_headers: &[(&str, &str)],
+) -> anyhow::Result<reqwest::Response> {
+    let url = format!("{}{}", cfg.api_base_url(), path);
+    let client = reqwest::Client::new();
+    let mut req = apply_auth(client.post(&url), cfg, "POST", path)?;
+    req = req
+        .header("Content-Type", "application/json")
+        .header("Accept", accept)
+        .header("User-Agent", useragent::get());
+    for (k, v) in extra_headers {
+        req = req.header(*k, *v);
+    }
+
+    let resp = req.json(&body).send().await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let text = resp.text().await.unwrap_or_default();
+        return Err(http_error(status.as_u16(), "POST", url, text, &headers).into());
+    }
+    Ok(resp)
+}
+
 /// Like `raw_post`, but with a custom User-Agent string for audit log differentiation.
 pub async fn raw_post_with_ua(
     cfg: &Config,
@@ -1152,6 +1184,76 @@ mod tests {
         let (msg, code) = crate::rate_limit::cli_error(&err);
         assert_eq!(code, crate::rate_limit::EXIT_RATE_LIMITED);
         assert!(msg.contains("rule: get_all_monitors"));
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_raw_post_stream_returns_unread_body_with_auth_and_headers() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let mock = server
+            .mock("POST", "/api/v2/stream")
+            .match_header("DD-API-KEY", "test-api-key")
+            .match_header("DD-APPLICATION-KEY", "test-app-key")
+            .match_header("Accept", "text/event-stream")
+            .match_header("Content-Type", "application/json")
+            .match_header("x-extra", "yes")
+            .match_body(mockito::Matcher::Json(serde_json::json!({"q": 1})))
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_body("frame-1\n\nframe-2\n\n")
+            .create_async()
+            .await;
+
+        let resp = super::raw_post_stream(
+            &cfg,
+            "/api/v2/stream",
+            serde_json::json!({"q": 1}),
+            "text/event-stream",
+            &[("x-extra", "yes")],
+        )
+        .await
+        .expect("stream request should succeed");
+        assert_eq!(resp.text().await.unwrap(), "frame-1\n\nframe-2\n\n");
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_raw_post_stream_maps_non_success_to_http_error() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _mock = server
+            .mock("POST", "/api/v2/stream")
+            .with_status(410)
+            .with_body("gone")
+            .create_async()
+            .await;
+
+        let err = super::raw_post_stream(
+            &cfg,
+            "/api/v2/stream",
+            serde_json::json!({}),
+            "text/event-stream",
+            &[],
+        )
+        .await
+        .expect_err("410 should fail");
+        let http = err.downcast_ref::<super::HttpError>().expect("HttpError");
+        assert_eq!(http.status, 410);
+        assert_eq!(http.method, "POST");
+        assert_eq!(http.body, "gone");
+
+        let mut unauth = cfg.clone();
+        unauth.api_key = None;
+        unauth.app_key = None;
+        let err =
+            super::raw_post_stream(&unauth, "/api/v2/stream", serde_json::json!({}), "*/*", &[])
+                .await
+                .expect_err("unauthenticated request should fail before sending");
+        assert!(err.to_string().contains("no authentication configured"));
         cleanup_env();
     }
 

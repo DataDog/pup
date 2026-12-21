@@ -18,7 +18,7 @@ pub enum Command {
     /// Attach security findings to a case
     ///
     /// Attach security findings to a case.
-    /// Identify the existing Case Management case with the `case_id` path parameter, using the case `id` or `key` that `SearchCases` or `CreateCases` returns. To open a new case for security findings, use `CreateCases` instead.
+    /// Identify the existing Work Management case with the `case_id` path parameter, using the case `id` or `key` that `SearchCases` or `CreateCases` returns. To open a new case for security findings, use `CreateCases` instead.
     /// You can attach up to 100 security findings per case. Security findings that are already attached to another case will be detached from their previous case and attached to the specified case.
     AttachCase {
         /// Unique identifier (UUID) or key (for example, `PROJ-123`) of the case to attach security findings to.
@@ -30,6 +30,7 @@ pub enum Command {
     ///
     /// Attach security findings to a Jira issue by providing the Jira issue URL.
     /// You can attach up to 100 security findings per Jira issue. If the Jira issue is not linked to any case, this operation will create a case for the security findings and link the Jira issue to the newly created case. To configure the Jira integration, see [Bidirectional ticket syncing with Jira](https://docs.datadoghq.com/security/ticketing_integrations/#bidirectional-ticket-syncing-with-jira). Security findings that are already attached to another Jira issue will be detached from their previous Jira issue and attached to the specified Jira issue.
+    /// Set `relationships.integration_template`, `relationships.project`, or both. A request that sets neither fails with a `400` error. A template that doesn't exist or was deleted fails the request with a `404` error, and a template that is for another integration, isn't a case template, or whose Jira space doesn't hold the ticket fails it with a `400` error.
     AttachJiraIssue {
         #[arg(long = "file")]
         file: String,
@@ -38,6 +39,7 @@ pub enum Command {
     ///
     /// Attach security findings to a Linear issue by providing the Linear issue URL.
     /// You can attach up to 100 security findings per Linear issue. If the Linear issue is not linked to any case, this operation will create a case for the security findings and link the Linear issue to the newly created case. Security findings that are already attached to another Linear issue will be detached from their previous Linear issue and attached to the specified Linear issue.
+    /// Set `relationships.integration_template`, `relationships.project`, or both. A request that sets neither fails with a `400` error. A template that doesn't exist or was deleted fails the request with a `404` error, and a template that is for another integration, isn't a case template, or whose Linear team doesn't hold the ticket fails it with a `400` error.
     AttachLinearIssue {
         #[arg(long = "file")]
         file: String,
@@ -46,6 +48,7 @@ pub enum Command {
     ///
     /// Attach security findings to a ServiceNow ticket by providing the ServiceNow ticket URL.
     /// You can attach up to 100 security findings per ServiceNow ticket. If the ServiceNow ticket is not linked to any case, this operation will create a case for the security findings and link the ServiceNow ticket to the newly created case. Security findings that are already attached to another ServiceNow ticket will be detached from their previous ServiceNow ticket and attached to the specified ServiceNow ticket.
+    /// Set `relationships.integration_template`, `relationships.project`, or both. A request that sets neither fails with a `400` error. A template that doesn't exist or was deleted fails the request with a `404` error, and a template that is for another integration, isn't a case template, or whose ServiceNow instance doesn't hold the ticket fails it with a `400` error.
     AttachServicenowTicket {
         #[arg(long = "file")]
         file: String,
@@ -55,6 +58,7 @@ pub enum Command {
     /// Create cases for security findings.
     /// To add security findings to a case that already exists, use `AttachCase` instead.
     /// You can create up to 50 cases per request and associate up to 100 security findings per case. Security findings that are already attached to another case will be detached from their previous case and attached to the newly created case.
+    /// An entry that doesn't set `relationships.project` creates its case in the Security Findings project (`SECFIND`), which Datadog creates on first use.
     CreateCases {
         #[arg(long = "file")]
         file: String,
@@ -63,6 +67,7 @@ pub enum Command {
     ///
     /// Create Jira issues for security findings.
     /// This operation creates a case in Datadog and a Jira issue linked to that case for bidirectional sync between Datadog and Jira. To configure the Jira integration, see [Bidirectional ticket syncing with Jira](https://docs.datadoghq.com/security/ticketing_integrations/#bidirectional-ticket-syncing-with-jira). You can create up to 50 Jira issues per request and associate up to 100 security findings per Jira issue. Security findings that are already attached to another Jira issue will be detached from their previous Jira issue and attached to the newly created Jira issue.
+    /// Each entry sets `relationships.integration_template`, `relationships.project`, or both. With a template, the Jira issue is created from the template, otherwise from the project's default Jira integration template. A request with an entry that sets neither fails with a `400` error. An entry whose template doesn't exist or was deleted fails with a `404` error, and an entry whose template is for another integration or isn't a case template fails with a `400` error. The request returns that error only when every entry fails.
     CreateJiraIssues {
         #[arg(long = "file")]
         file: String,
@@ -71,6 +76,7 @@ pub enum Command {
     ///
     /// Create Linear issues for security findings.
     /// This operation creates a case in Datadog and a Linear issue linked to that case for bidirectional sync between Datadog and Linear. You can create up to 50 Linear issues per request and associate up to 100 security findings per Linear issue. Security findings that are already attached to another Linear issue will be detached from their previous Linear issue and attached to the newly created Linear issue.
+    /// Each entry sets `relationships.integration_template`, `relationships.project`, or both. With a template, the Linear issue is created from the template, otherwise from the project's default Linear integration template. A request with an entry that sets neither fails with a `400` error. An entry whose template doesn't exist or was deleted fails with a `404` error, and an entry whose template is for another integration or isn't a case template fails with a `400` error. The request returns that error only when every entry fails.
     CreateLinearIssues {
         #[arg(long = "file")]
         file: String,
@@ -79,6 +85,7 @@ pub enum Command {
     ///
     /// Create ServiceNow tickets for security findings.
     /// This operation creates a case in Datadog and a ServiceNow ticket linked to that case for bidirectional sync between Datadog and ServiceNow. You can create up to 50 ServiceNow tickets per request and associate up to 100 security findings per ServiceNow ticket. Security findings that are already attached to another ServiceNow ticket will be detached from their previous ServiceNow ticket and attached to the newly created ServiceNow ticket.
+    /// Each entry sets `relationships.integration_template`, `relationships.project`, or both. With a template, the ServiceNow ticket is created from the template, otherwise from the project's default ServiceNow integration template. A request with an entry that sets neither fails with a `400` error. An entry whose template doesn't exist or was deleted fails with a `404` error, and an entry whose template is for another integration or isn't a case template fails with a `400` error. The request returns that error only when every entry fails.
     CreateServicenowTickets {
         #[arg(long = "file")]
         file: String,
@@ -154,7 +161,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
 /// Attach security findings to a case
 ///
 /// Attach security findings to a case.
-/// Identify the existing Case Management case with the `case_id` path parameter, using the case `id` or `key` that `SearchCases` or `CreateCases` returns. To open a new case for security findings, use `CreateCases` instead.
+/// Identify the existing Work Management case with the `case_id` path parameter, using the case `id` or `key` that `SearchCases` or `CreateCases` returns. To open a new case for security findings, use `CreateCases` instead.
 /// You can attach up to 100 security findings per case. Security findings that are already attached to another case will be detached from their previous case and attached to the specified case.
 pub async fn attach_case(cfg: &Config, case_id: String, file: &str) -> Result<()> {
     let body: AttachCaseRequest = util::read_json_file(file)?;
@@ -170,6 +177,7 @@ pub async fn attach_case(cfg: &Config, case_id: String, file: &str) -> Result<()
 ///
 /// Attach security findings to a Jira issue by providing the Jira issue URL.
 /// You can attach up to 100 security findings per Jira issue. If the Jira issue is not linked to any case, this operation will create a case for the security findings and link the Jira issue to the newly created case. To configure the Jira integration, see [Bidirectional ticket syncing with Jira](https://docs.datadoghq.com/security/ticketing_integrations/#bidirectional-ticket-syncing-with-jira). Security findings that are already attached to another Jira issue will be detached from their previous Jira issue and attached to the specified Jira issue.
+/// Set `relationships.integration_template`, `relationships.project`, or both. A request that sets neither fails with a `400` error. A template that doesn't exist or was deleted fails the request with a `404` error, and a template that is for another integration, isn't a case template, or whose Jira space doesn't hold the ticket fails it with a `400` error.
 pub async fn attach_jira_issue(cfg: &Config, file: &str) -> Result<()> {
     let body: AttachJiraIssueRequest = util::read_json_file(file)?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
@@ -184,6 +192,7 @@ pub async fn attach_jira_issue(cfg: &Config, file: &str) -> Result<()> {
 ///
 /// Attach security findings to a Linear issue by providing the Linear issue URL.
 /// You can attach up to 100 security findings per Linear issue. If the Linear issue is not linked to any case, this operation will create a case for the security findings and link the Linear issue to the newly created case. Security findings that are already attached to another Linear issue will be detached from their previous Linear issue and attached to the specified Linear issue.
+/// Set `relationships.integration_template`, `relationships.project`, or both. A request that sets neither fails with a `400` error. A template that doesn't exist or was deleted fails the request with a `404` error, and a template that is for another integration, isn't a case template, or whose Linear team doesn't hold the ticket fails it with a `400` error.
 pub async fn attach_linear_issue(cfg: &Config, file: &str) -> Result<()> {
     let body: AttachLinearIssueRequest = util::read_json_file(file)?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
@@ -198,6 +207,7 @@ pub async fn attach_linear_issue(cfg: &Config, file: &str) -> Result<()> {
 ///
 /// Attach security findings to a ServiceNow ticket by providing the ServiceNow ticket URL.
 /// You can attach up to 100 security findings per ServiceNow ticket. If the ServiceNow ticket is not linked to any case, this operation will create a case for the security findings and link the ServiceNow ticket to the newly created case. Security findings that are already attached to another ServiceNow ticket will be detached from their previous ServiceNow ticket and attached to the specified ServiceNow ticket.
+/// Set `relationships.integration_template`, `relationships.project`, or both. A request that sets neither fails with a `400` error. A template that doesn't exist or was deleted fails the request with a `404` error, and a template that is for another integration, isn't a case template, or whose ServiceNow instance doesn't hold the ticket fails it with a `400` error.
 pub async fn attach_servicenow_ticket(cfg: &Config, file: &str) -> Result<()> {
     let body: AttachServiceNowTicketRequest = util::read_json_file(file)?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
@@ -213,6 +223,7 @@ pub async fn attach_servicenow_ticket(cfg: &Config, file: &str) -> Result<()> {
 /// Create cases for security findings.
 /// To add security findings to a case that already exists, use `AttachCase` instead.
 /// You can create up to 50 cases per request and associate up to 100 security findings per case. Security findings that are already attached to another case will be detached from their previous case and attached to the newly created case.
+/// An entry that doesn't set `relationships.project` creates its case in the Security Findings project (`SECFIND`), which Datadog creates on first use.
 pub async fn create_cases(cfg: &Config, file: &str) -> Result<()> {
     let body: CreateCaseRequestArray = util::read_json_file(file)?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
@@ -233,6 +244,7 @@ pub async fn create_cases(cfg: &Config, file: &str) -> Result<()> {
 ///
 /// Create Jira issues for security findings.
 /// This operation creates a case in Datadog and a Jira issue linked to that case for bidirectional sync between Datadog and Jira. To configure the Jira integration, see [Bidirectional ticket syncing with Jira](https://docs.datadoghq.com/security/ticketing_integrations/#bidirectional-ticket-syncing-with-jira). You can create up to 50 Jira issues per request and associate up to 100 security findings per Jira issue. Security findings that are already attached to another Jira issue will be detached from their previous Jira issue and attached to the newly created Jira issue.
+/// Each entry sets `relationships.integration_template`, `relationships.project`, or both. With a template, the Jira issue is created from the template, otherwise from the project's default Jira integration template. A request with an entry that sets neither fails with a `400` error. An entry whose template doesn't exist or was deleted fails with a `404` error, and an entry whose template is for another integration or isn't a case template fails with a `400` error. The request returns that error only when every entry fails.
 pub async fn create_jira_issues(cfg: &Config, file: &str) -> Result<()> {
     let body: CreateJiraIssueRequestArray = util::read_json_file(file)?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
@@ -253,6 +265,7 @@ pub async fn create_jira_issues(cfg: &Config, file: &str) -> Result<()> {
 ///
 /// Create Linear issues for security findings.
 /// This operation creates a case in Datadog and a Linear issue linked to that case for bidirectional sync between Datadog and Linear. You can create up to 50 Linear issues per request and associate up to 100 security findings per Linear issue. Security findings that are already attached to another Linear issue will be detached from their previous Linear issue and attached to the newly created Linear issue.
+/// Each entry sets `relationships.integration_template`, `relationships.project`, or both. With a template, the Linear issue is created from the template, otherwise from the project's default Linear integration template. A request with an entry that sets neither fails with a `400` error. An entry whose template doesn't exist or was deleted fails with a `404` error, and an entry whose template is for another integration or isn't a case template fails with a `400` error. The request returns that error only when every entry fails.
 pub async fn create_linear_issues(cfg: &Config, file: &str) -> Result<()> {
     let body: CreateLinearIssueRequestArray = util::read_json_file(file)?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);
@@ -273,6 +286,7 @@ pub async fn create_linear_issues(cfg: &Config, file: &str) -> Result<()> {
 ///
 /// Create ServiceNow tickets for security findings.
 /// This operation creates a case in Datadog and a ServiceNow ticket linked to that case for bidirectional sync between Datadog and ServiceNow. You can create up to 50 ServiceNow tickets per request and associate up to 100 security findings per ServiceNow ticket. Security findings that are already attached to another ServiceNow ticket will be detached from their previous ServiceNow ticket and attached to the newly created ServiceNow ticket.
+/// Each entry sets `relationships.integration_template`, `relationships.project`, or both. With a template, the ServiceNow ticket is created from the template, otherwise from the project's default ServiceNow integration template. A request with an entry that sets neither fails with a `400` error. An entry whose template doesn't exist or was deleted fails with a `404` error, and an entry whose template is for another integration or isn't a case template fails with a `400` error. The request returns that error only when every entry fails.
 pub async fn create_servicenow_tickets(cfg: &Config, file: &str) -> Result<()> {
     let body: CreateServiceNowTicketRequestArray = util::read_json_file(file)?;
     let api = crate::make_api!(SecurityMonitoringAPI, cfg);

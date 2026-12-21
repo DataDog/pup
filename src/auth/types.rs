@@ -195,6 +195,7 @@ pub fn default_scopes() -> Vec<&'static str> {
         // BITS
         "bits_investigations_read",
         "bits_investigations_write",
+        "bits_security_analyst_config_write",
         // Bits CLI
         "assistant_access",
         // Cases

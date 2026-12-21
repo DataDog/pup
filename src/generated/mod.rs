@@ -10,6 +10,7 @@ pub mod datastores;
 pub mod domain_allowlist;
 pub mod downtime;
 pub mod error_tracking;
+pub mod logs_archive_searches;
 #[cfg(test)]
 pub mod permissions;
 pub mod rum;
@@ -42,6 +43,11 @@ pub enum GeneratedCommand {
         #[command(subcommand)]
         action: domain_allowlist::Command,
     },
+    /// Manage logs_archive_searches resources
+    LogsArchiveSearches {
+        #[command(subcommand)]
+        action: logs_archive_searches::Command,
+    },
     /// Manage sensitive_data_scanner resources
     SensitiveDataScanner {
         #[command(subcommand)]
@@ -54,6 +60,9 @@ pub async fn run(cfg: &Config, command: GeneratedCommand) -> Result<()> {
         GeneratedCommand::Action { action } => action::run(cfg, action).await,
         GeneratedCommand::Datastores { action } => datastores::run(cfg, action).await,
         GeneratedCommand::DomainAllowlist { action } => domain_allowlist::run(cfg, action).await,
+        GeneratedCommand::LogsArchiveSearches { action } => {
+            logs_archive_searches::run(cfg, action).await
+        }
         GeneratedCommand::SensitiveDataScanner { action } => {
             sensitive_data_scanner::run(cfg, action).await
         }

@@ -40,6 +40,9 @@ error-tracking.issues.get
 error-tracking.issues.unassign
 error-tracking.issues.update-state
 error-tracking/issues
+logs-archive-searches
+logs-archive-searches.get
+logs-archive-searches.list
 rum
 rum.exclusion-filters.create
 rum.exclusion-filters.delete

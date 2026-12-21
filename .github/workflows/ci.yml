@@ -26,6 +26,17 @@ env:
   # missing push run cannot be masked as a passing required check.
   IS_GENERATED_PR: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'datadog-api-spec/generated/')) && 'true' || 'false' }}
 
+# Cargo dependency caching invariants (GitHub Actions 10 GB per-repo cache limit):
+# - Each Rust job owns a distinct cache namespace (`cargo-v2-<job>-*`) so
+#   different target triples and feature sets never collide or thrash one entry.
+# - Every run restores from its job's namespace and falls back via restore-keys
+#   to the newest entry in that namespace when Cargo.lock changes.
+# - Only pushes to `main` save caches (including failed runs, excluding canceled
+#   runs). PR and generated branches never save caches, preventing bursts of
+#   branches from exceeding 10 GB and evicting `main`'s warm caches.
+# - Before saving, each job prunes incremental state, llvm-cov outputs, and
+#   workspace/test binaries so each entry stays ~1-2 GB (5 Rust jobs < 10 GB).
+#   `pkg/` and `lcov.info` live outside `target/` and are excluded by path.
 jobs:
   check-test-coverage:
     name: Check, Test & Coverage
@@ -46,24 +57,86 @@ jobs:
           poll_interval="${POLL_INTERVAL:-30}"
           grace_polls="${GRACE_POLLS:-2}"
           max_polls="${MAX_POLLS:-120}"
+          api_retries="${API_RETRIES:-3}"
+          api_retry_delay="${API_RETRY_DELAY:-2}"
           missing_polls=0
+          err_file="$(mktemp)"
+          trap 'rm -f "$err_file"' EXIT
+
+          # Retry transient GitHub API errors (5xx, timeouts, network glitches) with
+          # bounded backoff; callers treat exhausted retries as "poll again" rather
+          # than failing the check or incrementing missing_polls.
+          gh_api_with_retry() {
+            local attempt=1
+            local delay="$api_retry_delay"
+            local out rc
+            while (( attempt <= api_retries )); do
+              if out=$(gh api "$@" 2>"$err_file"); then
+                printf '%s\n' "$out"
+                return 0
+              else
+                rc=$?
+              fi
+              echo "::warning::gh api failed (attempt ${attempt}/${api_retries}, exit ${rc}): $(tr '\n' ' ' < "$err_file")" >&2
+              if (( attempt < api_retries )); then
+                sleep "$delay"
+                delay=$((delay * 2))
+              fi
+              attempt=$((attempt + 1))
+            done
+            return 1
+          }
 
           for ((poll = 0; poll <= max_polls; poll++)); do
-            run_info=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+            if ! runs_json=$(gh_api_with_retry -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
               -f head_sha="${HEAD_SHA}" \
               -f event="push" \
               -f branch="${HEAD_REF}" \
-              -f per_page=100 \
-              | jq -r --arg branch "$HEAD_REF" '[.workflow_runs[] | select(.head_branch == $branch)] | sort_by(.id) | last | if . then "\(.id) \(.run_attempt // 1) \(.status // "")" else "" end')
+              -f per_page=100); then
+              if (( poll >= max_polls )); then
+                echo "::error::Timed out waiting for push CI job '${JOB_NAME}' (GitHub API unavailable)"
+                exit 1
+              fi
+              echo "::warning::Transient GitHub API error querying workflow runs (poll ${poll}/${max_polls}); retrying next poll..."
+              sleep "$poll_interval"
+              continue
+            fi
+            if ! run_info=$(printf '%s\n' "$runs_json" \
+              | jq -r --arg branch "$HEAD_REF" '[.workflow_runs[] | select(.head_branch == $branch)] | sort_by(.id) | last | if . then "\(.id) \(.run_attempt // 1) \(.status // "")" else "" end'); then
+              if (( poll >= max_polls )); then
+                echo "::error::Timed out waiting for push CI job '${JOB_NAME}' (invalid workflow runs response)"
+                exit 1
+              fi
+              echo "::warning::Invalid workflow runs JSON response (poll ${poll}/${max_polls}); retrying next poll..."
+              sleep "$poll_interval"
+              continue
+            fi
             read -r run_id run_attempt run_status <<< "$run_info"
             job_attempt=""
             status=""
             conclusion=""
             if [[ -n "$run_id" ]]; then
-              job_state=$(gh api --paginate -X GET "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" \
+              if ! jobs_json=$(gh_api_with_retry --paginate -X GET "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" \
                 -f filter=all \
-                -f per_page=100 \
-                | jq -rs --arg name "$JOB_NAME" '[.[].jobs[] | select(.name == $name)] | sort_by(.run_attempt // 0, .id) | last | if . then "\(.run_attempt // 1) \(.status) \(.conclusion // "")" else "" end')
+                -f per_page=100); then
+                if (( poll >= max_polls )); then
+                  echo "::error::Timed out waiting for push CI job '${JOB_NAME}' (GitHub API unavailable for run ${run_id})"
+                  exit 1
+                fi
+                echo "::warning::Transient GitHub API error querying jobs for run ${run_id} (poll ${poll}/${max_polls}); retrying next poll..."
+                sleep "$poll_interval"
+                continue
+              fi
+              if ! job_state=$(printf '%s\n' "$jobs_json" \
+                | jq -rs --arg name "$JOB_NAME" '[.[].jobs[] | select(.name == $name)] | sort_by(.run_attempt // 0, .id) | last | if . then "\(.run_attempt // 1) \(.status) \(.conclusion // "")" else "" end'); then
+                if (( poll >= max_polls )); then
+                  echo "::error::Timed out waiting for push CI job '${JOB_NAME}' (invalid jobs response for run ${run_id})"
+                  exit 1
+                fi
+                echo "::warning::Invalid jobs JSON response for run ${run_id} (poll ${poll}/${max_polls}); retrying next poll..."
+                sleep "$poll_interval"
+                continue
+              fi
               read -r job_attempt status conclusion <<< "$job_state"
             fi
 
@@ -116,16 +189,18 @@ jobs:
           exit 1
       - if: env.IS_GENERATED_PR != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - if: env.IS_GENERATED_PR != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo cache
+        id: cache-cargo
+        if: env.IS_GENERATED_PR != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-ubuntu-check-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-ubuntu-check-
+          key: cargo-v2-check-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-v2-check-
       - name: Cache cargo-llvm-cov
         id: cache-llvm-cov
         if: env.IS_GENERATED_PR != 'true'
@@ -159,6 +234,48 @@ jobs:
         with:
           name: coverage-report
           path: lcov.info
+      - name: Prune Cargo cache
+        id: prune-cargo
+        if: ${{ !cancelled() && (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-cargo.outputs.cache-primary-key != '' && steps.cache-cargo.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rm -rf target/doc target/tmp
+          if [[ -d target ]]; then
+            find target -maxdepth 3 -type f \( -name '*.profraw' -o -name '*.profdata' \) -delete
+          fi
+          for dir in target/debug target/release target/*/debug target/*/release; do
+            [[ -d "$dir" ]] || continue
+            rm -rf \
+              "$dir"/incremental \
+              "$dir"/examples \
+              "$dir"/pup "$dir"/pup.* "$dir"/pup_wasm "$dir"/pup_wasm.* "$dir"/libpup_wasm.* \
+              "$dir"/deps/pup-* "$dir"/deps/pup_wasm-* "$dir"/deps/libpup_wasm-* \
+              "$dir"/.fingerprint/pup-* \
+              "$dir"/build/pup "$dir"/build/pup-*
+            if [[ -d "$dir/deps" ]]; then
+              test_bins=()
+              for test_file in tests/*.rs; do
+                stem="${test_file#tests/}"
+                stem="${stem%.rs}"
+                test_bins+=("$dir"/deps/"${stem}"-*)
+              done
+              if (( ${#test_bins[@]} > 0 )); then
+                rm -rf "${test_bins[@]}"
+              fi
+            fi
+          done
+          du -sh target 2>/dev/null || true
+      - name: Save Cargo cache
+        if: ${{ !cancelled() && (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-cargo.outputs.cache-primary-key != '' && steps.cache-cargo.outputs.cache-hit != 'true' && steps.prune-cargo.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cache-cargo.outputs.cache-primary-key }}
 
   # Generated client-bump branches only change platform-independent API client code,
   # which the host build above already compiles. They skip the cross-compile jobs;
@@ -176,16 +293,18 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo cache
+        id: cache-cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-ubuntu-cross-linux-musl-${{ env.BUILD_DIR }}-${{ hashFiles('**/Cargo.lock') }}
+          key: cargo-v2-cross-linux-musl-${{ env.BUILD_DIR }}-${{ hashFiles('**/Cargo.lock') }}
           # Release PRs fall back to main's debug cache for the registry and git deps.
-          restore-keys: cargo-ubuntu-cross-linux-musl-debug-
+          restore-keys: cargo-v2-cross-linux-musl-debug-
       - uses: ./.github/actions/install-musl-toolchain
       - name: Build x86_64 musl
         run: cargo build $BUILD_FLAGS --target x86_64-unknown-linux-musl --features vendored-openssl
@@ -241,6 +360,48 @@ jobs:
         run: |
           ls -lh target/x86_64-unknown-linux-musl/$BUILD_DIR/pup
           ls -lh target/aarch64-unknown-linux-musl/$BUILD_DIR/pup
+      - name: Prune Cargo cache
+        id: prune-cargo
+        if: ${{ !cancelled() && (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-cargo.outputs.cache-primary-key != '' && steps.cache-cargo.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rm -rf target/doc target/tmp
+          if [[ -d target ]]; then
+            find target -maxdepth 3 -type f \( -name '*.profraw' -o -name '*.profdata' \) -delete
+          fi
+          for dir in target/debug target/release target/*/debug target/*/release; do
+            [[ -d "$dir" ]] || continue
+            rm -rf \
+              "$dir"/incremental \
+              "$dir"/examples \
+              "$dir"/pup "$dir"/pup.* "$dir"/pup_wasm "$dir"/pup_wasm.* "$dir"/libpup_wasm.* \
+              "$dir"/deps/pup-* "$dir"/deps/pup_wasm-* "$dir"/deps/libpup_wasm-* \
+              "$dir"/.fingerprint/pup-* \
+              "$dir"/build/pup "$dir"/build/pup-*
+            if [[ -d "$dir/deps" ]]; then
+              test_bins=()
+              for test_file in tests/*.rs; do
+                stem="${test_file#tests/}"
+                stem="${stem%.rs}"
+                test_bins+=("$dir"/deps/"${stem}"-*)
+              done
+              if (( ${#test_bins[@]} > 0 )); then
+                rm -rf "${test_bins[@]}"
+              fi
+            fi
+          done
+          du -sh target 2>/dev/null || true
+      - name: Save Cargo cache
+        if: ${{ !cancelled() && (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-cargo.outputs.cache-primary-key != '' && steps.cache-cargo.outputs.cache-hit != 'true' && steps.prune-cargo.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cache-cargo.outputs.cache-primary-key }}
 
   cross-compile-macos:
     name: Cross Compile (macOS)
@@ -248,16 +409,18 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo cache
+        id: cache-cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-cross-macos-${{ env.BUILD_DIR }}-${{ hashFiles('**/Cargo.lock') }}
+          key: cargo-v2-cross-macos-${{ env.BUILD_DIR }}-${{ hashFiles('**/Cargo.lock') }}
           # Release PRs fall back to main's debug cache for the registry and git deps.
-          restore-keys: cargo-cross-macos-debug-
+          restore-keys: cargo-v2-cross-macos-debug-
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal
@@ -285,6 +448,48 @@ jobs:
             echo "${target}:"
             ls -lh "target/${target}/${BUILD_DIR}/pup"
           done
+      - name: Prune Cargo cache
+        id: prune-cargo
+        if: ${{ !cancelled() && (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-cargo.outputs.cache-primary-key != '' && steps.cache-cargo.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rm -rf target/doc target/tmp
+          if [[ -d target ]]; then
+            find target -maxdepth 3 -type f \( -name '*.profraw' -o -name '*.profdata' \) -delete
+          fi
+          for dir in target/debug target/release target/*/debug target/*/release; do
+            [[ -d "$dir" ]] || continue
+            rm -rf \
+              "$dir"/incremental \
+              "$dir"/examples \
+              "$dir"/pup "$dir"/pup.* "$dir"/pup_wasm "$dir"/pup_wasm.* "$dir"/libpup_wasm.* \
+              "$dir"/deps/pup-* "$dir"/deps/pup_wasm-* "$dir"/deps/libpup_wasm-* \
+              "$dir"/.fingerprint/pup-* \
+              "$dir"/build/pup "$dir"/build/pup-*
+            if [[ -d "$dir/deps" ]]; then
+              test_bins=()
+              for test_file in tests/*.rs; do
+                stem="${test_file#tests/}"
+                stem="${stem%.rs}"
+                test_bins+=("$dir"/deps/"${stem}"-*)
+              done
+              if (( ${#test_bins[@]} > 0 )); then
+                rm -rf "${test_bins[@]}"
+              fi
+            fi
+          done
+          du -sh target 2>/dev/null || true
+      - name: Save Cargo cache
+        if: ${{ !cancelled() && (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-cargo.outputs.cache-primary-key != '' && steps.cache-cargo.outputs.cache-hit != 'true' && steps.prune-cargo.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cache-cargo.outputs.cache-primary-key }}
 
   cross-compile-windows:
     name: Cross Compile (Windows)
@@ -295,16 +500,18 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo cache
+        id: cache-cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-windows-${{ env.BUILD_DIR }}-${{ hashFiles('**/Cargo.lock') }}
+          key: cargo-v2-cross-windows-${{ env.BUILD_DIR }}-${{ hashFiles('**/Cargo.lock') }}
           # Release PRs fall back to main's debug cache, which also warms the test build.
-          restore-keys: cargo-windows-debug-
+          restore-keys: cargo-v2-cross-windows-debug-
       - name: Enable long paths
         run: git config --global core.longpaths true
       - name: Install NASM
@@ -323,6 +530,48 @@ jobs:
         run: cargo test --verbose -- --test-threads=1
       - name: Report binary size
         run: ls -lh "target/${BUILD_DIR}/pup.exe"
+      - name: Prune Cargo cache
+        id: prune-cargo
+        if: ${{ !cancelled() && (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-cargo.outputs.cache-primary-key != '' && steps.cache-cargo.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rm -rf target/doc target/tmp
+          if [[ -d target ]]; then
+            find target -maxdepth 3 -type f \( -name '*.profraw' -o -name '*.profdata' \) -delete
+          fi
+          for dir in target/debug target/release target/*/debug target/*/release; do
+            [[ -d "$dir" ]] || continue
+            rm -rf \
+              "$dir"/incremental \
+              "$dir"/examples \
+              "$dir"/pup "$dir"/pup.* "$dir"/pup_wasm "$dir"/pup_wasm.* "$dir"/libpup_wasm.* \
+              "$dir"/deps/pup-* "$dir"/deps/pup_wasm-* "$dir"/deps/libpup_wasm-* \
+              "$dir"/.fingerprint/pup-* \
+              "$dir"/build/pup "$dir"/build/pup-*
+            if [[ -d "$dir/deps" ]]; then
+              test_bins=()
+              for test_file in tests/*.rs; do
+                stem="${test_file#tests/}"
+                stem="${stem%.rs}"
+                test_bins+=("$dir"/deps/"${stem}"-*)
+              done
+              if (( ${#test_bins[@]} > 0 )); then
+                rm -rf "${test_bins[@]}"
+              fi
+            fi
+          done
+          du -sh target 2>/dev/null || true
+      - name: Save Cargo cache
+        if: ${{ !cancelled() && (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-cargo.outputs.cache-primary-key != '' && steps.cache-cargo.outputs.cache-hit != 'true' && steps.prune-cargo.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cache-cargo.outputs.cache-primary-key }}
 
   npm-packaging:
     name: npm Packaging
@@ -355,24 +604,86 @@ jobs:
           poll_interval="${POLL_INTERVAL:-30}"
           grace_polls="${GRACE_POLLS:-2}"
           max_polls="${MAX_POLLS:-120}"
+          api_retries="${API_RETRIES:-3}"
+          api_retry_delay="${API_RETRY_DELAY:-2}"
           missing_polls=0
+          err_file="$(mktemp)"
+          trap 'rm -f "$err_file"' EXIT
+
+          # Retry transient GitHub API errors (5xx, timeouts, network glitches) with
+          # bounded backoff; callers treat exhausted retries as "poll again" rather
+          # than failing the check or incrementing missing_polls.
+          gh_api_with_retry() {
+            local attempt=1
+            local delay="$api_retry_delay"
+            local out rc
+            while (( attempt <= api_retries )); do
+              if out=$(gh api "$@" 2>"$err_file"); then
+                printf '%s\n' "$out"
+                return 0
+              else
+                rc=$?
+              fi
+              echo "::warning::gh api failed (attempt ${attempt}/${api_retries}, exit ${rc}): $(tr '\n' ' ' < "$err_file")" >&2
+              if (( attempt < api_retries )); then
+                sleep "$delay"
+                delay=$((delay * 2))
+              fi
+              attempt=$((attempt + 1))
+            done
+            return 1
+          }
 
           for ((poll = 0; poll <= max_polls; poll++)); do
-            run_info=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+            if ! runs_json=$(gh_api_with_retry -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
               -f head_sha="${HEAD_SHA}" \
               -f event="push" \
               -f branch="${HEAD_REF}" \
-              -f per_page=100 \
-              | jq -r --arg branch "$HEAD_REF" '[.workflow_runs[] | select(.head_branch == $branch)] | sort_by(.id) | last | if . then "\(.id) \(.run_attempt // 1) \(.status // "")" else "" end')
+              -f per_page=100); then
+              if (( poll >= max_polls )); then
+                echo "::error::Timed out waiting for push CI job '${JOB_NAME}' (GitHub API unavailable)"
+                exit 1
+              fi
+              echo "::warning::Transient GitHub API error querying workflow runs (poll ${poll}/${max_polls}); retrying next poll..."
+              sleep "$poll_interval"
+              continue
+            fi
+            if ! run_info=$(printf '%s\n' "$runs_json" \
+              | jq -r --arg branch "$HEAD_REF" '[.workflow_runs[] | select(.head_branch == $branch)] | sort_by(.id) | last | if . then "\(.id) \(.run_attempt // 1) \(.status // "")" else "" end'); then
+              if (( poll >= max_polls )); then
+                echo "::error::Timed out waiting for push CI job '${JOB_NAME}' (invalid workflow runs response)"
+                exit 1
+              fi
+              echo "::warning::Invalid workflow runs JSON response (poll ${poll}/${max_polls}); retrying next poll..."
+              sleep "$poll_interval"
+              continue
+            fi
             read -r run_id run_attempt run_status <<< "$run_info"
             job_attempt=""
             status=""
             conclusion=""
             if [[ -n "$run_id" ]]; then
-              job_state=$(gh api --paginate -X GET "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" \
+              if ! jobs_json=$(gh_api_with_retry --paginate -X GET "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" \
                 -f filter=all \
-                -f per_page=100 \
-                | jq -rs --arg name "$JOB_NAME" '[.[].jobs[] | select(.name == $name)] | sort_by(.run_attempt // 0, .id) | last | if . then "\(.run_attempt // 1) \(.status) \(.conclusion // "")" else "" end')
+                -f per_page=100); then
+                if (( poll >= max_polls )); then
+                  echo "::error::Timed out waiting for push CI job '${JOB_NAME}' (GitHub API unavailable for run ${run_id})"
+                  exit 1
+                fi
+                echo "::warning::Transient GitHub API error querying jobs for run ${run_id} (poll ${poll}/${max_polls}); retrying next poll..."
+                sleep "$poll_interval"
+                continue
+              fi
+              if ! job_state=$(printf '%s\n' "$jobs_json" \
+                | jq -rs --arg name "$JOB_NAME" '[.[].jobs[] | select(.name == $name)] | sort_by(.run_attempt // 0, .id) | last | if . then "\(.run_attempt // 1) \(.status) \(.conclusion // "")" else "" end'); then
+                if (( poll >= max_polls )); then
+                  echo "::error::Timed out waiting for push CI job '${JOB_NAME}' (invalid jobs response for run ${run_id})"
+                  exit 1
+                fi
+                echo "::warning::Invalid jobs JSON response for run ${run_id} (poll ${poll}/${max_polls}); retrying next poll..."
+                sleep "$poll_interval"
+                continue
+              fi
               read -r job_attempt status conclusion <<< "$job_state"
             fi
 
@@ -425,16 +736,18 @@ jobs:
           exit 1
       - if: env.IS_GENERATED_PR != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - if: env.IS_GENERATED_PR != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo cache
+        id: cache-cargo
+        if: env.IS_GENERATED_PR != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-ubuntu-wasm-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: cargo-ubuntu-wasm-
+          key: cargo-v2-wasm-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: cargo-v2-wasm-
       - name: Install Rust
         if: env.IS_GENERATED_PR != 'true'
         run: |
@@ -476,6 +789,48 @@ jobs:
           ls -lh target/wasm32-wasip2/release/pup.wasm
           echo "Browser WASM:"
           ls -lh pkg/pup_wasm_bg.wasm
+      - name: Prune Cargo cache
+        id: prune-cargo
+        if: ${{ !cancelled() && (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-cargo.outputs.cache-primary-key != '' && steps.cache-cargo.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rm -rf target/doc target/tmp
+          if [[ -d target ]]; then
+            find target -maxdepth 3 -type f \( -name '*.profraw' -o -name '*.profdata' \) -delete
+          fi
+          for dir in target/debug target/release target/*/debug target/*/release; do
+            [[ -d "$dir" ]] || continue
+            rm -rf \
+              "$dir"/incremental \
+              "$dir"/examples \
+              "$dir"/pup "$dir"/pup.* "$dir"/pup_wasm "$dir"/pup_wasm.* "$dir"/libpup_wasm.* \
+              "$dir"/deps/pup-* "$dir"/deps/pup_wasm-* "$dir"/deps/libpup_wasm-* \
+              "$dir"/.fingerprint/pup-* \
+              "$dir"/build/pup "$dir"/build/pup-*
+            if [[ -d "$dir/deps" ]]; then
+              test_bins=()
+              for test_file in tests/*.rs; do
+                stem="${test_file#tests/}"
+                stem="${stem%.rs}"
+                test_bins+=("$dir"/deps/"${stem}"-*)
+              done
+              if (( ${#test_bins[@]} > 0 )); then
+                rm -rf "${test_bins[@]}"
+              fi
+            fi
+          done
+          du -sh target 2>/dev/null || true
+      - name: Save Cargo cache
+        if: ${{ !cancelled() && (success() || failure()) && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache-cargo.outputs.cache-primary-key != '' && steps.cache-cargo.outputs.cache-hit != 'true' && steps.prune-cargo.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cache-cargo.outputs.cache-primary-key }}
 
   # Dependabot misses most RustSec advisories for Cargo; audit the lockfile directly.
   audit:

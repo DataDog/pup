@@ -294,7 +294,7 @@ which can break those commands.
 - `security_monitoring_findings_read` - Read security findings
 - `security_pipelines_read` - Read security findings automation rules
 - `security_pipelines_write` - Create/update/delete security findings automation rules
-- `bits_security_analyst_config_write` - Create/update/delete Bits AI Security Analyst knowledge and skills
+- `bits_security_analyst_config_write` - Edit Bits AI Security Analyst settings
 
 ### RUM
 - `rum_apps_read` - Read RUM applications

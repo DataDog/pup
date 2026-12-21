@@ -306,11 +306,13 @@ type AuthStatusInput = Static<typeof AuthStatusParams>;
 
 export default function ddPupExtension(pi: ExtensionAPI) {
 	let lastAuthSummary = "unknown";
+	let startupAuthController: AbortController | undefined;
 
 	// ---- helpers --------------------------------------------------------------
 
-	async function refreshAuthWidget(ctx?: ExtensionContext) {
-		const r = await runPup(pi, ["auth", "status"], { timeoutMs: 8_000 });
+	async function refreshAuthWidget(ctx?: ExtensionContext, signal?: AbortSignal) {
+		const r = await runPup(pi, ["auth", "status"], { timeoutMs: 8_000, signal });
+		if (signal?.aborted) return;
 		if (r.code !== 0) {
 			lastAuthSummary = "unauthenticated";
 		} else {
@@ -575,16 +577,39 @@ export default function ddPupExtension(pi: ExtensionAPI) {
 
 	// ---- lifecycle ------------------------------------------------------------
 
-	pi.on("session_start", async (_event, ctx) => {
-		// Verify pup is installed
-		const probe = await runPup(pi, ["--version"], { timeoutMs: 5_000 });
-		if (probe.code !== 0) {
-			ctx.ui.setStatus(
-				"dd-pup",
-				`pup: NOT FOUND (install: brew tap datadog-labs/pack && brew install pup)`,
-			);
-			return;
-		}
-		await refreshAuthWidget(ctx);
+	pi.on("session_start", (_event, ctx) => {
+		startupAuthController?.abort();
+		startupAuthController = undefined;
+		if (!ctx.hasUI) return;
+
+		// Tools resolve auth themselves; this display-only check must not block startup.
+		const controller = new AbortController();
+		startupAuthController = controller;
+		ctx.ui.setStatus("dd-pup", "pup: checking auth…");
+		void (async () => {
+			const probe = await runPup(pi, ["--version"], {
+				timeoutMs: 5_000,
+				signal: controller.signal,
+			});
+			if (controller.signal.aborted) return;
+			if (probe.code !== 0) {
+				ctx.ui.setStatus(
+					"dd-pup",
+					`pup: NOT FOUND (install: brew tap datadog-labs/pack && brew install pup)`,
+				);
+				return;
+			}
+			await refreshAuthWidget(ctx, controller.signal);
+		})().catch(() => {
+			if (!controller.signal.aborted) {
+				ctx.ui.setStatus("dd-pup", "pup: auth check unavailable (use /pup-auth)");
+			}
+		});
+	});
+
+	pi.on("session_shutdown", () => {
+		// Cancel child processes and prevent callbacks from using a stale UI.
+		startupAuthController?.abort();
+		startupAuthController = undefined;
 	});
 }

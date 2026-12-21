@@ -45,11 +45,29 @@ the extension transparently runs `pup auth refresh` once and retries.
 
 ## Status widget
 
+The installation/authentication check runs in the background so it does not block
+Pi startup. The footer briefly shows `pup: checking auth…`, then the Datadog site
+and token expiry. Pending startup checks are cancelled on shutdown or reload.
+Sessions without a UI skip this display-only check; tool authentication and
+401/403 recovery are unchanged.
+
 A footer line shows the Datadog site and token expiry, e.g.
 
 ```
 pup: ✓ datadoghq.com (exp 2026-05-12 16:06:02)
 ```
+
+## Tests
+
+With Node.js 22.18 or later, from the repository root:
+
+```bash
+npm ci --prefix skills/extensions/dd-pup-pi --ignore-scripts
+npm test --prefix skills/extensions/dd-pup-pi
+```
+
+Tests mock `pi.exec` and do not run pup or access Datadog credentials/services.
+TypeBox is a development dependency for tests; Pi supplies it at runtime.
 
 ## Design notes
 

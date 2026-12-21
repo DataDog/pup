@@ -1216,6 +1216,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_openai_stream_sends_summary_when_session_has_no_reply() {
+        let _lock = lock_env().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let cfg = test_config(&upstream.url());
+        let _create = mock_create(&mut upstream, None).await;
+        let summary_only = serde_json::json!({
+            "id": CHAT,
+            "status": "completed",
+            "summary": "No monitors are alerting.",
+            "conversation": [{"id": "u1", "role": "user", "content": "q"}]
+        });
+        let _get = mock_get(&mut upstream, summary_only.to_string()).await;
+        let server = start_server(cfg, None, Duration::from_secs(5)).await;
+
+        let text = reqwest::Client::new()
+            .post(format!("{}/v1/chat/completions", server.url))
+            .json(&serde_json::json!({
+                "stream": true,
+                "messages": [{"role": "user", "content": "how many monitors alert?"}]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            text.contains(r#""content":"No monitors are alerting.""#),
+            "{text}"
+        );
+        assert!(!text.contains("api_error"), "{text}");
+        assert!(text.trim_end().ends_with("data: [DONE]"));
+        cleanup_env();
+    }
+
+    #[tokio::test]
     async fn test_openai_errors() {
         let _lock = lock_env().await;
         let mut upstream = mockito::Server::new_async().await;

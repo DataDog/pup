@@ -115,8 +115,9 @@ pub enum TurnUpdate {
     Done { deltas: Vec<String>, text: String },
 }
 
-/// Polls at least this many times before trusting a terminal status that
-/// shows no reply to the new message yet (a follow-up may not have started).
+/// Polls at least this many times, counted from when the message stopped being
+/// queued, before trusting a terminal status that shows no reply to it yet (a
+/// follow-up may not have started).
 const MIN_POLLS_BEFORE_EMPTY_DONE: u32 = 3;
 
 /// Tracks the agent's replies to the latest user message across polls and
@@ -131,17 +132,31 @@ pub struct TurnWatcher {
 impl TurnWatcher {
     /// Interprets one `GET .../ai/v3/chat/{chat_id}` response.
     pub fn observe(&mut self, chat: &serde_json::Value) -> Result<TurnUpdate> {
+        let status = chat.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        if status == "error" {
+            anyhow::bail!("Bits Code session failed: {}", error_message(chat));
+        }
+        if latest_user_message_is_queued(chat) {
+            // The message waits for an earlier run, so its turn has not
+            // started; what the session reports now belongs to that run.
+            self.saw_running = false;
+            self.polls = 0;
+            return Ok(TurnUpdate::Pending { deltas: Vec::new() });
+        }
+
         self.polls += 1;
         let replies = turn_replies(chat);
-        let deltas = self.new_text(&replies);
-        let status = chat.get("status").and_then(|v| v.as_str()).unwrap_or("");
-
+        let mut deltas = self.new_text(&replies);
         match status {
-            "error" => anyhow::bail!("Bits Code session failed: {}", error_message(chat)),
             "completed" | "archived" => {
                 let has_reply = replies.iter().any(|(_, text)| !text.trim().is_empty());
                 if has_reply || self.saw_running || self.polls >= MIN_POLLS_BEFORE_EMPTY_DONE {
                     let text = final_text(chat, &replies);
+                    if self.emitted.is_empty() && !text.is_empty() {
+                        // No reply text was reported, so `text` is the summary
+                        // fallback; report it too so streaming callers get it.
+                        deltas.push(text.clone());
+                    }
                     return Ok(TurnUpdate::Done { deltas, text });
                 }
                 Ok(TurnUpdate::Pending { deltas })
@@ -175,6 +190,21 @@ impl TurnWatcher {
         }
         deltas
     }
+}
+
+/// Whether the latest user message is a follow-up still waiting for the
+/// session's active run to finish (`is_queued`).
+fn latest_user_message_is_queued(chat: &serde_json::Value) -> bool {
+    chat.get("conversation")
+        .and_then(|v| v.as_array())
+        .and_then(|messages| {
+            messages
+                .iter()
+                .rfind(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+        })
+        .and_then(|m| m.get("is_queued"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 /// Returns `(id, content)` for each assistant message after the latest user
@@ -347,25 +377,125 @@ mod tests {
             {"id": "u2", "role": "user", "content": "second", "is_queued": true}
         ]);
         assert_eq!(
-            w.observe(&chat("completed", conv.clone())).unwrap(),
+            w.observe(&chat("completed", conv)).unwrap(),
             TurnUpdate::Pending { deltas: vec![] }
         );
+        let promoted = serde_json::json!([
+            {"id": "u1", "role": "user", "content": "first"},
+            {"id": "a1", "role": "assistant", "content": "old answer"},
+            {"id": "u2", "role": "user", "content": "second"}
+        ]);
         assert_eq!(
-            w.observe(&chat("running", conv)).unwrap(),
+            w.observe(&chat("running", promoted.clone())).unwrap(),
             TurnUpdate::Pending { deltas: vec![] }
         );
-        let mut done = chat(
-            "completed",
-            serde_json::json!([{"id": "u2", "role": "user", "content": "second"}]),
+        // No reply text: the summary is the answer, and streaming callers
+        // receive it as a delta.
+        let mut done = chat("completed", promoted);
+        done["summary"] = serde_json::json!("Summary text");
+        assert_eq!(
+            w.observe(&done).unwrap(),
+            TurnUpdate::Done {
+                deltas: vec!["Summary text".into()],
+                text: "Summary text".into()
+            }
         );
+    }
+
+    #[test]
+    fn test_watcher_does_not_repeat_summary_after_streamed_replies() {
+        let mut w = TurnWatcher::default();
+        let running = chat(
+            "running",
+            serde_json::json!([
+                {"id": "u1", "role": "user", "content": "q"},
+                {"id": "a1", "role": "assistant", "content": "Answer"}
+            ]),
+        );
+        w.observe(&running).unwrap();
+        let mut done = running.clone();
+        done["status"] = serde_json::json!("completed");
         done["summary"] = serde_json::json!("Summary text");
         assert_eq!(
             w.observe(&done).unwrap(),
             TurnUpdate::Done {
                 deltas: vec![],
-                text: "Summary text".into()
+                text: "Answer".into()
             }
         );
+    }
+
+    #[test]
+    fn test_watcher_waits_for_queued_follow_up() {
+        let mut w = TurnWatcher::default();
+        let mut queued = serde_json::json!([
+            {"id": "u1", "role": "user", "content": "first"},
+            {"id": "a1", "role": "assistant", "content": "old answer"},
+            {"id": "u2", "role": "user", "content": "second", "is_queued": true}
+        ]);
+        let mut earlier_run_done = chat("completed", queued.clone());
+        earlier_run_done["summary"] = serde_json::json!("Old summary");
+
+        // The earlier run is still going, then finishes before the follow-up
+        // is promoted. Neither may complete the follow-up's turn.
+        assert_eq!(
+            w.observe(&chat("running", queued.clone())).unwrap(),
+            TurnUpdate::Pending { deltas: vec![] }
+        );
+        for _ in 0..=MIN_POLLS_BEFORE_EMPTY_DONE {
+            assert_eq!(
+                w.observe(&earlier_run_done).unwrap(),
+                TurnUpdate::Pending { deltas: vec![] }
+            );
+        }
+
+        // Promoted but not started yet: the grace period starts over.
+        queued[2]
+            .as_object_mut()
+            .unwrap()
+            .remove("is_queued")
+            .unwrap();
+        let mut promoted = chat("completed", queued.clone());
+        promoted["summary"] = serde_json::json!("Old summary");
+        assert_eq!(
+            w.observe(&promoted).unwrap(),
+            TurnUpdate::Pending { deltas: vec![] }
+        );
+
+        queued
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"id": "a2", "role": "assistant", "content": "new answer"}));
+        assert_eq!(
+            w.observe(&chat("completed", queued)).unwrap(),
+            TurnUpdate::Done {
+                deltas: vec!["new answer".into()],
+                text: "new answer".into()
+            }
+        );
+    }
+
+    #[test]
+    fn test_latest_user_message_is_queued() {
+        assert!(!latest_user_message_is_queued(&serde_json::json!({})));
+        let conv = |messages| chat("completed", messages);
+        assert!(!latest_user_message_is_queued(&conv(serde_json::json!([
+            {"role": "user", "content": "q", "is_queued": true},
+            {"role": "user", "content": "later"}
+        ]))));
+        assert!(latest_user_message_is_queued(&conv(serde_json::json!([
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "a"},
+            {"role": "user", "content": "next", "is_queued": true}
+        ]))));
+        // Only `true` counts; other values and non-user messages do not.
+        assert!(!latest_user_message_is_queued(&conv(serde_json::json!([
+            {"role": "user", "content": "q", "is_queued": "yes"}
+        ]))));
+        assert!(!latest_user_message_is_queued(&conv(serde_json::json!([
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "a", "is_queued": true}
+        ]))));
     }
 
     #[test]

@@ -59,6 +59,8 @@ pub async fn ask(
         }
         None => assistant_api::new_conversation_id(),
     };
+    // Printed first so the ID survives Ctrl+C or a failed later turn.
+    eprintln!("{}", continuation_hint(&conversation_id));
 
     if let Some(q) = query {
         send_turn(cfg, &conversation_id, q, stream).await?;
@@ -67,11 +69,15 @@ pub async fn ask(
     if interactive {
         interactive_loop(cfg, &conversation_id, stream).await?;
     }
-
-    eprintln!(
-        "Conversation: {conversation_id} (continue it with: pup bits ask --conversation-id {conversation_id} \"...\")"
-    );
     Ok(())
+}
+
+/// Tells the user how to continue a conversation later.
+#[cfg(not(target_arch = "wasm32"))]
+fn continuation_hint(conversation_id: &str) -> String {
+    format!(
+        "Conversation: {conversation_id} (continue it with: pup bits ask --conversation-id {conversation_id} \"...\")"
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -235,6 +241,14 @@ mod tests {
     #[test]
     fn test_approval_notice_names_action() {
         assert!(approval_notice("Create notebook").contains("\"Create notebook\""));
+    }
+
+    #[test]
+    fn test_continuation_hint_names_resume_command() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        let hint = continuation_hint(id);
+        assert!(hint.starts_with(&format!("Conversation: {id} ")), "{hint}");
+        assert!(hint.contains(&format!("pup bits ask --conversation-id {id} ")));
     }
 
     #[tokio::test]

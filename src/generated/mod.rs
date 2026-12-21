@@ -5,6 +5,7 @@
 #![allow(clippy::too_many_arguments, clippy::large_enum_variant)]
 
 pub mod action;
+pub mod ai_guard;
 pub mod authn_mappings;
 pub mod datastores;
 pub mod domain_allowlist;
@@ -32,6 +33,11 @@ pub enum GeneratedCommand {
         #[command(subcommand)]
         action: action::Command,
     },
+    /// Manage ai_guard resources
+    AiGuard {
+        #[command(subcommand)]
+        action: ai_guard::Command,
+    },
     /// Manage datastores resources
     Datastores {
         #[command(subcommand)]
@@ -52,6 +58,7 @@ pub enum GeneratedCommand {
 pub async fn run(cfg: &Config, command: GeneratedCommand) -> Result<()> {
     match command {
         GeneratedCommand::Action { action } => action::run(cfg, action).await,
+        GeneratedCommand::AiGuard { action } => ai_guard::run(cfg, action).await,
         GeneratedCommand::Datastores { action } => datastores::run(cfg, action).await,
         GeneratedCommand::DomainAllowlist { action } => domain_allowlist::run(cfg, action).await,
         GeneratedCommand::SensitiveDataScanner { action } => {

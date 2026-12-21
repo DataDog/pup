@@ -147,20 +147,9 @@ pub async fn list(
         .await
         .map_err(|e| anyhow::anyhow!("failed to list_rum_operation_strong_links: {:?}", e))?;
     let count = resp.data.len();
-    // API signals beat the full-page guess; next_page is the 0-based --page value.
+    // A full page may mean more results; next_page is the 0-based --page value.
     let next_page = match page_size {
-        Some(n) => {
-            let resp_value = serde_json::to_value(&resp).ok();
-            let seen = page.offset::<u64>()?.saturating_add(count as u64);
-            let total = resp_value
-                .as_ref()
-                .and_then(|v| v.pointer("/meta/total")?.as_u64())
-                .map(|t| seen < t);
-            let more = total.unwrap_or(count >= n as usize);
-            more.then(|| page.api_page::<u64>())
-                .transpose()?
-                .map(|p| p + 1)
-        }
+        Some(n) if count >= n as usize => Some(page.api_page::<u64>()? + 1),
         _ => None,
     };
     let meta = formatter::Metadata {

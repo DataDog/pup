@@ -103,6 +103,66 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["user_access_manage"],
     },
     RequiredPermission {
+        command: "bits-security-analyst global-knowledge get",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_signals_read"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst global-knowledge update",
+        operator: Some(Operator::Or),
+        permissions: &["bits_security_analyst_config_write"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst situational-knowledge create",
+        operator: Some(Operator::Or),
+        permissions: &["bits_security_analyst_config_write"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst situational-knowledge delete",
+        operator: Some(Operator::Or),
+        permissions: &["bits_security_analyst_config_write"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst situational-knowledge get",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_signals_read"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst situational-knowledge list",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_signals_read"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst situational-knowledge update",
+        operator: Some(Operator::Or),
+        permissions: &["bits_security_analyst_config_write"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst skills create",
+        operator: Some(Operator::Or),
+        permissions: &["bits_security_analyst_config_write"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst skills delete",
+        operator: Some(Operator::Or),
+        permissions: &["bits_security_analyst_config_write"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst skills get",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_signals_read"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst skills list",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_signals_read"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst skills update",
+        operator: Some(Operator::Or),
+        permissions: &["bits_security_analyst_config_write"],
+    },
+    RequiredPermission {
         command: "datastores create",
         operator: Some(Operator::Or),
         permissions: &["apps_datastore_manage"],

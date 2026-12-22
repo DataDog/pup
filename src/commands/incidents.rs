@@ -11,6 +11,7 @@ use crate::config::Config;
 use crate::formatter;
 use crate::raw_client;
 use crate::util;
+use crate::util_ext;
 
 const INCIDENT_LIST_COLUMNS: &[&str] = &[
     "attributes.public_id",
@@ -151,12 +152,13 @@ pub async fn handles_update(cfg: &Config, file: &str) -> Result<()> {
     formatter::output(cfg, &resp)
 }
 
-pub async fn handles_delete(cfg: &Config, _handle_id: &str) -> Result<()> {
+pub async fn handles_delete(cfg: &Config, handle_id: &str) -> Result<()> {
+    let uuid = util_ext::parse_uuid(handle_id, "incident handle")?;
     let api = make_api(cfg);
-    api.delete_global_incident_handle()
+    api.delete_global_incident_handle(uuid)
         .await
         .map_err(|e| anyhow::anyhow!("failed to delete incident handle: {:?}", e))?;
-    println!("Incident handle deleted.");
+    println!("Incident handle {handle_id} deleted.");
     Ok(())
 }
 
@@ -414,6 +416,84 @@ mod tests {
         let cfg = test_config(&s.url());
         mock_all(&mut s, r#"{"data": []}"#).await;
         let _ = super::handles_list(&cfg).await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_incidents_handles_delete() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let handle_id = "11111111-2222-3333-4444-555555555555";
+        let mock = s
+            .mock(
+                "DELETE",
+                format!("/api/v2/incidents/config/global/incident-handles/{handle_id}").as_str(),
+            )
+            .with_status(204)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let result = super::handles_delete(&cfg, handle_id).await;
+        assert!(
+            result.is_ok(),
+            "handles_delete should succeed for a valid UUID: {:?}",
+            result.err()
+        );
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_incidents_handles_delete_invalid_uuid() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let mock = s
+            .mock("DELETE", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+
+        let err = super::handles_delete(&cfg, "not-a-uuid")
+            .await
+            .expect_err("handles_delete should reject an invalid UUID");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("invalid incident handle UUID 'not-a-uuid'"),
+            "unexpected error message: {msg}"
+        );
+        mock.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_incidents_handles_delete_api_error() {
+        let _lock = lock_env().await;
+        let mut s = mockito::Server::new_async().await;
+        let cfg = test_config(&s.url());
+        let handle_id = "11111111-2222-3333-4444-555555555555";
+        let mock = s
+            .mock(
+                "DELETE",
+                format!("/api/v2/incidents/config/global/incident-handles/{handle_id}").as_str(),
+            )
+            .with_status(404)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"errors":["Not Found"]}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let err = super::handles_delete(&cfg, handle_id)
+            .await
+            .expect_err("handles_delete should fail on 404");
+        assert!(
+            err.to_string().contains("failed to delete incident handle"),
+            "unexpected error message: {err}"
+        );
+        mock.assert_async().await;
         cleanup_env();
     }
 

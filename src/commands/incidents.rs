@@ -151,9 +151,9 @@ pub async fn handles_update(cfg: &Config, file: &str) -> Result<()> {
     formatter::output(cfg, &resp)
 }
 
-pub async fn handles_delete(cfg: &Config, _handle_id: &str) -> Result<()> {
+pub async fn handles_delete(cfg: &Config, handle_id: &str) -> Result<()> {
     let api = make_api(cfg);
-    api.delete_global_incident_handle()
+    api.delete_global_incident_handle(uuid::Uuid::parse_str(handle_id)?)
         .await
         .map_err(|e| anyhow::anyhow!("failed to delete incident handle: {:?}", e))?;
     println!("Incident handle deleted.");

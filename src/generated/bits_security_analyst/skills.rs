@@ -44,11 +44,9 @@ pub enum Command {
         #[arg(long = "filter-status")]
         filter_status: Option<String>,
         /// Page number, starting at 1.
-        /// Defaults to 1.
         #[arg(long = "page-number")]
         page_number: Option<i64>,
         /// Number of skills per page, at most 50. Larger values return `400`.
-        /// Defaults to 10.
         #[arg(long = "page-size")]
         page_size: Option<i64>,
     },

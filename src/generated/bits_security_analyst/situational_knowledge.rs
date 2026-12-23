@@ -64,15 +64,12 @@ pub enum Command {
         filter_expires_after: Option<chrono::DateTime<chrono::Utc>>,
         /// Sort field, prefixed with `-` for descending. `title` sorts by title, or by content for entries without a
         /// title.
-        /// Defaults to -modified_at.
         #[arg(long = "sort", allow_hyphen_values = true)]
         sort: Option<String>,
         /// Page number, starting at 1.
-        /// Defaults to 1.
         #[arg(long = "page-number")]
         page_number: Option<i64>,
         /// Number of entries per page, at most 50. Larger values return `400`.
-        /// Defaults to 10.
         #[arg(long = "page-size")]
         page_size: Option<i64>,
     },

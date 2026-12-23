@@ -61,11 +61,9 @@ pub enum Command {
     /// `ReorderSecurityFindingsAutomationTicketCreationRules`.
     List {
         /// The number of rules per page. Maximum is 1,000.
-        /// Defaults to 1000.
         #[arg(long = "page-size")]
         page_size: Option<i64>,
         /// The page number to return, starting at 0.
-        /// Defaults to 0.
         #[arg(long = "page-number")]
         page_number: Option<i64>,
     },

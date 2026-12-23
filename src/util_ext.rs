@@ -159,8 +159,9 @@ pub fn parse_time_to_unix_millis(input: &str) -> Result<i64> {
         10 => Some(NaiveDate::parse_from_str(input, "%Y-%m-%d")),
         _ => None,
     };
-    if let Some(calendar_date) = calendar_date {
-        let date = calendar_date.map_err(|_| time_parse_error())?;
+    // Fall through on failure: relative times such as "2 hours" and "10 minutes"
+    // have the same length as a calendar month or date.
+    if let Some(Ok(date)) = calendar_date {
         let midnight = date
             .and_hms_opt(0, 0, 0)
             .expect("midnight is a valid time for every date");
@@ -862,6 +863,23 @@ mod tests {
         let ms = parse_time_to_unix_millis("5 minutes").unwrap();
         let expected = (Utc::now().timestamp() - 300) * 1000;
         assert!((ms - expected).abs() < 2000);
+    }
+
+    #[test]
+    fn test_relative_with_calendar_length_still_parses() {
+        for (input, seconds) in [
+            ("2 hours", 2 * 3600),
+            ("30 days", 30 * 86400),
+            ("-30days", 30 * 86400),
+            ("10 minutes", 600),
+        ] {
+            let ms = parse_time_to_unix_millis(input).unwrap();
+            let expected = now_millis() - seconds * 1000;
+            assert!((ms - expected).abs() < 2000, "{input}");
+        }
+        for input in ["2024-13", "2024-02-30"] {
+            assert!(parse_time_to_unix_millis(input).is_err(), "{input}");
+        }
     }
 
     #[test]

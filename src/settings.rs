@@ -458,6 +458,21 @@ impl Config {
         }
     }
 
+    pub fn has_auth(&self) -> bool {
+        self.has_bearer_token() || self.has_api_keys() || self.has_browser_session()
+    }
+
+    pub fn has_expired_session(&self) -> bool {
+        #[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+        {
+            !self.has_auth() && has_stored_refresh_token(&self.site, self.org.as_deref())
+        }
+        #[cfg(any(feature = "browser", target_arch = "wasm32"))]
+        {
+            false
+        }
+    }
+
     /// Returns the API host (e.g., `api.datadoghq.com`).
     ///
     /// Delegates to [`api_host_for`]. Debug and unit-test builds also support

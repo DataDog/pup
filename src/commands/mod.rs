@@ -124,6 +124,7 @@ pub mod traces;
 pub mod twilio;
 pub mod usage;
 pub mod users;
+pub(crate) mod widget_reference;
 pub mod widget_search;
 pub mod widgets;
 pub mod workflows;

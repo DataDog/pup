@@ -54,9 +54,9 @@ fn discovery_works_without_credentials_and_ignores_untrusted_sessions() {
         &["agent", "surface"],
         &["skills", "list"],
         &["dashboards", "widgets", "types"],
-        &["dashboards", "widgets", "schema", "timeseries"],
+        &["dashboards", "widgets", "schema", "timeseries", "--offline"],
         &["notebooks", "widgets", "types"],
-        &["notebooks", "widgets", "schema", "timeseries"],
+        &["notebooks", "widgets", "schema", "timeseries", "--offline"],
     ];
     for expired in [false, true] {
         if expired {
@@ -106,6 +106,7 @@ fn discovery_does_not_consult_session_sites() {
             "widgets",
             "schema",
             "timeseries",
+            "--offline",
         ],
     ] {
         let output = fixture.run(&args, "");
@@ -155,6 +156,7 @@ fn expired_session_discovery_never_attempts_refresh() {
             "widgets",
             "schema",
             "timeseries",
+            "--offline",
         ],
     ] {
         let output = fixture.run(&args, &site);
@@ -172,6 +174,26 @@ fn expired_session_discovery_never_attempts_refresh() {
     assert_eq!(
         std::fs::read_to_string(fixture.0.join(format!("tokens_{suffix}.json"))).unwrap(),
         tokens
+    );
+
+    // Without --offline, an expired stored OAuth session fails loudly rather than
+    // silently returning the bundled fallback schema.
+    let expired_live = fixture.run(
+        &[
+            "--org",
+            "fixture",
+            "dashboards",
+            "widgets",
+            "schema",
+            "timeseries",
+        ],
+        &site,
+    );
+    assert!(!expired_live.status.success());
+    assert!(
+        String::from_utf8_lossy(&expired_live.stderr).contains("authentication expired"),
+        "expected expired-session error, got: {}",
+        String::from_utf8_lossy(&expired_live.stderr)
     );
 }
 
@@ -202,7 +224,13 @@ fn local_output_options_and_errors_survive() {
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("type:"));
     let output = fixture.run(
-        &["dashboards", "widgets", "schema", "unknown-fixture"],
+        &[
+            "dashboards",
+            "widgets",
+            "schema",
+            "unknown-fixture",
+            "--offline",
+        ],
         "untrusted.invalid",
     );
     assert!(!output.status.success());
@@ -217,6 +245,7 @@ fn local_output_options_and_errors_survive() {
             "widgets",
             "schema",
             "timeseries",
+            "--offline",
         ],
         "untrusted.invalid",
     );
@@ -229,7 +258,13 @@ fn local_output_options_and_errors_survive() {
     assert_eq!(template["type"], "timeseries");
 
     let output = fixture.run(
-        &["notebooks", "widgets", "schema", "unknown-fixture"],
+        &[
+            "notebooks",
+            "widgets",
+            "schema",
+            "unknown-fixture",
+            "--offline",
+        ],
         "untrusted.invalid",
     );
     assert!(!output.status.success());

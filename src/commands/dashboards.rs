@@ -308,24 +308,18 @@ pub fn widget_types(cfg: &Config) -> Result<()> {
     formatter::output(cfg, &types)
 }
 
-pub fn widget_schema(cfg: &Config, type_str: &str) -> Result<()> {
-    let description = widget_definition_description(type_str).ok_or_else(|| {
-        anyhow::anyhow!(
-            "unknown widget type {type_str:?}; \
-                 run `pup dashboards widgets types` to see supported types"
-        )
-    })?;
-    let schema = widget_json_schema(type_str).expect("type is in WIDGET_TYPES so schema exists");
-    let template = widget_template(type_str).expect("type is in WIDGET_TYPES so template exists");
-    formatter::output(
+pub async fn widget_schema(
+    cfg: &Config,
+    type_str: &str,
+    opts: crate::commands::widget_reference::SchemaOptions,
+) -> Result<()> {
+    crate::commands::widget_reference::fetch_and_print(
         cfg,
-        &serde_json::json!({
-            "type": type_str,
-            "description": description,
-            "schema": schema,
-            "template": template,
-        }),
+        crate::commands::widget_reference::Resource::Dashboard,
+        type_str,
+        opts,
     )
+    .await
 }
 
 /// Return the shared definition description for a dashboard widget type.
@@ -399,7 +393,7 @@ const WIDGET_TYPES: &[(&str, &str)] = &[
 /// free_text, heatmap, slo) get a real skeleton with the required fields.
 /// Every other known type gets a minimal `{"definition":{"type":"…"}}` fallback
 /// the user can flesh out.  Unknown types return `None`.
-fn widget_template(t: &str) -> Option<serde_json::Value> {
+pub(crate) fn widget_template(t: &str) -> Option<serde_json::Value> {
     let v = match t {
         "timeseries" => serde_json::json!({
             "definition": {
@@ -470,7 +464,7 @@ fn widget_template(t: &str) -> Option<serde_json::Value> {
 /// OpenAPI spec (v1/dashboard.yaml).  The top-level object mirrors the SDK
 /// `Widget` struct: `id` (assigned by API), `layout` (required for free
 /// dashboards), and `definition` (the type-specific payload).
-fn widget_json_schema(t: &str) -> Option<serde_json::Value> {
+pub(crate) fn widget_json_schema(t: &str) -> Option<serde_json::Value> {
     let definition = match t {
         "alert_graph" => serde_json::json!({
             "type": "object",
@@ -848,8 +842,28 @@ fn widget_json_schema(t: &str) -> Option<serde_json::Value> {
             "required": ["type", "requests"],
             "properties": {
                 "type": {"type": "string", "enum": ["query_table"], "description": "Type of the table widget."},
-                "requests": {"type": "array", "description": "Widget requests.", "items": {"type": "object", "properties": {
-                    "q": {"type": "string", "description": "Metric query."},
+                "requests": {"type": "array", "description": "Table widget requests (formula/query requests, inline DDSQL advanced_query requests, or legacy metric queries).", "items": {"type": "object", "properties": {
+                    "queries": {"type": "array", "description": "Formula and function query definitions (metrics, logs, spans, RUM, etc.).", "items": {"type": "object"}},
+                    "formulas": {"type": "array", "description": "List of formulas built from queries or datasets, with optional alias, cell_display_mode, conditional_formats, limit, and number_format.", "items": {"type": "object"}},
+                    "response_format": {"type": "string", "enum": ["scalar", "timeseries", "tabular"], "description": "Response format. Use \"scalar\" for standard formula/query tables or \"tabular\" for inline DDSQL advanced_query tables."},
+                    "request_type": {"type": "string", "enum": ["advanced_query"], "description": "Set to \"advanced_query\" for inline DDSQL / analysis table requests (with response_format: \"tabular\", dataset_to_query, and datasets)."},
+                    "dataset_to_query": {"type": "string", "description": "Dataset name from `datasets` to render for an advanced_query request."},
+                    "datasets": {"type": "array", "description": "Datasets for an advanced_query request (e.g. inline DDSQL with data_source: \"analysis_dataset\", name, and query: {type: \"sql_analysis\", sql_query: \"...\"}).", "items": {"type": "object", "required": ["data_source", "name", "query"], "properties": {
+                        "data_source": {"type": "string", "enum": ["analysis_dataset"], "description": "Dataset data source."},
+                        "name": {"type": "string", "description": "Dataset name referenced by dataset_to_query."},
+                        "query": {"type": "object", "required": ["type", "sql_query"], "description": "Analysis query definition.", "properties": {
+                            "type": {"type": "string", "enum": ["sql_analysis"], "description": "Inline DDSQL query type."},
+                            "sql_query": {"type": "string", "description": "DDSQL query string."}
+                        }}
+                    }}},
+                    "sort": {"type": "object", "description": "Multi-column sort configuration (count and order_by)."},
+                    "conditional_formats": {"type": "array", "description": "List of conditional formatting rules.", "items": {"type": "object"}},
+                    "cell_display_mode": {"type": "array", "description": "Display mode per column (e.g. \"number\", \"bar\", \"trend\").", "items": {"type": "string"}},
+                    "text_formats": {"type": "array", "description": "Text formatting rules for tag columns.", "items": {"type": "object"}},
+                    "apm_stats_query": {"type": "object", "description": "APM stats query definition."},
+                    "limit": {"type": "integer", "description": "Maximum number of rows to show."},
+                    "order": {"type": "string", "enum": ["asc", "desc"], "description": "Sort direction for legacy metric queries."},
+                    "q": {"type": "string", "description": "Legacy metric query."},
                     "aggregator": {"type": "string", "enum": ["avg", "last", "max", "min", "sum", "percentile"], "description": "Aggregation method."},
                     "alias": {"type": "string", "description": "Column alias to display."}
                 }}},
@@ -1547,7 +1561,11 @@ mod tests {
     async fn test_widget_schema_timeseries_ok() {
         let _lock = lock_env().await;
         let cfg = test_config("http://unused.local");
-        let result = super::widget_schema(&cfg, "timeseries");
+        let opts = crate::commands::widget_reference::SchemaOptions {
+            offline: true,
+            ..Default::default()
+        };
+        let result = super::widget_schema(&cfg, "timeseries", opts).await;
         assert!(
             result.is_ok(),
             "widget_schema(timeseries) failed: {:?}",
@@ -1560,7 +1578,11 @@ mod tests {
     async fn test_widget_schema_generic_fallback_ok() {
         let _lock = lock_env().await;
         let cfg = test_config("http://unused.local");
-        let result = super::widget_schema(&cfg, "geomap");
+        let opts = crate::commands::widget_reference::SchemaOptions {
+            offline: true,
+            ..Default::default()
+        };
+        let result = super::widget_schema(&cfg, "geomap", opts).await;
         assert!(
             result.is_ok(),
             "widget_schema(geomap) failed: {:?}",
@@ -1573,11 +1595,99 @@ mod tests {
     async fn test_widget_schema_unknown_type_fails() {
         let _lock = lock_env().await;
         let cfg = test_config("http://unused.local");
-        let result = super::widget_schema(&cfg, "totally_bogus_widget_type");
+        let opts = crate::commands::widget_reference::SchemaOptions {
+            offline: true,
+            ..Default::default()
+        };
+        let result = super::widget_schema(&cfg, "totally_bogus_widget_type", opts).await;
         assert!(
             result.is_err(),
             "widget_schema should fail for unknown types"
         );
         cleanup_env();
+    }
+
+    #[test]
+    fn test_bundled_query_table_schema_documents_formulas_and_inline_ddsql() {
+        let schema = super::widget_json_schema("query_table").unwrap();
+        let req_props = schema
+            .pointer("/properties/definition/properties/requests/items/properties")
+            .unwrap();
+        assert!(req_props.get("formulas").is_some());
+        assert!(req_props.get("queries").is_some());
+        assert_eq!(
+            req_props["response_format"]["enum"],
+            serde_json::json!(["scalar", "timeseries", "tabular"])
+        );
+        assert_eq!(
+            req_props["request_type"]["enum"],
+            serde_json::json!(["advanced_query"])
+        );
+        assert!(req_props.get("dataset_to_query").is_some());
+        assert_eq!(
+            req_props
+                .pointer("/datasets/items/properties/data_source/enum")
+                .unwrap(),
+            &serde_json::json!(["analysis_dataset"])
+        );
+        assert!(req_props
+            .pointer("/datasets/items/properties/name")
+            .is_some());
+        assert_eq!(
+            req_props
+                .pointer("/datasets/items/properties/query/properties/type/enum")
+                .unwrap(),
+            &serde_json::json!(["sql_analysis"])
+        );
+        assert!(req_props
+            .pointer("/datasets/items/properties/query/properties/sql_query")
+            .is_some());
+    }
+
+    #[test]
+    fn test_inline_ddsql_query_table_widget_round_trips_through_sdk() {
+        let raw = serde_json::json!({
+            "definition": {
+                "type": "query_table",
+                "title": "Inline DDSQL Table",
+                "requests": [
+                    {
+                        "request_type": "advanced_query",
+                        "response_format": "tabular",
+                        "dataset_to_query": "ddsql_query",
+                        "datasets": [
+                            {
+                                "data_source": "analysis_dataset",
+                                "name": "ddsql_query",
+                                "query": {
+                                    "type": "sql_analysis",
+                                    "sql_query": "SELECT host, COUNT(*) AS cnt FROM host GROUP BY host"
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }
+        });
+        let widget: datadog_api_client::datadogV1::model::Widget =
+            serde_json::from_value(raw).expect("inline DDSQL query_table must deserialize");
+        super::validate_widget(&widget)
+            .expect("inline DDSQL query_table must pass validate_widget");
+        assert!(matches!(
+            widget.definition,
+            datadog_api_client::datadogV1::model::WidgetDefinition::TableWidgetDefinition(_)
+        ));
+        let round_tripped = serde_json::to_value(&widget).unwrap();
+        let req = &round_tripped["definition"]["requests"][0];
+        assert_eq!(req["request_type"], "advanced_query");
+        assert_eq!(req["response_format"], "tabular");
+        assert_eq!(req["dataset_to_query"], "ddsql_query");
+        assert_eq!(req["datasets"][0]["data_source"], "analysis_dataset");
+        assert_eq!(req["datasets"][0]["name"], "ddsql_query");
+        assert_eq!(req["datasets"][0]["query"]["type"], "sql_analysis");
+        assert_eq!(
+            req["datasets"][0]["query"]["sql_query"],
+            "SELECT host, COUNT(*) AS cnt FROM host GROUP BY host"
+        );
     }
 }

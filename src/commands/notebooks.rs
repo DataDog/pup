@@ -8,6 +8,7 @@ use anyhow::{bail, Context, Result};
 use clap::{ArgGroup, Args, Subcommand};
 use serde_json::{json, Map, Value};
 
+#[cfg(test)]
 use crate::commands::dashboards::{widget_definition_schema, widget_definition_template};
 use crate::config::{Config, OutputFormat};
 use crate::{formatter, raw_client, util_ext};
@@ -156,9 +157,21 @@ impl NotebookActions {
             self,
             Self::Open(_)
                 | Self::Widgets(WidgetsArgs {
-                    command: Some(WidgetCommands::Types | WidgetCommands::Schema { .. }),
+                    command: Some(
+                        WidgetCommands::Types | WidgetCommands::Schema { offline: true, .. }
+                    ),
                     ..
                 })
+        )
+    }
+
+    pub(crate) fn defers_auth_validation(&self) -> bool {
+        matches!(
+            self,
+            Self::Widgets(WidgetsArgs {
+                command: Some(WidgetCommands::Schema { .. }),
+                ..
+            })
         )
     }
 }
@@ -525,10 +538,19 @@ enum WidgetCommands {
     Get(WidgetTarget),
     /// List notebook widget types with bundled definition schemas
     Types,
-    /// Emit a definition schema and ready-to-edit JSON starter
+    /// Emit a live-cached widget reference (or bundled offline schema) and JSON starter
     Schema {
-        /// Widget definition type; run `widgets types` for available values
+        /// Widget definition type; run `widgets types` for bundled types
         r#type: String,
+        /// Use bundled offline schema without contacting Datadog
+        #[arg(long, conflicts_with = "refresh")]
+        offline: bool,
+        /// Bypass local cache and fetch a fresh live widget reference
+        #[arg(long, conflicts_with = "offline")]
+        refresh: bool,
+        /// Omit authoring instructions from the live widget reference
+        #[arg(long)]
+        no_instructions: bool,
     },
     /// Update a widget from canonical JSON or a definition
     ///
@@ -1320,8 +1342,22 @@ impl App<'_> {
             WidgetCommands::Types => {
                 print_notebook_widget_types(self.cfg)?;
             }
-            WidgetCommands::Schema { r#type } => {
-                print_notebook_widget_schema(self.cfg, &r#type)?;
+            WidgetCommands::Schema {
+                r#type,
+                offline,
+                refresh,
+                no_instructions,
+            } => {
+                print_notebook_widget_schema(
+                    self.cfg,
+                    &r#type,
+                    crate::commands::widget_reference::SchemaOptions {
+                        offline,
+                        refresh,
+                        no_instructions,
+                    },
+                )
+                .await?;
             }
             WidgetCommands::Update { target, file } => {
                 if !util_ext::confirm_mutation(self.cfg, "Update notebook widget", file == "-")? {
@@ -1722,7 +1758,7 @@ const NOTEBOOK_WIDGET_TYPES: &[&str] = &[
     "wildcard",
 ];
 
-fn notebook_widget_description(type_str: &str) -> Option<&'static str> {
+pub(crate) fn notebook_widget_description(type_str: &str) -> Option<&'static str> {
     NOTEBOOK_WIDGET_TYPES
         .contains(&type_str)
         .then(|| crate::commands::dashboards::widget_definition_description(type_str))
@@ -1753,26 +1789,18 @@ fn print_notebook_widget_types(cfg: &Config) -> Result<()> {
     )
 }
 
-fn print_notebook_widget_schema(cfg: &Config, type_str: &str) -> Result<()> {
-    let description = notebook_widget_description(type_str).ok_or_else(|| {
-        anyhow::anyhow!(
-            "unknown or unavailable notebook widget type {type_str:?}; \
-             run `pup notebooks widgets types` to see types with bundled schemas"
-        )
-    })?;
-    let schema = widget_definition_schema(type_str)
-        .expect("notebook widget types must have dashboard definition schemas");
-    let template = widget_definition_template(type_str)
-        .expect("notebook widget types must have dashboard definition templates");
-    formatter::output(
+async fn print_notebook_widget_schema(
+    cfg: &Config,
+    type_str: &str,
+    opts: crate::commands::widget_reference::SchemaOptions,
+) -> Result<()> {
+    crate::commands::widget_reference::fetch_and_print(
         cfg,
-        &json!({
-            "type": type_str,
-            "description": description,
-            "schema": schema,
-            "template": template,
-        }),
+        crate::commands::widget_reference::Resource::Notebook,
+        type_str,
+        opts,
     )
+    .await
 }
 
 fn document_input_uses_stdin(

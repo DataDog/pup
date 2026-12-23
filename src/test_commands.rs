@@ -2397,13 +2397,67 @@ fn test_dashboards_widgets_schema_parses() {
             let crate::DashboardActions::Widgets { action } = action else {
                 panic!("expected DashboardActions::Widgets");
             };
-            let crate::DashboardWidgetActions::Schema { r#type } = action else {
+            let crate::DashboardWidgetActions::Schema {
+                r#type,
+                offline,
+                refresh,
+                no_instructions,
+            } = action
+            else {
                 panic!("expected DashboardWidgetActions::Schema");
             };
             assert_eq!(r#type, "timeseries");
+            assert!(!offline);
+            assert!(!refresh);
+            assert!(!no_instructions);
         }
         _ => panic!("expected Commands::Dashboards"),
     }
+
+    let cli = crate::Cli::try_parse_from([
+        "pup",
+        "dashboards",
+        "widgets",
+        "schema",
+        "query_table",
+        "--refresh",
+        "--no-instructions",
+    ])
+    .expect("dashboards widgets schema flags should parse");
+    match cli.command {
+        crate::Commands::Dashboards {
+            action:
+                crate::DashboardActions::Widgets {
+                    action:
+                        crate::DashboardWidgetActions::Schema {
+                            r#type,
+                            offline,
+                            refresh,
+                            no_instructions,
+                        },
+                },
+        } => {
+            assert_eq!(r#type, "query_table");
+            assert!(!offline);
+            assert!(refresh);
+            assert!(no_instructions);
+        }
+        _ => panic!("expected Commands::Dashboards"),
+    }
+
+    assert!(
+        crate::Cli::try_parse_from([
+            "pup",
+            "dashboards",
+            "widgets",
+            "schema",
+            "query_table",
+            "--offline",
+            "--refresh",
+        ])
+        .is_err(),
+        "--offline and --refresh must conflict"
+    );
 }
 
 // -------------------------------------------------------------------------

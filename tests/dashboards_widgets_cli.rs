@@ -2,10 +2,11 @@
 // Release executables compile out the PUP_MOCK_SERVER override used here.
 #![cfg(debug_assertions)]
 
-use mockito::{Matcher, Server};
-use serde_json::{json, Value};
+use mockito::Server;
+use serde_json::Value;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 
 const DASHBOARD_JSON: &str = r#"{
     "id": "abc-123",
@@ -135,23 +136,17 @@ fn update_and_remove_modify_group_nested_widgets_by_id() {
         .with_body(DASHBOARD_JSON)
         .expect(2)
         .create();
+    let captured_update: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let captured_update_cb = Arc::clone(&captured_update);
     let put_update = server
         .mock("PUT", "/api/v1/dashboard/abc-123")
-        .match_body(Matcher::PartialJson(json!({
-            "widgets": [{
-                "id": 10,
-                "definition": {
-                    "type": "group",
-                    "widgets": [
-                        {"id": 11},
-                        {"id": 12, "definition": {"type": "note", "content": "Edited"}}
-                    ]
-                }
-            }]
-        })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(DASHBOARD_JSON)
+        .with_body_from_request(move |req| {
+            let body: Value = serde_json::from_slice(req.body().unwrap()).unwrap();
+            *captured_update_cb.lock().unwrap() = Some(body);
+            DASHBOARD_JSON.as_bytes().to_vec()
+        })
         .expect(1)
         .create();
 
@@ -171,23 +166,34 @@ fn update_and_remove_modify_group_nested_widgets_by_id() {
     ));
     assert_eq!(updated["status"], "success");
     put_update.assert();
+    let update_body = captured_update
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("update PUT body captured");
+    let update_top = update_body["widgets"].as_array().unwrap();
+    assert_eq!(update_top.len(), 1);
+    assert_eq!(update_top[0]["id"], 10);
+    let update_children = update_top[0]["definition"]["widgets"].as_array().unwrap();
+    let update_child_ids: Vec<i64> = update_children
+        .iter()
+        .map(|w| w["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(update_child_ids, vec![11, 12]);
+    assert_eq!(update_children[1]["definition"]["type"], "note");
+    assert_eq!(update_children[1]["definition"]["content"], "Edited");
 
+    let captured_remove: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let captured_remove_cb = Arc::clone(&captured_remove);
     let put_remove = server
         .mock("PUT", "/api/v1/dashboard/abc-123")
-        .match_body(Matcher::PartialJson(json!({
-            "widgets": [{
-                "id": 10,
-                "definition": {
-                    "type": "group",
-                    "widgets": [
-                        {"id": 11}
-                    ]
-                }
-            }]
-        })))
         .with_status(200)
         .with_header("content-type", "application/json")
-        .with_body(DASHBOARD_JSON)
+        .with_body_from_request(move |req| {
+            let body: Value = serde_json::from_slice(req.body().unwrap()).unwrap();
+            *captured_remove_cb.lock().unwrap() = Some(body);
+            DASHBOARD_JSON.as_bytes().to_vec()
+        })
         .expect(1)
         .create();
 
@@ -205,6 +211,20 @@ fn update_and_remove_modify_group_nested_widgets_by_id() {
     ));
     assert_eq!(removed["status"], "success");
     put_remove.assert();
+    let remove_body = captured_remove
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("remove PUT body captured");
+    let remove_top = remove_body["widgets"].as_array().unwrap();
+    assert_eq!(remove_top.len(), 1);
+    assert_eq!(remove_top[0]["id"], 10);
+    let remove_children = remove_top[0]["definition"]["widgets"].as_array().unwrap();
+    let remove_child_ids: Vec<i64> = remove_children
+        .iter()
+        .map(|w| w["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(remove_child_ids, vec![11]);
 }
 
 #[test]

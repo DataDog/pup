@@ -163,6 +163,10 @@ fn locate_widget_path(
             "no widget with id {wid} found in dashboard"
         )),
         1 => Ok(hits.pop().expect("len checked to be 1")),
+        n if hits.iter().any(|path| path.len() > 1) => Err(anyhow::anyhow!(
+            "widget id {wid} is ambiguous ({n} matches). --index only selects top-level widgets. \
+             Inspect or edit the full dashboard to work with a nested match."
+        )),
         n => Err(anyhow::anyhow!(
             "widget id {wid} is ambiguous ({n} matches); use --index instead"
         )),
@@ -1546,6 +1550,10 @@ mod tests {
             err.to_string().contains("ambiguous"),
             "expected ambiguous error, got: {err}"
         );
+        assert!(
+            err.to_string().contains("use --index instead"),
+            "top-level ambiguity should still suggest --index, got: {err}"
+        );
     }
 
     #[test]
@@ -1555,9 +1563,40 @@ mod tests {
             make_group_widget(Some(10), "Group A", vec![make_widget(Some(7))]),
         ];
         let err = super::locate_widget_path(&widgets, Some(7), None).unwrap_err();
+        let msg = err.to_string();
         assert!(
-            err.to_string().contains("ambiguous"),
-            "expected ambiguous error, got: {err}"
+            msg.contains("ambiguous"),
+            "expected ambiguous error, got: {msg}"
+        );
+        assert!(
+            msg.contains("--index only selects top-level widgets"),
+            "nested ambiguity should explain --index limitation, got: {msg}"
+        );
+        assert!(
+            !msg.contains("use --index instead"),
+            "nested ambiguity must not recommend --index, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_locate_by_id_ambiguous_across_two_groups() {
+        let widgets = vec![
+            make_group_widget(Some(10), "Group A", vec![make_widget(Some(7))]),
+            make_group_widget(Some(20), "Group B", vec![make_widget(Some(7))]),
+        ];
+        let err = super::locate_widget_path(&widgets, Some(7), None).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("ambiguous"),
+            "expected ambiguous error, got: {msg}"
+        );
+        assert!(
+            msg.contains("--index only selects top-level widgets"),
+            "nested ambiguity should explain --index limitation, got: {msg}"
+        );
+        assert!(
+            !msg.contains("use --index instead"),
+            "nested ambiguity must not recommend --index, got: {msg}"
         );
     }
 
@@ -1785,23 +1824,19 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
         let _mock_get = mock_any(&mut server, "GET", DASHBOARD_WITH_GROUP_WIDGETS).await;
+        let captured_put: std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let captured_put_cb = std::sync::Arc::clone(&captured_put);
         let mock_put = server
             .mock("PUT", "/api/v1/dashboard/abc-123")
-            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
-                "widgets": [{
-                    "id": 10,
-                    "definition": {
-                        "type": "group",
-                        "widgets": [
-                            {"id": 11},
-                            {"id": 12, "definition": {"type": "note", "content": "Updated Inside Group"}}
-                        ]
-                    }
-                }]
-            })))
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(DASHBOARD_WITH_GROUP_WIDGETS)
+            .with_body_from_request(move |req| {
+                let body: serde_json::Value = serde_json::from_slice(req.body().unwrap()).unwrap();
+                *captured_put_cb.lock().unwrap() = Some(body);
+                DASHBOARD_WITH_GROUP_WIDGETS.as_bytes().to_vec()
+            })
+            .expect(1)
             .create_async()
             .await;
 
@@ -1816,6 +1851,19 @@ mod tests {
             result.err()
         );
         mock_put.assert_async().await;
+        let put_body = captured_put
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("PUT body captured");
+        let top_widgets = put_body["widgets"].as_array().unwrap();
+        assert_eq!(top_widgets.len(), 1);
+        assert_eq!(top_widgets[0]["id"], 10);
+        let children = top_widgets[0]["definition"]["widgets"].as_array().unwrap();
+        let child_ids: Vec<i64> = children.iter().map(|w| w["id"].as_i64().unwrap()).collect();
+        assert_eq!(child_ids, vec![11, 12]);
+        assert_eq!(children[1]["definition"]["type"], "note");
+        assert_eq!(children[1]["definition"]["content"], "Updated Inside Group");
         cleanup_env();
     }
 
@@ -1862,22 +1910,19 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
         let _mock_get = mock_any(&mut server, "GET", DASHBOARD_WITH_GROUP_WIDGETS).await;
+        let captured_put: std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let captured_put_cb = std::sync::Arc::clone(&captured_put);
         let mock_put = server
             .mock("PUT", "/api/v1/dashboard/abc-123")
-            .match_body(mockito::Matcher::PartialJson(serde_json::json!({
-                "widgets": [{
-                    "id": 10,
-                    "definition": {
-                        "type": "group",
-                        "widgets": [
-                            {"id": 11}
-                        ]
-                    }
-                }]
-            })))
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(DASHBOARD_WITH_GROUP_WIDGETS)
+            .with_body_from_request(move |req| {
+                let body: serde_json::Value = serde_json::from_slice(req.body().unwrap()).unwrap();
+                *captured_put_cb.lock().unwrap() = Some(body);
+                DASHBOARD_WITH_GROUP_WIDGETS.as_bytes().to_vec()
+            })
+            .expect(1)
             .create_async()
             .await;
 
@@ -1888,6 +1933,17 @@ mod tests {
             result.err()
         );
         mock_put.assert_async().await;
+        let put_body = captured_put
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("PUT body captured");
+        let top_widgets = put_body["widgets"].as_array().unwrap();
+        assert_eq!(top_widgets.len(), 1);
+        assert_eq!(top_widgets[0]["id"], 10);
+        let children = top_widgets[0]["definition"]["widgets"].as_array().unwrap();
+        let child_ids: Vec<i64> = children.iter().map(|w| w["id"].as_i64().unwrap()).collect();
+        assert_eq!(child_ids, vec![11]);
         cleanup_env();
     }
 

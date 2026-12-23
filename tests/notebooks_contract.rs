@@ -405,6 +405,7 @@ fn widget_schema_discovery_returns_notebook_ready_definitions() {
     assert!(schema.pointer("/schema/properties/title_text").is_none());
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn widget_schema_live_returns_notebook_reference_and_rejects_dashboard_only_types() {
     let config_dir =

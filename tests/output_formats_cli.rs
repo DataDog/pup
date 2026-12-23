@@ -283,6 +283,53 @@ fn piped_look_alike_document_is_wrapped_not_unwrapped() {
     assert_eq!(doc["data"], foreign, "a foreign document is a payload");
 }
 
+#[test]
+fn format_metadata_and_table_flags_reach_every_output() {
+    let body = json!({"data": [{"id": "a", "name": "first", "extra": 1}]});
+    let flags = [
+        "--command",
+        "fixture list",
+        "--count",
+        "7",
+        "--next-action",
+        "fetch more",
+        "--rows-at",
+        "/data",
+        "--columns",
+        "name,id",
+    ];
+    let (json_out, json_err) = format(&flags, &body.to_string());
+    assert!(
+        json_err.is_empty(),
+        "metadata is in the JSON body: {json_err}"
+    );
+    let doc: Value = serde_json::from_str(&json_out).unwrap();
+    // The body's own `data` becomes the envelope's; table hints do not
+    // project JSON, so every field survives.
+    assert_eq!(doc["data"], body["data"]);
+    assert_eq!(doc["metadata"]["command"], "fixture list");
+    assert_eq!(doc["metadata"]["count"], 7);
+    assert_eq!(doc["metadata"]["next_action"], "fetch more");
+
+    let (csv, csv_err) = format(
+        &[&flags[..], &["--output", "csv"]].concat(),
+        &body.to_string(),
+    );
+    assert_eq!(csv, "name,id\nfirst,a\n");
+    assert!(
+        csv_err.contains(r#"metadata: command="fixture list" count=7 truncated=false"#),
+        "{csv_err}"
+    );
+    assert!(csv_err.contains("next_action: fetch more"), "{csv_err}");
+
+    // A piped pup envelope filtered with --jq renders the unwrapped body.
+    let (filtered, _) = format(&["--jq", "map(.id)", "--command", "refiltered"], &json_out);
+    let doc: Value = serde_json::from_str(&filtered).unwrap();
+    assert_eq!(doc["data"], json!(["a"]));
+    assert_eq!(doc["metadata"]["command"], "refiltered");
+    assert_eq!(doc["metadata"]["next_action"], "fetch more");
+}
+
 /// A v1 metrics query body, as in issue #1368 (trimmed).
 fn metrics_query_body() -> Value {
     json!({

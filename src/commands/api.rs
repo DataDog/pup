@@ -262,7 +262,7 @@ pub async fn run(
         if let Ok(json) = serde_json::from_slice::<Value>(&body_bytes) {
             // Render through the shared formatter so `--output` and `--jq` are
             // honored, matching every other pup command.
-            crate::formatter::format_and_print(&json, &cfg.output_format, cfg.jq.as_deref())?;
+            crate::formatter::output(cfg, &json)?;
         } else {
             let text = String::from_utf8_lossy(&body_bytes);
             let redacted = crate::output::redact_text_if_enabled(&text)?;

@@ -359,12 +359,11 @@ pub async fn count(cfg: &Config, options: EntityCountOptions) -> Result<()> {
         .filter_map(Value::as_str)
         .map(|warning| Ok(crate::output::redact_text_if_enabled(warning)?.into_owned()))
         .collect::<Result<_>>()?;
-    formatter::format_and_print_with(
+    crate::output::output_with_meta_and_table(
+        cfg,
         &output,
-        &cfg.output_format,
-        cfg.jq.as_deref(),
-        Some(&meta),
-        Some(formatter::TableOptions::default().rows_at("/results")),
+        &meta,
+        formatter::TableOptions::default().rows_at("/results"),
     )
 }
 

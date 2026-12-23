@@ -15,11 +15,7 @@ pub fn list(cfg: &Config) -> Result<()> {
                 println!("Install one with: pup extension install <source>");
             }
             _ => {
-                crate::formatter::format_and_print(
-                    &Vec::<serde_json::Value>::new(),
-                    &cfg.output_format,
-                    cfg.jq.as_deref(),
-                )?;
+                crate::formatter::output(cfg, &Vec::<serde_json::Value>::new())?;
             }
         }
         return Ok(());
@@ -49,7 +45,7 @@ pub fn list(cfg: &Config) -> Result<()> {
                     })
                 })
                 .collect();
-            crate::formatter::format_and_print(&items, &cfg.output_format, cfg.jq.as_deref())?;
+            crate::formatter::output(cfg, &items)?;
         }
     }
     Ok(())
@@ -176,7 +172,7 @@ pub fn list_remote(cfg: &Config, source: String, extension: Option<String>) -> R
                     })
                 })
                 .collect();
-            crate::formatter::format_and_print(&values, &cfg.output_format, cfg.jq.as_deref())?;
+            crate::formatter::output(cfg, &values)?;
         }
     }
     Ok(())

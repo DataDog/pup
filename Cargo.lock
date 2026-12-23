@@ -3336,7 +3336,7 @@ dependencies = [
 
 [[package]]
 name = "pup"
-version = "3.2.8"
+version = "3.3.0"
 dependencies = [
  "aes-gcm",
  "anyhow",

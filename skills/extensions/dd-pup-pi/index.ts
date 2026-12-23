@@ -311,6 +311,10 @@ export default function ddPupExtension(pi: ExtensionAPI) {
 	// ---- helpers --------------------------------------------------------------
 
 	async function refreshAuthWidget(ctx?: ExtensionContext, signal?: AbortSignal) {
+		if (ctx && !signal) {
+			startupAuthController?.abort();
+			startupAuthController = undefined;
+		}
 		const r = await runPup(pi, ["auth", "status"], { timeoutMs: 8_000, signal });
 		if (signal?.aborted) return;
 		if (r.code !== 0) {

@@ -103,6 +103,30 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["user_access_manage"],
     },
     RequiredPermission {
+        command: "bits-security-analyst detection-rules get",
+        operator: Some(Operator::And),
+        permissions: &[
+            "security_monitoring_signals_read",
+            "security_monitoring_rules_read",
+        ],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst detection-rules list",
+        operator: Some(Operator::And),
+        permissions: &[
+            "security_monitoring_signals_read",
+            "security_monitoring_rules_read",
+        ],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst detection-rules update",
+        operator: Some(Operator::And),
+        permissions: &[
+            "bits_security_analyst_config_write",
+            "security_monitoring_rules_read",
+        ],
+    },
+    RequiredPermission {
         command: "bits-security-analyst global-knowledge get",
         operator: Some(Operator::Or),
         permissions: &["security_monitoring_signals_read"],

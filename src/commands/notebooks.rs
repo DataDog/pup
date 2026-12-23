@@ -174,6 +174,21 @@ impl NotebookActions {
             })
         )
     }
+
+    #[cfg(not(feature = "browser"))]
+    pub(crate) fn is_auto_widget_schema(&self) -> bool {
+        matches!(
+            self,
+            Self::Widgets(WidgetsArgs {
+                command: Some(WidgetCommands::Schema {
+                    offline: false,
+                    refresh: false,
+                    ..
+                }),
+                ..
+            })
+        )
+    }
 }
 
 #[derive(Subcommand, Debug)]

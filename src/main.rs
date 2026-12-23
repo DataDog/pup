@@ -17463,6 +17463,26 @@ fn is_local_discovery(command: &Commands) -> bool {
     }
 }
 
+#[cfg(not(feature = "browser"))]
+fn is_unauthenticated_schema_fallback(command: &Commands, cfg: &config::Config) -> bool {
+    let is_auto_schema = matches!(
+        command,
+        Commands::Dashboards {
+            action: DashboardActions::Widgets {
+                action: DashboardWidgetActions::Schema {
+                    offline: false,
+                    refresh: false,
+                    ..
+                },
+            },
+        }
+    ) || matches!(
+        command,
+        Commands::Notebooks { action } if action.is_auto_widget_schema()
+    );
+    is_auto_schema && !cfg.has_auth() && !cfg.has_expired_session()
+}
+
 async fn dispatch_parsed(
     cmd: clap::Command,
     matches: clap::ArgMatches,
@@ -17643,7 +17663,10 @@ async fn execute_cli(
     // Auth subcommands resolve their own site late (after --site is applied in-arm),
     // so they gate themselves; skip here to avoid a double prompt.
     #[cfg(not(feature = "browser"))]
-    if !local_discovery && !matches!(cli.command, Commands::Auth { .. }) {
+    if !local_discovery
+        && !matches!(cli.command, Commands::Auth { .. })
+        && !is_unauthenticated_schema_fallback(&cli.command, &cfg)
+    {
         cfg.ensure_site_trusted(cli.trust_site, interactive, &trusted_sites)?;
     }
 

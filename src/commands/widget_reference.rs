@@ -1,3 +1,6 @@
+#[cfg(any(not(target_arch = "wasm32"), feature = "browser"))]
+use std::time::Duration;
+
 use anyhow::Result;
 #[cfg(not(target_arch = "wasm32"))]
 use serde::{Deserialize, Serialize};
@@ -9,15 +12,45 @@ use crate::commands::dashboards;
 use crate::commands::notebooks;
 use crate::config::Config;
 use crate::formatter::{self, Metadata};
-use crate::raw_client::{self, HttpError};
+#[cfg(any(not(target_arch = "wasm32"), feature = "browser"))]
+use crate::raw_client;
+use crate::raw_client::HttpError;
 
+#[cfg(any(not(target_arch = "wasm32"), feature = "browser"))]
 const WIDGET_REFERENCE_PATH: &str = "/api/unstable/graphing/get_widget_reference";
+#[cfg(any(not(target_arch = "wasm32"), feature = "browser"))]
+const LIVE_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(not(target_arch = "wasm32"))]
 const CACHE_SUBDIR: &str = "widget-reference";
 #[cfg(not(target_arch = "wasm32"))]
 const CACHE_VERSION: u8 = 1;
 #[cfg(not(target_arch = "wasm32"))]
 const CACHE_TTL_SECONDS: u64 = 24 * 60 * 60;
+
+#[derive(Debug)]
+struct RequestTimedOut;
+
+impl std::fmt::Display for RequestTimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "request timed out")
+    }
+}
+
+impl std::error::Error for RequestTimedOut {}
+
+#[derive(Debug)]
+struct WasiLiveFetchUnsupported;
+
+impl std::fmt::Display for WasiLiveFetchUnsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "live widget reference lookup is not supported on WASI builds"
+        )
+    }
+}
+
+impl std::error::Error for WasiLiveFetchUnsupported {}
 
 pub(crate) const DASHBOARD_ONLY_WIDGET_TYPES: &[&str] = &[
     "event_stream",
@@ -279,27 +312,103 @@ fn output_payload(cfg: &Config, payload: &Value, warning: Option<String>) -> Res
     }
 }
 
+// WASI builds have no WASI HTTP transport and reqwest's wasm-bindgen Fetch stubs panic at runtime.
+#[cfg(all(target_arch = "wasm32", not(feature = "browser")))]
+async fn fetch_live_reference(
+    _cfg: &Config,
+    _resource: Resource,
+    _type_str: &str,
+    _no_instructions: bool,
+) -> Result<String> {
+    Err(anyhow::Error::new(WasiLiveFetchUnsupported))
+}
+
+#[cfg(any(not(target_arch = "wasm32"), feature = "browser"))]
 async fn fetch_live_reference(
     cfg: &Config,
     resource: Resource,
     type_str: &str,
     no_instructions: bool,
 ) -> Result<String> {
+    fetch_live_reference_with_timeout(
+        cfg,
+        resource,
+        type_str,
+        no_instructions,
+        LIVE_REQUEST_TIMEOUT,
+    )
+    .await
+}
+
+#[cfg(any(not(target_arch = "wasm32"), feature = "browser"))]
+async fn fetch_live_reference_with_timeout(
+    cfg: &Config,
+    resource: Resource,
+    type_str: &str,
+    no_instructions: bool,
+    timeout: Duration,
+) -> Result<String> {
+    let url = format!("{}{}", cfg.api_base_url(), WIDGET_REFERENCE_PATH);
     let exclude_instructions = if no_instructions { "true" } else { "false" };
     let query = [
         ("widget_types", type_str),
         ("resource", resource.as_str()),
         ("exclude_instructions", exclude_instructions),
     ];
-    let resp = raw_client::raw_get(cfg, WIDGET_REFERENCE_PATH, &query).await?;
-    let content = resp
-        .get("content")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
-            anyhow::anyhow!("widget reference response was missing non-empty content")
-        })?;
-    Ok(content.to_string())
+
+    let builder = reqwest::Client::builder();
+    #[cfg(not(target_arch = "wasm32"))]
+    let builder = builder
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout);
+    let client = builder.build()?;
+
+    let mut req = client.get(&url);
+    req = raw_client::apply_auth(req, cfg, "GET", WIDGET_REFERENCE_PATH)?;
+    req = req
+        .query(&query)
+        .header("Accept", "application/json")
+        .header("User-Agent", crate::useragent::get());
+
+    let fetch = async {
+        let resp = req.send().await?;
+        crate::rate_limit::store_last(crate::rate_limit::extract_from_headers(resp.headers()));
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let headers = resp.headers().clone();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(raw_client::http_error(status.as_u16(), "GET", url, body, &headers).into());
+        }
+        let bytes = resp.bytes().await?;
+        // Validate the entire JSON document so trailing malformed bytes are rejected.
+        let parsed: Value = serde_json::from_slice(&bytes)?;
+        let content = parsed
+            .get("content")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("widget reference response was missing non-empty content")
+            })?;
+        Ok(content.to_string())
+    };
+
+    #[cfg(not(feature = "browser"))]
+    {
+        tokio::time::timeout(timeout, fetch)
+            .await
+            .map_err(|_| anyhow::Error::new(RequestTimedOut))?
+    }
+    #[cfg(feature = "browser")]
+    {
+        let fetch = std::pin::pin!(fetch);
+        let timer = std::pin::pin!(crate::browser_io::sleep(timeout));
+        match futures_util::future::select(fetch, timer).await {
+            futures_util::future::Either::Left((result, _)) => result,
+            futures_util::future::Either::Right(((), _)) => {
+                Err(anyhow::Error::new(RequestTimedOut))
+            }
+        }
+    }
 }
 
 fn find_http_error(err: &anyhow::Error) -> Option<&HttpError> {
@@ -307,9 +416,21 @@ fn find_http_error(err: &anyhow::Error) -> Option<&HttpError> {
         .find_map(|cause| cause.downcast_ref::<HttpError>())
 }
 
+fn is_timeout_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause.downcast_ref::<RequestTimedOut>().is_some()
+            || cause
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(reqwest::Error::is_timeout)
+    })
+}
+
 fn is_network_error(err: &anyhow::Error) -> bool {
-    err.chain()
-        .any(|cause| cause.downcast_ref::<reqwest::Error>().is_some())
+    is_timeout_error(err)
+        || err
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<reqwest::Error>())
+            .any(|err| !err.is_builder())
 }
 
 fn classify_fetch_error(err: &anyhow::Error) -> FetchFailureKind {
@@ -322,6 +443,9 @@ fn classify_fetch_error(err: &anyhow::Error) -> FetchFailureKind {
         };
     }
     if is_network_error(err)
+        || err
+            .chain()
+            .any(|cause| cause.downcast_ref::<WasiLiveFetchUnsupported>().is_some())
         || err
             .chain()
             .any(|cause| cause.downcast_ref::<serde_json::Error>().is_some())
@@ -380,6 +504,9 @@ fn short_error_summary(err: &anyhow::Error) -> String {
     if let Some(http_err) = find_http_error(err) {
         return format!("HTTP {}", http_err.status);
     }
+    if is_timeout_error(err) {
+        return "request timed out".to_string();
+    }
     if is_network_error(err) {
         return "network unavailable".to_string();
     }
@@ -398,9 +525,92 @@ fn sha256_hex(input: &str) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn jwt_stable_identity_claims(token: &str) -> Option<String> {
+    use base64::Engine as _;
+
+    let mut parts = token.split('.');
+    let _header = parts.next()?;
+    let payload_b64 = parts.next()?;
+    let _sig = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .ok()?;
+    let claims: Value = serde_json::from_slice(&decoded).ok()?;
+    let obj = claims.as_object()?;
+    let mut stable = Vec::new();
+    for key in [
+        "sub", "uid", "user_id", "org_id", "oid", "dd_oid", "scp", "scope",
+    ] {
+        if let Some(val) = obj.get(key) {
+            stable.push(format!("{key}={val}"));
+        }
+    }
+    (!stable.is_empty()).then(|| stable.join("&"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn stored_oauth_session_identity(cfg: &Config, token: &str) -> Option<String> {
+    if std::env::var("DD_ACCESS_TOKEN")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        return None;
+    }
+    let normalized_org = cfg.org.as_deref().filter(|o| !o.is_empty());
+    let guard = crate::auth::storage::get_storage().ok()?;
+    let lock = guard.lock().ok()?;
+    let store = lock.as_ref()?;
+    let stored = store.load_tokens(&cfg.site, normalized_org).ok()??;
+    if stored.access_token != token {
+        return None;
+    }
+    drop(lock);
+    let org_uuid = crate::auth::storage::list_sessions()
+        .ok()
+        .into_iter()
+        .flatten()
+        .find(|s| s.site == cfg.site && s.org.as_deref() == normalized_org)
+        .and_then(|s| s.org_uuid)
+        .unwrap_or_default();
+    let jwt_claims = jwt_stable_identity_claims(token).unwrap_or_default();
+    // Require at least one authoritative org or subject identity before sharing a
+    // cache slot across token refreshes; otherwise isolate by bearer token hash.
+    if org_uuid.is_empty() && jwt_claims.is_empty() {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    for field in [
+        cfg.site.as_str(),
+        normalized_org.unwrap_or(""),
+        org_uuid.as_str(),
+        stored.client_id.as_str(),
+        stored.scope.as_str(),
+        jwt_claims.as_str(),
+    ] {
+        hasher.update((field.len() as u64).to_le_bytes());
+        hasher.update(field.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Some(format!("oauth-session:{hex}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn auth_identity_fingerprint(cfg: &Config) -> String {
     if let Some(token) = cfg.access_token.as_deref() {
-        format!("bearer:{}", sha256_hex(token))
+        if let Some(session_id) = stored_oauth_session_identity(cfg, token) {
+            session_id
+        } else {
+            format!("bearer:{}", sha256_hex(token))
+        }
     } else if let (Some(api_key), Some(app_key)) = (cfg.api_key.as_deref(), cfg.app_key.as_deref())
     {
         format!("apikey:{}:{}", sha256_hex(api_key), sha256_hex(app_key))
@@ -579,6 +789,8 @@ mod tests {
 
     #[test]
     fn cache_key_varies_by_all_isolation_dimensions_and_never_leaks_secrets() {
+        let _guard = crate::test_utils::ENV_LOCK.blocking_lock();
+        crate::test_support::cleanup_env();
         let base = sample_cfg();
         let k_base = cache_key_hash(&base, Resource::Dashboard, "query_table", false);
         assert_eq!(k_base.len(), 64);
@@ -681,6 +893,8 @@ mod tests {
     fn error_classification_matches_policy() {
         let headers = reqwest::header::HeaderMap::new();
         for (status, expected) in [
+            (301, FetchFailureKind::Fatal),
+            (302, FetchFailureKind::Fatal),
             (400, FetchFailureKind::BadRequest),
             (401, FetchFailureKind::Unauthorized),
             (403, FetchFailureKind::Degradable),
@@ -694,6 +908,87 @@ mod tests {
                 raw_client::http_error(status, "GET", "https://example", "{}", &headers).into();
             assert_eq!(classify_fetch_error(&err), expected, "status {status}");
         }
+        let timeout_err = anyhow::Error::new(RequestTimedOut);
+        assert_eq!(
+            classify_fetch_error(&timeout_err),
+            FetchFailureKind::Degradable
+        );
+        assert_eq!(short_error_summary(&timeout_err), "request timed out");
+        let wasi_err = anyhow::Error::new(WasiLiveFetchUnsupported);
+        assert_eq!(
+            classify_fetch_error(&wasi_err),
+            FetchFailureKind::Degradable
+        );
+        assert_eq!(
+            short_error_summary(&wasi_err),
+            "live widget reference lookup is not supported on WASI builds"
+        );
+    }
+
+    #[test]
+    fn jwt_stable_identity_claims_survive_token_rotation() {
+        use base64::Engine as _;
+        let encode = |v: Value| {
+            format!(
+                "eyJhbGciOiJFUzI1NiJ9.{}.sig",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode(serde_json::to_vec(&v).unwrap())
+            )
+        };
+        let token_before = encode(
+            json!({"sub": "user-1", "dd_oid": "org-1", "scp": "dashboards_read", "iat": 100, "exp": 200, "jti": "a"}),
+        );
+        let token_after = encode(
+            json!({"sub": "user-1", "dd_oid": "org-1", "scp": "dashboards_read", "iat": 300, "exp": 400, "jti": "b"}),
+        );
+        let token_other_user = encode(
+            json!({"sub": "user-2", "dd_oid": "org-1", "scp": "dashboards_read", "iat": 300, "exp": 400}),
+        );
+        let token_other_scope = encode(
+            json!({"sub": "user-1", "dd_oid": "org-1", "scp": "dashboards_write", "iat": 300, "exp": 400}),
+        );
+
+        assert_eq!(
+            jwt_stable_identity_claims(&token_before),
+            jwt_stable_identity_claims(&token_after)
+        );
+        assert_ne!(
+            jwt_stable_identity_claims(&token_before),
+            jwt_stable_identity_claims(&token_other_user)
+        );
+        assert_ne!(
+            jwt_stable_identity_claims(&token_before),
+            jwt_stable_identity_claims(&token_other_scope)
+        );
+        assert_eq!(jwt_stable_identity_claims("opaque-token"), None);
+    }
+
+    #[tokio::test]
+    async fn stalled_live_lookup_times_out_and_classifies_as_degradable() {
+        let _lock = crate::test_support::lock_env().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            if let Ok((_socket, _)) = listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+
+        let cfg = crate::test_support::test_config(&format!("http://{addr}"));
+        let err = fetch_live_reference_with_timeout(
+            &cfg,
+            Resource::Dashboard,
+            "query_table",
+            false,
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap_err();
+        crate::test_support::cleanup_env();
+        server_task.abort();
+
+        assert_eq!(classify_fetch_error(&err), FetchFailureKind::Degradable);
+        assert_eq!(short_error_summary(&err), "request timed out");
     }
 
     #[test]

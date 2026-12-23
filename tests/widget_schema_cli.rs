@@ -597,3 +597,333 @@ fn network_unavailable_and_malformed_responses_degrade_and_live_only_without_fal
     assert!(String::from_utf8_lossy(&bar_chart_err.stderr).contains("no bundled fallback"));
     live_only_503.assert();
 }
+
+#[test]
+fn redirect_is_rejected_without_forwarding_credentials_and_trailing_json_is_rejected() {
+    let fixture = Fixture::new();
+    let mut origin = mockito::Server::new();
+    let mut other = mockito::Server::new();
+
+    let other_hit = other.mock("GET", Matcher::Any).expect(0).create();
+    let redirect = origin
+        .mock("GET", "/api/unstable/graphing/get_widget_reference")
+        .match_query(Matcher::Any)
+        .with_status(302)
+        .with_header("location", &format!("{}/steal", other.url()))
+        .expect(1)
+        .create();
+
+    let redirect_out = fixture.run_authed(
+        &origin.url(),
+        &["dashboards", "widgets", "schema", "query_table"],
+    );
+    assert!(!redirect_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&redirect_out.stderr).contains("HTTP 302"),
+        "expected HTTP 302 failure, got: {}",
+        String::from_utf8_lossy(&redirect_out.stderr)
+    );
+    redirect.assert();
+    other_hit.assert();
+    assert!(fixture.cache_files().is_empty());
+
+    // Valid JSON followed by trailing garbage bytes must degrade in auto mode
+    // (without caching) and fail under --refresh.
+    let trailing_auto = origin
+        .mock("GET", "/api/unstable/graphing/get_widget_reference")
+        .match_query(Matcher::Any)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            r##"{"content":"# SCHEMAS\ninterface TableWidgetDefinition {}"}TRAILING_GARBAGE"##,
+        )
+        .expect(1)
+        .create();
+    let auto_out = fixture.run_authed(
+        &origin.url(),
+        &["dashboards", "widgets", "schema", "query_table"],
+    );
+    assert!(
+        auto_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&auto_out.stderr)
+    );
+    let auto_json: Value = serde_json::from_slice(&auto_out.stdout).unwrap();
+    assert_eq!(auto_json["data"]["source"], "bundled");
+    assert!(!auto_json["metadata"]["warnings"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(fixture.cache_files().is_empty());
+    trailing_auto.assert();
+
+    let trailing_refresh = origin
+        .mock("GET", "/api/unstable/graphing/get_widget_reference")
+        .match_query(Matcher::Any)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            r##"{"content":"# SCHEMAS\ninterface TableWidgetDefinition {}"}TRAILING_GARBAGE"##,
+        )
+        .expect(1)
+        .create();
+    let refresh_out = fixture.run_authed(
+        &origin.url(),
+        &[
+            "dashboards",
+            "widgets",
+            "schema",
+            "query_table",
+            "--refresh",
+        ],
+    );
+    assert!(!refresh_out.status.success());
+    assert!(fixture.cache_files().is_empty());
+    trailing_refresh.assert();
+
+    // Invalid credential header character must surface as a fatal error, not a network fallback.
+    let bad_header = fixture
+        .command(&["dashboards", "widgets", "schema", "query_table"])
+        .env("DD_API_KEY", "bad\nkey")
+        .env("DD_APP_KEY", "test-app-key")
+        .env("PUP_MOCK_SERVER", origin.url())
+        .output()
+        .unwrap();
+    assert!(!bad_header.status.success());
+    assert!(fixture.cache_files().is_empty());
+}
+
+#[test]
+fn stored_oauth_cache_survives_access_token_refresh() {
+    let fixture = Fixture::new();
+    let mut server = mockito::Server::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+
+    std::fs::write(
+        fixture.0.join("sessions.json"),
+        r#"[{"site":"datadoghq.com","org":"default","org_uuid":"00000000-1111-2222-3333-444444444444"}]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.0.join("tokens_datadoghq_com.json"),
+        serde_json::json!({
+            "default": {
+                "access_token": "oauth-token-before-refresh",
+                "refresh_token": "refresh-1",
+                "expires_in": 3600,
+                "issued_at": now,
+                "scope": "dashboards_read",
+                "client_id": "client-1"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let live_once = server
+        .mock("GET", "/api/unstable/graphing/get_widget_reference")
+        .match_header("authorization", "Bearer oauth-token-before-refresh")
+        .match_query(Matcher::Any)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r##"{"content":"# SCHEMAS\ninterface BarChartWidgetDefinition {}"}"##)
+        .expect(1)
+        .create();
+
+    let first = fixture
+        .command(&[
+            "--org",
+            "default",
+            "dashboards",
+            "widgets",
+            "schema",
+            "bar_chart",
+        ])
+        .env("PUP_MOCK_SERVER", server.url())
+        .output()
+        .unwrap();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let first_json: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(first_json["data"]["source"], "live");
+    live_once.assert();
+
+    // Rotate the stored access token (simulating OAuth refresh) for the same session.
+    std::fs::write(
+        fixture.0.join("tokens_datadoghq_com.json"),
+        serde_json::json!({
+            "default": {
+                "access_token": "oauth-token-after-refresh",
+                "refresh_token": "refresh-2",
+                "expires_in": 3600,
+                "issued_at": now + 60,
+                "scope": "dashboards_read",
+                "client_id": "client-1"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let second = fixture
+        .command(&[
+            "--org",
+            "default",
+            "dashboards",
+            "widgets",
+            "schema",
+            "bar_chart",
+        ])
+        .env("PUP_MOCK_SERVER", server.url())
+        .output()
+        .unwrap();
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let second_json: Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(second_json["data"]["source"], "cache");
+    assert_eq!(fixture.cache_files().len(), 1);
+
+    // Changing scope, client_id, or org_uuid must isolate the cache slot.
+    let live_scope_change = server
+        .mock("GET", "/api/unstable/graphing/get_widget_reference")
+        .match_header("authorization", "Bearer oauth-token-other-scope")
+        .match_query(Matcher::Any)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r##"{"content":"# SCHEMAS\ninterface BarChartWidgetDefinition {}"}"##)
+        .expect(1)
+        .create();
+    std::fs::write(
+        fixture.0.join("tokens_datadoghq_com.json"),
+        serde_json::json!({
+            "default": {
+                "access_token": "oauth-token-other-scope",
+                "refresh_token": "refresh-3",
+                "expires_in": 3600,
+                "issued_at": now + 120,
+                "scope": "dashboards_read dashboards_write",
+                "client_id": "client-1"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let third = fixture
+        .command(&[
+            "--org",
+            "default",
+            "dashboards",
+            "widgets",
+            "schema",
+            "bar_chart",
+        ])
+        .env("PUP_MOCK_SERVER", server.url())
+        .output()
+        .unwrap();
+    assert!(third.status.success());
+    let third_json: Value = serde_json::from_slice(&third.stdout).unwrap();
+    assert_eq!(third_json["data"]["source"], "live");
+    live_scope_change.assert();
+    assert_eq!(fixture.cache_files().len(), 2);
+
+    // Without org_uuid and with an opaque token, fall back to per-token isolation.
+    std::fs::write(
+        fixture.0.join("sessions.json"),
+        r#"[{"site":"datadoghq.com","org":"default"}]"#,
+    )
+    .unwrap();
+    let live_no_uuid_a = server
+        .mock("GET", "/api/unstable/graphing/get_widget_reference")
+        .match_header("authorization", "Bearer opaque-no-uuid-a")
+        .match_query(Matcher::Any)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r##"{"content":"# SCHEMAS\ninterface BarChartWidgetDefinition {}"}"##)
+        .expect(1)
+        .create();
+    std::fs::write(
+        fixture.0.join("tokens_datadoghq_com.json"),
+        serde_json::json!({
+            "default": {
+                "access_token": "opaque-no-uuid-a",
+                "refresh_token": "refresh-4",
+                "expires_in": 3600,
+                "issued_at": now + 180,
+                "scope": "dashboards_read",
+                "client_id": "client-1"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let fourth = fixture
+        .command(&[
+            "--org",
+            "default",
+            "dashboards",
+            "widgets",
+            "schema",
+            "bar_chart",
+        ])
+        .env("PUP_MOCK_SERVER", server.url())
+        .output()
+        .unwrap();
+    assert!(fourth.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fourth.stdout).unwrap()["data"]["source"],
+        "live"
+    );
+    live_no_uuid_a.assert();
+
+    let live_no_uuid_b = server
+        .mock("GET", "/api/unstable/graphing/get_widget_reference")
+        .match_header("authorization", "Bearer opaque-no-uuid-b")
+        .match_query(Matcher::Any)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r##"{"content":"# SCHEMAS\ninterface BarChartWidgetDefinition {}"}"##)
+        .expect(1)
+        .create();
+    std::fs::write(
+        fixture.0.join("tokens_datadoghq_com.json"),
+        serde_json::json!({
+            "default": {
+                "access_token": "opaque-no-uuid-b",
+                "refresh_token": "refresh-5",
+                "expires_in": 3600,
+                "issued_at": now + 240,
+                "scope": "dashboards_read",
+                "client_id": "client-1"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let fifth = fixture
+        .command(&[
+            "--org",
+            "default",
+            "dashboards",
+            "widgets",
+            "schema",
+            "bar_chart",
+        ])
+        .env("PUP_MOCK_SERVER", server.url())
+        .output()
+        .unwrap();
+    assert!(fifth.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fifth.stdout).unwrap()["data"]["source"],
+        "live"
+    );
+    live_no_uuid_b.assert();
+}

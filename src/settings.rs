@@ -413,11 +413,20 @@ impl Config {
         }
         if self.access_token.is_none() && (self.api_key.is_none() || self.app_key.is_none()) {
             #[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
-            if has_stored_refresh_token(&self.site, self.org.as_deref()) {
-                bail!(
-                    "authentication expired. Run 'pup auth refresh' to renew your session, \
-                     or 'pup auth login' to start a new one"
-                );
+            match stored_session_state(&self.site, self.org.as_deref()) {
+                StoredSessionState::ExpiredRefreshable => {
+                    bail!(
+                        "authentication expired. Run 'pup auth refresh' to renew your session, \
+                         or 'pup auth login' to start a new one"
+                    );
+                }
+                StoredSessionState::ExpiredLoginOnly => {
+                    bail!(
+                        "authentication expired and cannot be refreshed automatically. \
+                         Run 'pup auth login' to sign in again"
+                    );
+                }
+                StoredSessionState::None => {}
             }
             bail!(
                 "authentication required: set DD_ACCESS_TOKEN for bearer auth, \
@@ -465,7 +474,11 @@ impl Config {
     pub fn has_expired_session(&self) -> bool {
         #[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
         {
-            !self.has_auth() && has_stored_refresh_token(&self.site, self.org.as_deref())
+            !self.has_auth()
+                && !matches!(
+                    stored_session_state(&self.site, self.org.as_deref()),
+                    StoredSessionState::None
+                )
         }
         #[cfg(any(feature = "browser", target_arch = "wasm32"))]
         {
@@ -843,21 +856,29 @@ fn valid_token_after_reload(
     (!tokens.is_expired()).then_some(tokens.access_token)
 }
 
-/// Returns true if a non-empty refresh token exists in storage for the given site/org.
-/// Used to tailor the auth-required error message.
 #[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
-fn has_stored_refresh_token(site: &str, org: Option<&str>) -> bool {
+enum StoredSessionState {
+    None,
+    ExpiredRefreshable,
+    ExpiredLoginOnly,
+}
+
+#[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]
+fn stored_session_state(site: &str, org: Option<&str>) -> StoredSessionState {
     let Ok(guard) = crate::auth::storage::get_storage() else {
-        return false;
+        return StoredSessionState::None;
     };
-    let Ok(lock) = guard.lock() else { return false };
+    let Ok(lock) = guard.lock() else {
+        return StoredSessionState::None;
+    };
     let Some(store) = lock.as_ref() else {
-        return false;
+        return StoredSessionState::None;
     };
-    matches!(
-        store.load_tokens(site, org),
-        Ok(Some(ref t)) if !t.refresh_token.is_empty()
-    )
+    match store.load_tokens(site, org) {
+        Ok(Some(ref t)) if !t.refresh_token.is_empty() => StoredSessionState::ExpiredRefreshable,
+        Ok(Some(ref t)) if t.is_expired() => StoredSessionState::ExpiredLoginOnly,
+        _ => StoredSessionState::None,
+    }
 }
 
 #[cfg(all(not(feature = "browser"), not(target_arch = "wasm32")))]

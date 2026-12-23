@@ -859,7 +859,7 @@ pub(crate) fn widget_json_schema(t: &str) -> Option<serde_json::Value> {
                     "sort": {"type": "object", "description": "Multi-column sort configuration (count and order_by)."},
                     "conditional_formats": {"type": "array", "description": "List of conditional formatting rules.", "items": {"type": "object"}},
                     "cell_display_mode": {"type": "array", "description": "Display mode per column (e.g. \"number\", \"bar\", \"trend\").", "items": {"type": "string"}},
-                    "text_formats": {"type": "array", "description": "Text formatting rules for tag columns.", "items": {"type": "object"}},
+                    "text_formats": {"type": "array", "description": "Text formatting rules grouped by tag column.", "items": {"type": "array", "items": {"type": "object"}}},
                     "apm_stats_query": {"type": "object", "description": "APM stats query definition."},
                     "limit": {"type": "integer", "description": "Maximum number of rows to show."},
                     "order": {"type": "string", "enum": ["asc", "desc"], "description": "Sort direction for legacy metric queries."},
@@ -1642,6 +1642,15 @@ mod tests {
         assert!(req_props
             .pointer("/datasets/items/properties/query/properties/sql_query")
             .is_some());
+        assert_eq!(req_props.pointer("/text_formats/type").unwrap(), "array");
+        assert_eq!(
+            req_props.pointer("/text_formats/items/type").unwrap(),
+            "array"
+        );
+        assert_eq!(
+            req_props.pointer("/text_formats/items/items/type").unwrap(),
+            "object"
+        );
     }
 
     #[test]

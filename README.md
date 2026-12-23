@@ -530,6 +530,8 @@ pup skills install --name dd-idp
 - `PUP_ENABLE_PII_REDACTION` / `DD_ENABLE_PII_REDACTION`: Redact PII and secrets from command output before formatting (true/1). Can also be set as `enable_pii_redaction: true` in the config file.
 - `DD_TOKEN_STORAGE`: Token storage backend (`keychain` (default) or `file`). Can also be set as `token_storage` in the config file.
 
+<a name="agent-mode"></a>
+
 ## AI Agents
 
 Pup behaves the same whether a person or an AI coding agent runs it: JSON output is always wrapped in the same envelope, and `--help` is always standard text help.
@@ -563,7 +565,7 @@ Pup behaves the same whether a person or an AI coding agent runs it: JSON output
   The `metadata:` line always appears, with `key=value` pairs in a fixed order (command, count, truncated, next_cursor, next_offset, next_page; absent keys omitted, strings JSON-quoted). With `--no-envelope`, only `warning:` lines are printed.
 - `--no-envelope` (or `PUP_NO_ENVELOPE=1`) prints the raw API response instead. The legacy `--no-agent` flag does the same and also turns off agent auto-approval.
 
-Pup detects common AI coding agents (Claude Code, Cursor, Codex, Gemini CLI, and others) from their environment variables to add an `ai-agent <name>` token to the User-Agent header for telemetry and to auto-approve CLI prompts. Detection changes nothing else: output and help are the same as for humans.
+Pup detects AI coding agents from their environment variables to add an `ai-agent <name>` token to the User-Agent header for telemetry and to auto-approve CLI prompts.
 
 For agents and scripts:
 
@@ -578,6 +580,12 @@ pup monitors delete 12345 --yes
 ```
 
 When pup detects an AI agent, it auto-approves CLI prompts, as it does with `--yes` or `DD_AUTO_APPROVE=true`; pass `--no-agent` to keep the prompts. Agents should still get the user's explicit authorization before any remote change. The legacy `--agent` flag is accepted and ignored.
+
+### Supported coding agents
+
+Pup detects Aider, Amazon Q, Claude Code, Cline, Codex, Cursor, Devin, Gemini CLI, Gemini Code Assist, GitHub Copilot, Hermes Agent, OpenCode, pi.dev, Sourcegraph Cody, and Windsurf.
+
+Pup also detects a generic agent when `AGENT` is set to `1` or `true`. See the [detector table](src/agent_detectors.rs) for each agent's environment variables.
 
 ## WASM
 

@@ -186,12 +186,12 @@ pub(crate) fn cli_command() -> clap::Command {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Start a local ACP server that proxies to Datadog Bits AI
+    /// Start a local ACP server that proxies to Datadog Bits Code
     ///
     /// Spawns an HTTP server implementing the Agent Communication Protocol (ACP).
     /// ACP clients (AI agents, coding assistants) can connect and ask questions
-    /// about your Datadog environment. Requests are forwarded to the Bits AI
-    /// assistant and streamed back via ACP's SSE protocol.
+    /// about your Datadog environment. Each request runs as a Datadog Bits Code
+    /// session and the reply is streamed back via ACP's SSE protocol.
     ///
     /// COMMANDS:
     ///   serve     Start the ACP server (default port 9099)
@@ -207,7 +207,8 @@ enum Commands {
     ///   pup acp serve --host 0.0.0.0
     ///
     /// AUTHENTICATION:
-    ///   Requires OAuth2 (via 'pup auth login') or DD_API_KEY + DD_APP_KEY.
+    ///   Requires DD_API_KEY + DD_APP_KEY, or OAuth2 with the bits_dev_write scope
+    ///   ('pup auth login --extra-scopes bits_dev_write').
     ///
     /// ACP SPEC: https://agentcommunicationprotocol.dev/
     #[command(verbatim_doc_comment)]
@@ -798,18 +799,20 @@ enum Commands {
     ///   # Start interactive with an opening question
     ///   pup bits ask --interactive "walk me through the recent incidents"
     ///
-    ///   # Target a specific Bits AI agent
-    ///   pup bits ask --agent-id <uuid> "show errors in production from the last hour"
+    ///   # Continue an earlier conversation
+    ///   pup bits ask --conversation-id <uuid> "and what about staging?"
     ///
     ///   # Disable streaming (collect the full response before printing)
     ///   pup bits ask --no-stream "which endpoints are slowest?"
     ///
-    ///   # Auto-create a Bits AI agent if none are found
-    ///   pup bits ask --auto-create "what just happened?"
+    ///   # List your recent conversations, or show one
+    ///   pup bits conversations list
+    ///   pup bits conversations get <uuid>
     ///
     /// AUTHENTICATION:
-    ///   Requires OAuth2 (via 'pup auth login') or a valid API key + Application key.
-    ///   OAuth2 is recommended for interactive use.
+    ///   Requires OAuth2 (via 'pup auth login', which requests the assistant_access
+    ///   scope) or a valid API key + Application key. OAuth2 is recommended for
+    ///   interactive use.
     #[command(verbatim_doc_comment)]
     Bits {
         #[command(subcommand)]
@@ -6495,7 +6498,13 @@ enum BitsActions {
     Ask {
         /// The question or prompt to send to Bits AI (optional with --interactive)
         query: Option<String>,
-        #[arg(long, help = "Bits AI agent ID (auto-discovered if omitted)")]
+        #[arg(
+            long,
+            help = "Continue an existing conversation (UUID; a new conversation is started if omitted)"
+        )]
+        conversation_id: Option<String>,
+        /// Deprecated and ignored: Bits AI no longer uses agent IDs
+        #[arg(long, hide = true)]
         agent_id: Option<String>,
         #[arg(
             long,
@@ -6508,8 +6517,30 @@ enum BitsActions {
             help = "Start an interactive conversation (Ctrl+D or 'exit' to quit)"
         )]
         interactive: bool,
-        #[arg(long, help = "Automatically create a Bits AI agent if none are found")]
+        /// Deprecated and ignored: Bits AI no longer uses agent IDs
+        #[arg(long, hide = true)]
         auto_create: bool,
+    },
+    /// List or show your Bits AI conversations
+    Conversations {
+        #[command(subcommand)]
+        action: BitsConversationActions,
+    },
+}
+
+#[derive(Subcommand)]
+enum BitsConversationActions {
+    /// List your recent Bits AI conversations
+    List {
+        #[arg(long, help = "Maximum number of conversations to return")]
+        page_size: Option<u32>,
+        #[arg(long, help = "Page token from a previous response, for the next page")]
+        page_token: Option<String>,
+    },
+    /// Show the messages of a Bits AI conversation
+    Get {
+        /// Conversation ID (UUID)
+        conversation_id: String,
     },
 }
 
@@ -13276,11 +13307,12 @@ enum SpansMetricsActions {
 // ---- ACP ----
 #[derive(Subcommand)]
 enum AcpActions {
-    /// Start an ACP server that delegates to Datadog Bits AI
+    /// Start an ACP server that delegates to Datadog Bits Code
     ///
     /// Spawns a local HTTP server implementing the Agent Communication Protocol (ACP).
-    /// Requests are proxied to the Datadog Bits AI agent endpoint
-    /// (/api/unstable/lassie-ng/v1/agents/{id}/messages).
+    /// Each request runs as a Datadog Bits Code session
+    /// (/api/unstable/codegen/ai/v2/chat). An ACP session_id returned by a run
+    /// continues the same session on the next run.
     ///
     /// Endpoints served:
     ///   GET  /agent.json       — ACP agent card
@@ -13288,17 +13320,14 @@ enum AcpActions {
     ///   POST /runs/stream      — streaming run (SSE)
     ///
     /// EXAMPLES:
-    ///   # Start on default port 9099 (auto-discovers first agent)
+    ///   # Start on default port 9099
     ///   pup acp serve
     ///
-    ///   # Start with a specific agent ID
-    ///   pup acp serve --agent-id <uuid>
+    ///   # Attach a repository to each new session
+    ///   pup acp serve --repo github.com/my-org/my-repo
     ///
     ///   # Start on a custom port
     ///   pup acp serve --port 8080
-    ///
-    ///   # Auto-create a Bits AI agent if none are found
-    ///   pup acp serve --auto-create
     #[command(verbatim_doc_comment)]
     Serve {
         #[arg(
@@ -13315,10 +13344,14 @@ enum AcpActions {
         host: String,
         #[arg(
             long,
-            help = "Datadog Bits AI agent ID to proxy (auto-discovered if omitted)"
+            help = "Repository to attach to each new Bits Code session (e.g. github.com/org/repo)"
         )]
+        repo: Option<String>,
+        /// Deprecated and ignored: Bits AI no longer uses agent IDs
+        #[arg(long, hide = true)]
         agent_id: Option<String>,
-        #[arg(long, help = "Automatically create a Bits AI agent if none are found")]
+        /// Deprecated and ignored: Bits AI no longer uses agent IDs
+        #[arg(long, hide = true)]
         auto_create: bool,
     },
 }
@@ -18853,6 +18886,7 @@ async fn execute_cli(
         Commands::Bits { action } => match action {
             BitsActions::Ask {
                 query,
+                conversation_id,
                 agent_id,
                 no_stream,
                 interactive,
@@ -18861,6 +18895,7 @@ async fn execute_cli(
                 commands::bits::ask(
                     &cfg,
                     query.as_deref(),
+                    conversation_id,
                     agent_id,
                     !no_stream,
                     interactive,
@@ -18868,6 +18903,18 @@ async fn execute_cli(
                 )
                 .await?;
             }
+            BitsActions::Conversations { action } => match action {
+                BitsConversationActions::List {
+                    page_size,
+                    page_token,
+                } => {
+                    commands::bits::conversations_list(&cfg, page_size, page_token.as_deref())
+                        .await?;
+                }
+                BitsConversationActions::Get { conversation_id } => {
+                    commands::bits::conversations_get(&cfg, &conversation_id).await?;
+                }
+            },
         },
         // --- Security ---
         Commands::Security { action } => {
@@ -22577,10 +22624,11 @@ async fn execute_cli(
             AcpActions::Serve {
                 port,
                 host,
+                repo,
                 agent_id,
                 auto_create,
             } => {
-                commands::acp::serve(&cfg, port, &host, agent_id, auto_create).await?;
+                commands::acp::serve(&cfg, port, &host, agent_id, auto_create, repo).await?;
             }
         },
         // --- Agent ---

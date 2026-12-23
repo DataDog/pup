@@ -8,6 +8,7 @@ pub mod api_keys;
 pub mod apm;
 pub mod app_builder;
 pub mod app_keys;
+pub mod assistant_api;
 pub mod audit_logs;
 pub mod auth;
 #[cfg(not(all(
@@ -26,6 +27,8 @@ pub mod cloud;
 pub mod cloud_auth;
 pub mod cloudflare;
 pub mod code_coverage;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod codegen_api;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod completions;
 pub mod confluent_cloud;
@@ -72,7 +75,6 @@ pub mod infrastructure;
 pub mod integrations;
 pub mod investigations;
 pub mod kafka;
-pub mod lassie;
 pub mod llm_obs;
 pub mod logs;
 pub mod logs_restriction;

@@ -1,16 +1,21 @@
-use crate::commands::lassie;
-use crate::config::Config;
-/// ACP (Agent Communication Protocol) server that proxies to Datadog Bits AI.
-///
-/// Starts a local HTTP server implementing ACP and delegates requests to
-/// the Datadog Bits AI agent endpoint (/api/unstable/lassie-ng/v1/agents/{id}/messages).
-/// Requires OAuth2 with notebooks_read + notebooks_write scopes, or API key auth.
-///
-/// Protocol:  https://agentcommunicationprotocol.dev/
-/// Endpoint:  GET  /agent.json       — agent card
-///            POST /runs             — synchronous run
-///            POST /runs/stream      — streaming run (SSE)
+//! ACP (Agent Communication Protocol) server that proxies to Datadog Bits Code.
+//!
+//! Starts a local HTTP server implementing ACP (and an OpenAI-compatible chat
+//! completions endpoint) and runs each request as a Datadog Bits Code session
+//! through the codegen API (see [`crate::commands::codegen_api`]). The ACP
+//! `session_id` is the Bits Code session ID, so passing it back continues the
+//! same session. Requires OAuth2 with the `bits_dev_write` scope, or API keys.
+//!
+//! Protocol:  https://agentcommunicationprotocol.dev/
+//! Endpoint:  GET  /agent.json       — agent card
+//!            POST /runs             — synchronous run
+//!            POST /runs/stream      — streaming run (SSE)
+
 use anyhow::Result;
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::commands::codegen_api::{self, PollConfig, TurnUpdate, TurnWatcher};
+use crate::config::Config;
 
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::{
@@ -21,6 +26,18 @@ use tokio::{
 pub const DEFAULT_PORT: u16 = 9099;
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 
+/// Agent identifier reported in ACP responses and the agent card.
+#[cfg(not(target_arch = "wasm32"))]
+const AGENT_NAME: &str = "datadog-bits-code";
+
+/// Upstream settings shared by every connection.
+#[cfg(not(target_arch = "wasm32"))]
+struct Backend {
+    cfg: Config,
+    repo: Option<String>,
+    poll: PollConfig,
+}
+
 /// Starts the ACP server on the given host and port.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn serve(
@@ -29,28 +46,14 @@ pub async fn serve(
     host: &str,
     agent_id: Option<String>,
     auto_create: bool,
+    repo: Option<String>,
 ) -> Result<()> {
     cfg.validate_auth()?;
-
-    let app_base = format!("https://{}", cfg.auth_host());
-    let access_token = cfg.access_token.clone();
-    let api_key = cfg.api_key.clone();
-    let app_key = cfg.app_key.clone();
-
-    // Resolve agent ID: use provided value or auto-discover from GET /agents.
-    let agent_id = match agent_id {
-        Some(id) if !id.is_empty() => id,
-        _ => {
-            lassie::resolve_agent_id(
-                &app_base,
-                access_token.as_deref(),
-                api_key.as_deref(),
-                app_key.as_deref(),
-                auto_create,
-            )
-            .await?
-        }
-    };
+    if let Some(warning) =
+        crate::commands::bits::ignored_agent_flags_warning(agent_id.as_deref(), auto_create)
+    {
+        eprintln!("{warning}");
+    }
 
     let addr = format!("{host}:{port}");
     let listener = TcpListener::bind(&addr)
@@ -63,31 +66,30 @@ pub async fn serve(
     eprintln!("  Sync run:    POST {base_url}/runs");
     eprintln!("  Stream run:  POST {base_url}/runs/stream");
     eprintln!(
-        "  Datadog Bits AI agent: {app_base}{}/agents/{agent_id}",
-        lassie::LASSIE_BASE
+        "  Datadog Bits Code API: {}{}",
+        cfg.api_base_url(),
+        codegen_api::CHAT_PATH
     );
+    if let Some(repo) = &repo {
+        eprintln!("  Repository:  {repo}");
+    }
     eprintln!("Press Ctrl+C to stop.");
 
+    let backend = Backend {
+        cfg: cfg.clone(),
+        repo,
+        poll: PollConfig::default(),
+    };
+    accept_loop(listener, std::sync::Arc::new(backend)).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn accept_loop(listener: TcpListener, backend: std::sync::Arc<Backend>) -> Result<()> {
     loop {
         let (stream, peer_addr) = listener.accept().await?;
-        let app_base = app_base.clone();
-        let agent_id = agent_id.clone();
-        let access_token = access_token.clone();
-        let api_key = api_key.clone();
-        let app_key = app_key.clone();
-
+        let backend = backend.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle_connection(
-                stream,
-                peer_addr,
-                &app_base,
-                &agent_id,
-                access_token.as_deref(),
-                api_key.as_deref(),
-                app_key.as_deref(),
-            )
-            .await
-            {
+            if let Err(e) = handle_connection(stream, peer_addr, &backend).await {
                 eprintln!("[{peer_addr}] Error: {e}");
             }
         });
@@ -98,11 +100,7 @@ pub async fn serve(
 async fn handle_connection(
     stream: tokio::net::TcpStream,
     peer_addr: std::net::SocketAddr,
-    app_base: &str,
-    agent_id: &str,
-    access_token: Option<&str>,
-    api_key: Option<&str>,
-    app_key: Option<&str>,
+    backend: &Backend,
 ) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
@@ -142,35 +140,11 @@ async fn handle_connection(
 
     match (method, path) {
         ("GET", "/agent.json") | ("GET", "/.well-known/agent.json") => {
-            write_agent_card(&mut writer, agent_id).await
+            write_agent_card(&mut writer).await
         }
         // ACP endpoints
-        ("POST", "/runs") => {
-            handle_run(
-                &mut writer,
-                app_base,
-                agent_id,
-                access_token,
-                api_key,
-                app_key,
-                &body,
-                false,
-            )
-            .await
-        }
-        ("POST", "/runs/stream") => {
-            handle_run(
-                &mut writer,
-                app_base,
-                agent_id,
-                access_token,
-                api_key,
-                app_key,
-                &body,
-                true,
-            )
-            .await
-        }
+        ("POST", "/runs") => handle_run(&mut writer, backend, &body, false).await,
+        ("POST", "/runs/stream") => handle_run(&mut writer, backend, &body, true).await,
         // OpenAI-compatible endpoints (for opencode / ai-sdk clients)
         ("GET", "/models") | ("GET", "/v1/models") => {
             write_json_response(
@@ -184,16 +158,7 @@ async fn handle_connection(
             .await
         }
         ("POST", "/chat/completions") | ("POST", "/v1/chat/completions") => {
-            handle_openai_completions(
-                &mut writer,
-                app_base,
-                agent_id,
-                access_token,
-                api_key,
-                app_key,
-                &body,
-            )
-            .await
+            handle_openai_completions(&mut writer, backend, &body).await
         }
         ("OPTIONS", _) => {
             writer
@@ -212,10 +177,10 @@ async fn handle_connection(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn write_agent_card(writer: &mut OwnedWriteHalf, agent_id: &str) -> Result<()> {
+async fn write_agent_card(writer: &mut OwnedWriteHalf) -> Result<()> {
     let card = serde_json::json!({
         "name": "Datadog AI Agent",
-        "description": "Datadog Bits AI Agent — answers questions about your Datadog environment, metrics, logs, monitors, and more.",
+        "description": "Datadog Bits Code agent — answers questions about your Datadog environment, metrics, logs, monitors, and code.",
         "version": "1.0.0",
         "url": "",
         "capabilities": {
@@ -223,9 +188,9 @@ async fn write_agent_card(writer: &mut OwnedWriteHalf, agent_id: &str) -> Result
         },
         "metadata": {
             "provider": "Datadog",
-            "backend": "datadog-bits-ai",
-            "agent_id": agent_id,
-            "endpoint": format!("{}/agents/{agent_id}/messages", lassie::LASSIE_BASE)
+            "backend": "datadog-bits-code",
+            "agent_id": AGENT_NAME,
+            "endpoint": codegen_api::CHAT_PATH
         }
     });
     write_json_response(writer, 200, card).await
@@ -233,14 +198,9 @@ async fn write_agent_card(writer: &mut OwnedWriteHalf, agent_id: &str) -> Result
 
 /// Handles both sync (`POST /runs`) and streaming (`POST /runs/stream`) ACP requests.
 #[cfg(not(target_arch = "wasm32"))]
-#[allow(clippy::too_many_arguments)]
 async fn handle_run(
     writer: &mut OwnedWriteHalf,
-    app_base: &str,
-    agent_id: &str,
-    access_token: Option<&str>,
-    api_key: Option<&str>,
-    app_key: Option<&str>,
+    backend: &Backend,
     body: &[u8],
     streaming: bool,
 ) -> Result<()> {
@@ -256,95 +216,163 @@ async fn handle_run(
         }
     };
 
-    let message = match extract_acp_message(&acp_req) {
-        Some(m) => m,
-        None => {
+    let Some(message) = extract_acp_message(&acp_req) else {
+        return write_json_response(
+            writer,
+            400,
+            serde_json::json!({"error": "missing user message in input"}),
+        )
+        .await;
+    };
+
+    let session_id = acp_req
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    if let Some(id) = session_id {
+        if codegen_api::validate_chat_id(id).is_err() {
             return write_json_response(
                 writer,
                 400,
-                serde_json::json!({"error": "missing user message in input"}),
+                serde_json::json!({"error": "session_id must be a session_id returned by an earlier run"}),
             )
             .await;
         }
-    };
+    }
 
-    let acp_run_id = uuid::Uuid::new_v4().to_string();
-
-    // Bits AI request: {"input": "...", "stream": bool}
-    let lassie_body = serde_json::json!({
-        "input": message,
-        "stream": streaming,
-    });
-
-    let url = format!(
-        "{app_base}{}/agents/{agent_id}/messages",
-        lassie::LASSIE_BASE
-    );
-    let client = reqwest::Client::new();
-    let mut req = client
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .header(
-            "Accept",
-            if streaming {
-                "text/event-stream"
-            } else {
-                "application/json"
-            },
-        );
-
-    req = match lassie::add_auth(req, access_token, api_key, app_key) {
-        Ok(r) => r,
-        Err(_) => {
-            return write_json_response(
-                writer,
-                401,
-                serde_json::json!({"error": "no authentication configured"}),
-            )
-            .await;
-        }
-    };
-
-    let resp = match req.json(&lassie_body).send().await {
-        Ok(r) => r,
+    let chat_id = match start_turn(backend, session_id, &message).await {
+        Ok(id) => id,
         Err(e) => {
             return write_json_response(
                 writer,
-                502,
-                serde_json::json!({"error": format!("upstream request failed: {e}")}),
+                upstream_status(&e),
+                serde_json::json!({"error": format!("Datadog Bits Code error: {e:#}")}),
             )
             .await;
         }
     };
 
-    if !resp.status().is_success() {
-        let status = resp.status().as_u16();
-        let err_body = resp.text().await.unwrap_or_default();
-        return write_json_response(
-            writer,
-            status,
-            serde_json::json!({"error": format!("Datadog Bits AI error (HTTP {status}): {err_body}")}),
-        )
-        .await;
-    }
-
+    let run_id = uuid::Uuid::new_v4().to_string();
     if streaming {
-        stream_lassie_to_acp(writer, resp, &acp_run_id, agent_id).await
+        stream_run(writer, backend, &chat_id, &run_id).await
     } else {
-        collect_lassie_to_acp(writer, resp, &acp_run_id, agent_id).await
+        collect_run(writer, backend, &chat_id, &run_id).await
     }
 }
 
-/// Handles OpenAI-compatible POST /chat/completions, proxying to Datadog Bits AI.
+/// Waits for the turn and returns a single ACP run response.
 #[cfg(not(target_arch = "wasm32"))]
-#[allow(clippy::too_many_arguments)]
+async fn collect_run(
+    writer: &mut OwnedWriteHalf,
+    backend: &Backend,
+    chat_id: &str,
+    run_id: &str,
+) -> Result<()> {
+    match drive_turn(backend, chat_id, &mut Sink::Silent).await {
+        Ok(text) => {
+            let body = serde_json::json!({
+                "run_id": run_id,
+                "agent_id": AGENT_NAME,
+                "session_id": chat_id,
+                "status": "completed",
+                "output": acp_output(&text)
+            });
+            write_json_response(writer, 200, body).await
+        }
+        Err(e) => {
+            let body = serde_json::json!({
+                "run_id": run_id,
+                "agent_id": AGENT_NAME,
+                "session_id": chat_id,
+                "status": "error",
+                "error": format!("{e:#}")
+            });
+            write_json_response(writer, 502, body).await
+        }
+    }
+}
+
+/// Streams the turn as ACP SSE events.
+#[cfg(not(target_arch = "wasm32"))]
+async fn stream_run(
+    writer: &mut OwnedWriteHalf,
+    backend: &Backend,
+    chat_id: &str,
+    run_id: &str,
+) -> Result<()> {
+    write_sse_headers(writer).await?;
+    write_sse_event(
+        writer,
+        "run_created",
+        &serde_json::json!({
+            "type": "run_created",
+            "run_id": run_id,
+            "agent_id": AGENT_NAME,
+            "session_id": chat_id,
+            "status": "running"
+        }),
+    )
+    .await?;
+
+    let mut sink = Sink::Acp {
+        writer,
+        run_id: run_id.to_string(),
+        message_started: false,
+    };
+    let result = drive_turn(backend, chat_id, &mut sink).await;
+    let Sink::Acp { writer, .. } = sink else {
+        unreachable!("sink variant is fixed above");
+    };
+
+    match result {
+        Ok(text) => {
+            write_sse_event(
+                writer,
+                "message_completed",
+                &serde_json::json!({
+                    "type": "message_completed",
+                    "run_id": run_id,
+                    "message": {"role": "assistant", "content": [{"type": "text", "text": &text}]}
+                }),
+            )
+            .await?;
+            write_sse_event(
+                writer,
+                "run_completed",
+                &serde_json::json!({
+                    "type": "run_completed",
+                    "run_id": run_id,
+                    "agent_id": AGENT_NAME,
+                    "session_id": chat_id,
+                    "status": "completed",
+                    "output": acp_output(&text)
+                }),
+            )
+            .await
+        }
+        Err(e) => {
+            write_sse_event(
+                writer,
+                "run_completed",
+                &serde_json::json!({
+                    "type": "run_completed",
+                    "run_id": run_id,
+                    "agent_id": AGENT_NAME,
+                    "session_id": chat_id,
+                    "status": "error",
+                    "error": format!("{e:#}")
+                }),
+            )
+            .await
+        }
+    }
+}
+
+/// Handles OpenAI-compatible POST /chat/completions as a new Bits Code session.
+#[cfg(not(target_arch = "wasm32"))]
 async fn handle_openai_completions(
     writer: &mut OwnedWriteHalf,
-    app_base: &str,
-    agent_id: &str,
-    access_token: Option<&str>,
-    api_key: Option<&str>,
-    app_key: Option<&str>,
+    backend: &Backend,
     body: &[u8],
 ) -> Result<()> {
     let req: serde_json::Value = match serde_json::from_slice(body) {
@@ -353,7 +381,7 @@ async fn handle_openai_completions(
             return write_json_response(
                 writer,
                 400,
-                serde_json::json!({"error": {"message": format!("invalid JSON: {e}"), "type": "invalid_request_error"}}),
+                openai_error(&format!("invalid JSON: {e}"), "invalid_request_error"),
             )
             .await;
         }
@@ -366,107 +394,60 @@ async fn handle_openai_completions(
         .unwrap_or("datadog-ai")
         .to_string();
 
-    // Extract the last user message from the OpenAI messages array
-    let message = match extract_openai_message(&req) {
-        Some(m) => m,
-        None => {
-            return write_json_response(
-                writer,
-                400,
-                serde_json::json!({"error": {"message": "no user message found", "type": "invalid_request_error"}}),
-            )
-            .await;
-        }
+    let Some(message) = extract_openai_message(&req) else {
+        return write_json_response(
+            writer,
+            400,
+            openai_error("no user message found", "invalid_request_error"),
+        )
+        .await;
     };
 
-    let lassie_body = serde_json::json!({
-        "input": message,
-        "stream": streaming,
-    });
-
-    let url = format!(
-        "{app_base}{}/agents/{agent_id}/messages",
-        lassie::LASSIE_BASE
-    );
-    let client = reqwest::Client::new();
-    let mut lreq = client
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .header(
-            "Accept",
-            if streaming {
-                "text/event-stream"
-            } else {
-                "application/json"
-            },
-        );
-
-    lreq = match lassie::add_auth(lreq, access_token, api_key, app_key) {
-        Ok(r) => r,
-        Err(_) => {
-            return write_json_response(
-                writer,
-                401,
-                serde_json::json!({"error": {"message": "no authentication configured", "type": "authentication_error"}}),
-            )
-            .await;
-        }
-    };
-
-    let resp = match lreq.json(&lassie_body).send().await {
-        Ok(r) => r,
+    let chat_id = match start_turn(backend, None, &message).await {
+        Ok(id) => id,
         Err(e) => {
             return write_json_response(
                 writer,
-                502,
-                serde_json::json!({"error": {"message": format!("upstream error: {e}"), "type": "api_error"}}),
+                upstream_status(&e),
+                openai_error(&format!("Datadog Bits Code error: {e:#}"), "api_error"),
             )
             .await;
         }
     };
 
-    if !resp.status().is_success() {
-        let status = resp.status().as_u16();
-        let err_body = resp.text().await.unwrap_or_default();
-        return write_json_response(
-            writer,
-            status,
-            serde_json::json!({"error": {"message": format!("Datadog Bits AI error (HTTP {status}): {err_body}"), "type": "api_error"}}),
-        )
-        .await;
-    }
-
+    let chunk = OpenAiChunk {
+        id: format!("chatcmpl-{}", uuid::Uuid::new_v4()),
+        created: unix_now(),
+        model,
+    };
     if streaming {
-        stream_lassie_as_openai(writer, resp, &model).await
+        stream_openai(writer, backend, &chat_id, chunk).await
     } else {
-        collect_lassie_as_openai(writer, resp, &model).await
+        collect_openai(writer, backend, &chat_id, &chunk).await
     }
 }
 
-/// Collects Datadog Bits AI response and returns OpenAI chat completion format.
+/// Waits for the turn and returns an OpenAI chat completion.
 #[cfg(not(target_arch = "wasm32"))]
-async fn collect_lassie_as_openai(
+async fn collect_openai(
     writer: &mut OwnedWriteHalf,
-    resp: reqwest::Response,
-    model: &str,
+    backend: &Backend,
+    chat_id: &str,
+    chunk: &OpenAiChunk,
 ) -> Result<()> {
-    let val: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to parse Datadog Bits AI response: {e}"))?;
-
-    let text = extract_lassie_text(&val);
-    let completion_id = format!("chatcmpl-{}", uuid::Uuid::new_v4());
-    let created = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let text = match drive_turn(backend, chat_id, &mut Sink::Silent).await {
+        Ok(text) => text,
+        Err(e) => {
+            return write_json_response(writer, 502, openai_error(&format!("{e:#}"), "api_error"))
+                .await;
+        }
+    };
 
     let body = serde_json::json!({
-        "id": completion_id,
+        "id": &chunk.id,
         "object": "chat.completion",
-        "created": created,
-        "model": model,
+        "created": chunk.created,
+        "model": &chunk.model,
         "choices": [{
             "index": 0,
             "message": {"role": "assistant", "content": text},
@@ -481,378 +462,209 @@ async fn collect_lassie_as_openai(
     write_json_response(writer, 200, body).await
 }
 
-/// Streams Datadog Bits AI SSE as OpenAI chat completion chunks.
+/// Streams the turn as OpenAI chat completion chunks.
 #[cfg(not(target_arch = "wasm32"))]
-async fn stream_lassie_as_openai(
+async fn stream_openai(
     writer: &mut OwnedWriteHalf,
-    resp: reqwest::Response,
-    model: &str,
+    backend: &Backend,
+    chat_id: &str,
+    chunk: OpenAiChunk,
 ) -> Result<()> {
-    use futures::StreamExt;
+    write_sse_headers(writer).await?;
+    let role = chunk.with_delta(
+        serde_json::json!({"role": "assistant", "content": ""}),
+        None,
+    );
+    write_sse_data(writer, &role).await?;
 
-    writer
-        .write_all(
-            b"HTTP/1.1 200 OK\r\n\
-              Content-Type: text/event-stream\r\n\
-              Cache-Control: no-cache\r\n\
-              X-Accel-Buffering: no\r\n\
-              Access-Control-Allow-Origin: *\r\n\
-              \r\n",
-        )
-        .await?;
+    let mut sink = Sink::OpenAi { writer, chunk };
+    let result = drive_turn(backend, chat_id, &mut sink).await;
+    let Sink::OpenAi { writer, chunk } = sink else {
+        unreachable!("sink variant is fixed above");
+    };
 
-    let completion_id = format!("chatcmpl-{}", uuid::Uuid::new_v4());
-    let created = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    if let Err(e) = result {
+        write_sse_data(writer, &openai_error(&format!("{e:#}"), "api_error")).await?;
+    }
+    let finish = chunk.with_delta(serde_json::json!({}), Some("stop"));
+    write_sse_data(writer, &finish).await?;
+    writer.write_all(b"data: [DONE]\n\n").await?;
+    Ok(())
+}
 
-    // Send role chunk first
-    let role_chunk = serde_json::json!({
-        "id": &completion_id,
-        "object": "chat.completion.chunk",
-        "created": created,
-        "model": model,
-        "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}]
-    });
-    writer
-        .write_all(format!("data: {}\n\n", role_chunk).as_bytes())
-        .await?;
+// ---------------------------------------------------------------------------
+// Bits Code turn handling
+// ---------------------------------------------------------------------------
 
-    let mut buffer = String::new();
-    let mut bytes_stream = resp.bytes_stream();
+/// Sends `message` as a follow-up to `session_id`, or creates a new session.
+/// Returns the session ID.
+#[cfg(not(target_arch = "wasm32"))]
+async fn start_turn(backend: &Backend, session_id: Option<&str>, message: &str) -> Result<String> {
+    match session_id {
+        Some(chat_id) => {
+            codegen_api::send_message(&backend.cfg, chat_id, message).await?;
+            Ok(chat_id.to_string())
+        }
+        None => codegen_api::create_chat(&backend.cfg, message, backend.repo.as_deref()).await,
+    }
+}
 
-    while let Some(chunk_result) = bytes_stream.next().await {
-        let chunk = chunk_result.map_err(|e| anyhow::anyhow!("stream read error: {e}"))?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-        while let Some(end) = buffer.find("\n\n") {
-            let event_block = buffer[..end].to_string();
-            buffer = buffer[end + 2..].to_string();
-
-            for line in event_block.lines() {
-                let Some(data_str) = line.strip_prefix("data: ") else {
-                    continue;
-                };
-
-                if data_str.trim() == "[DONE]" {
-                    // Send finish chunk then [DONE]
-                    let finish = serde_json::json!({
-                        "id": &completion_id,
-                        "object": "chat.completion.chunk",
-                        "created": created,
-                        "model": model,
-                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
-                    });
-                    writer
-                        .write_all(format!("data: {finish}\n\ndata: [DONE]\n\n").as_bytes())
-                        .await?;
-                    return Ok(());
+/// Polls the session until the turn finishes, forwarding new reply text to
+/// `sink`. Returns the full reply.
+#[cfg(not(target_arch = "wasm32"))]
+async fn drive_turn(backend: &Backend, chat_id: &str, sink: &mut Sink<'_>) -> Result<String> {
+    let mut watcher = TurnWatcher::default();
+    let deadline = tokio::time::Instant::now() + backend.poll.timeout;
+    loop {
+        let chat = codegen_api::get_chat(&backend.cfg, chat_id).await?;
+        match watcher.observe(&chat)? {
+            TurnUpdate::Done { deltas, text } => {
+                for delta in &deltas {
+                    sink.delta(delta).await?;
                 }
-
-                let Ok(val) = serde_json::from_str::<serde_json::Value>(data_str) else {
-                    continue;
-                };
-
-                if val
-                    .get("message_type")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|t| t == "assistant_message")
-                {
-                    let content = val.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                    if !content.is_empty() {
-                        let oai_chunk = serde_json::json!({
-                            "id": &completion_id,
-                            "object": "chat.completion.chunk",
-                            "created": created,
-                            "model": model,
-                            "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": null}]
-                        });
-                        writer
-                            .write_all(format!("data: {oai_chunk}\n\n").as_bytes())
-                            .await?;
-                    }
+                return Ok(text);
+            }
+            TurnUpdate::Pending { deltas } if deltas.is_empty() => sink.keepalive().await?,
+            TurnUpdate::Pending { deltas } => {
+                for delta in &deltas {
+                    sink.delta(delta).await?;
                 }
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            anyhow::bail!(
+                "timed out after {}s waiting for Bits Code session {chat_id}; it may still be running in Datadog",
+                backend.poll.timeout.as_secs()
+            );
+        }
+        tokio::time::sleep(backend.poll.interval).await;
+    }
+}
+
+/// Where new reply text goes while a turn runs.
+#[cfg(not(target_arch = "wasm32"))]
+enum Sink<'a> {
+    /// Sync responses: text is only returned at the end.
+    Silent,
+    /// ACP streaming run.
+    Acp {
+        writer: &'a mut OwnedWriteHalf,
+        run_id: String,
+        message_started: bool,
+    },
+    /// OpenAI-compatible streaming completion.
+    OpenAi {
+        writer: &'a mut OwnedWriteHalf,
+        chunk: OpenAiChunk,
+    },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Sink<'_> {
+    async fn delta(&mut self, text: &str) -> Result<()> {
+        match self {
+            Sink::Silent => Ok(()),
+            Sink::Acp {
+                writer,
+                run_id,
+                message_started,
+            } => {
+                if !*message_started {
+                    *message_started = true;
+                    write_sse_event(
+                        writer,
+                        "message_created",
+                        &serde_json::json!({"type": "message_created", "run_id": run_id, "role": "assistant"}),
+                    )
+                    .await?;
+                }
+                write_sse_event(
+                    writer,
+                    "message_chunk",
+                    &serde_json::json!({
+                        "type": "message_chunk",
+                        "run_id": run_id,
+                        "delta": {"role": "assistant", "content": [{"type": "text", "text": text}]}
+                    }),
+                )
+                .await
+            }
+            Sink::OpenAi { writer, chunk } => {
+                let data = chunk.with_delta(serde_json::json!({"content": text}), None);
+                write_sse_data(writer, &data).await
             }
         }
     }
 
-    // Fallback close
-    let finish = serde_json::json!({
-        "id": &completion_id,
-        "object": "chat.completion.chunk",
-        "created": created,
-        "model": model,
-        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
-    });
-    writer
-        .write_all(format!("data: {finish}\n\ndata: [DONE]\n\n").as_bytes())
-        .await?;
-    Ok(())
-}
-
-/// Collects the full Datadog Bits AI response and returns a single ACP run response.
-#[cfg(not(target_arch = "wasm32"))]
-async fn collect_lassie_to_acp(
-    writer: &mut OwnedWriteHalf,
-    resp: reqwest::Response,
-    run_id: &str,
-    agent_id: &str,
-) -> Result<()> {
-    let val: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to parse Datadog Bits AI response: {e}"))?;
-
-    let text = extract_lassie_text(&val);
-    let lassie_run_id = val.get("run_id").and_then(|v| v.as_str()).unwrap_or(run_id);
-
-    let body = serde_json::json!({
-        "run_id": run_id,
-        "agent_id": agent_id,
-        "session_id": lassie_run_id,
-        "status": "completed",
-        "output": [{"role": "assistant", "content": [{"type": "text", "text": text}]}]
-    });
-    write_json_response(writer, 200, body).await
-}
-
-/// Streams Datadog Bits AI SSE output as ACP SSE events.
-#[cfg(not(target_arch = "wasm32"))]
-async fn stream_lassie_to_acp(
-    writer: &mut OwnedWriteHalf,
-    resp: reqwest::Response,
-    acp_run_id: &str,
-    agent_id: &str,
-) -> Result<()> {
-    use futures::StreamExt;
-
-    writer
-        .write_all(
-            b"HTTP/1.1 200 OK\r\n\
-              Content-Type: text/event-stream\r\n\
-              Cache-Control: no-cache\r\n\
-              X-Accel-Buffering: no\r\n\
-              Access-Control-Allow-Origin: *\r\n\
-              \r\n",
-        )
-        .await?;
-
-    write_sse_event(
-        writer,
-        "run_created",
-        &serde_json::json!({
-            "type": "run_created",
-            "run_id": acp_run_id,
-            "agent_id": agent_id,
-            "status": "running"
-        }),
-    )
-    .await?;
-
-    let mut buffer = String::new();
-    let mut lassie_run_id = String::new();
-    let mut message_started = false;
-    let mut run_completed = false;
-    let mut full_text = String::new();
-    let mut bytes_stream = resp.bytes_stream();
-
-    while let Some(chunk_result) = bytes_stream.next().await {
-        let chunk = chunk_result.map_err(|e| anyhow::anyhow!("stream read error: {e}"))?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-
-        while let Some(end) = buffer.find("\n\n") {
-            let event_block = buffer[..end].to_string();
-            buffer = buffer[end + 2..].to_string();
-
-            for line in event_block.lines() {
-                let Some(data_str) = line.strip_prefix("data: ") else {
-                    continue;
-                };
-
-                // [DONE] marks end of SSE stream
-                if data_str.trim() == "[DONE]" {
-                    // Only emit run_completed here if stop_reason didn't already send it
-                    if message_started && !run_completed {
-                        write_sse_event(
-                            writer,
-                            "run_completed",
-                            &serde_json::json!({
-                                "type": "run_completed",
-                                "run_id": acp_run_id,
-                                "agent_id": agent_id,
-                                "session_id": &lassie_run_id,
-                                "status": "completed",
-                                "output": [{"role": "assistant", "content": [{"type": "text", "text": &full_text}]}]
-                            }),
-                        )
-                        .await?;
-                    }
-                    return Ok(());
-                }
-
-                let Ok(val) = serde_json::from_str::<serde_json::Value>(data_str) else {
-                    continue;
-                };
-
-                let msg_type = val
-                    .get("message_type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-
-                // Capture run_id from any event that carries it
-                if lassie_run_id.is_empty() {
-                    if let Some(rid) = val.get("run_id").and_then(|v| v.as_str()) {
-                        lassie_run_id = rid.to_string();
-                    }
-                }
-
-                match msg_type {
-                    "assistant_message" => {
-                        let content = val.get("content").and_then(|v| v.as_str()).unwrap_or("");
-
-                        if !message_started {
-                            message_started = true;
-                            write_sse_event(
-                                writer,
-                                "message_created",
-                                &serde_json::json!({
-                                    "type": "message_created",
-                                    "run_id": acp_run_id,
-                                    "message_id": val.get("id").and_then(|v| v.as_str()),
-                                    "role": "assistant"
-                                }),
-                            )
-                            .await?;
-                        }
-
-                        if !content.is_empty() {
-                            full_text.push_str(content);
-                            write_sse_event(
-                                writer,
-                                "message_chunk",
-                                &serde_json::json!({
-                                    "type": "message_chunk",
-                                    "run_id": acp_run_id,
-                                    "delta": {
-                                        "role": "assistant",
-                                        "content": [{"type": "text", "text": content}]
-                                    }
-                                }),
-                            )
-                            .await?;
-                        }
-                    }
-                    "stop_reason" => {
-                        let stop = val
-                            .get("stop_reason")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("end_turn");
-
-                        // Emit message_completed + run_completed on any terminal stop reason
-                        let status = match stop {
-                            "end_turn" | "max_steps" | "max_tokens_exceeded" => "completed",
-                            "cancelled" => "cancelled",
-                            "error" => "error",
-                            _ => "completed",
-                        };
-
-                        if message_started {
-                            write_sse_event(
-                                writer,
-                                "message_completed",
-                                &serde_json::json!({
-                                    "type": "message_completed",
-                                    "run_id": acp_run_id,
-                                    "message": {
-                                        "role": "assistant",
-                                        "content": [{"type": "text", "text": &full_text}]
-                                    }
-                                }),
-                            )
-                            .await?;
-                        }
-
-                        write_sse_event(
-                            writer,
-                            "run_completed",
-                            &serde_json::json!({
-                                "type": "run_completed",
-                                "run_id": acp_run_id,
-                                "agent_id": agent_id,
-                                "session_id": &lassie_run_id,
-                                "status": status,
-                                "output": [{"role": "assistant", "content": [{"type": "text", "text": &full_text}]}]
-                            }),
-                        )
-                        .await?;
-                        run_completed = true;
-
-                        // Don't return yet — wait for [DONE] to cleanly close
-                    }
-                    // Skip: thinking_chunk, ping, tool_call_message, usage_statistics
-                    _ => {}
-                }
+    /// Keeps a streaming client's connection open while the session works.
+    async fn keepalive(&mut self) -> Result<()> {
+        match self {
+            Sink::Silent => Ok(()),
+            Sink::Acp { writer, .. } | Sink::OpenAi { writer, .. } => {
+                writer.write_all(b": keepalive\n\n").await?;
+                Ok(())
             }
         }
     }
+}
 
-    // Stream closed without [DONE] — emit completion if we got any content
-    if message_started && !run_completed {
-        write_sse_event(
-            writer,
-            "run_completed",
-            &serde_json::json!({
-                "type": "run_completed",
-                "run_id": acp_run_id,
-                "agent_id": agent_id,
-                "session_id": &lassie_run_id,
-                "status": "completed",
-                "output": [{"role": "assistant", "content": [{"type": "text", "text": &full_text}]}]
-            }),
-        )
-        .await?;
+/// Fields shared by every chunk of one OpenAI streaming completion.
+#[cfg(not(target_arch = "wasm32"))]
+struct OpenAiChunk {
+    id: String,
+    created: u64,
+    model: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OpenAiChunk {
+    fn with_delta(
+        &self,
+        delta: serde_json::Value,
+        finish_reason: Option<&str>,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "id": &self.id,
+            "object": "chat.completion.chunk",
+            "created": self.created,
+            "model": &self.model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]
+        })
     }
-
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Extracts assistant text content from a non-streaming LettaResponse.
-fn extract_lassie_text(val: &serde_json::Value) -> String {
-    let Some(messages) = val.get("messages").and_then(|v| v.as_array()) else {
-        return String::new();
-    };
-    let mut parts = Vec::new();
-    for msg in messages {
-        // Simple format: {"role": "assistant", "content": "..."}
-        if msg.get("role").and_then(|v| v.as_str()) == Some("assistant") {
-            if let Some(content) = msg.get("content").and_then(|v| v.as_str()) {
-                if !content.is_empty() {
-                    parts.push(content.to_string());
-                }
-            }
-        }
-        // Nested format: {"message_type": "assistant_message", "assistant_message": {"content": "..."}}
-        if msg
-            .get("message_type")
-            .and_then(|v| v.as_str())
-            .is_some_and(|t| t == "assistant_message")
-        {
-            if let Some(content) = msg
-                .pointer("/assistant_message/content")
-                .and_then(|v| v.as_str())
-            {
-                if !content.is_empty() {
-                    parts.push(content.to_string());
-                }
-            }
-        }
-    }
-    parts.join("\n")
+/// ACP output array holding one assistant text message.
+#[cfg(not(target_arch = "wasm32"))]
+fn acp_output(text: &str) -> serde_json::Value {
+    serde_json::json!([{"role": "assistant", "content": [{"type": "text", "text": text}]}])
+}
+
+/// OpenAI-style error body.
+#[cfg(not(target_arch = "wasm32"))]
+fn openai_error(message: &str, kind: &str) -> serde_json::Value {
+    serde_json::json!({"error": {"message": message, "type": kind}})
+}
+
+/// HTTP status to return locally for an upstream failure: the upstream error
+/// status when there is one, otherwise 502.
+#[cfg(not(target_arch = "wasm32"))]
+fn upstream_status(err: &anyhow::Error) -> u16 {
+    err.downcast_ref::<crate::raw_client::HttpError>()
+        .map(|e| e.status)
+        .filter(|status| (400..600).contains(status))
+        .unwrap_or(502)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 /// Extracts the first user text message from an ACP input array.
@@ -938,6 +750,21 @@ async fn write_json_response(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+async fn write_sse_headers(writer: &mut OwnedWriteHalf) -> Result<()> {
+    writer
+        .write_all(
+            b"HTTP/1.1 200 OK\r\n\
+              Content-Type: text/event-stream\r\n\
+              Cache-Control: no-cache\r\n\
+              X-Accel-Buffering: no\r\n\
+              Access-Control-Allow-Origin: *\r\n\
+              \r\n",
+        )
+        .await?;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 async fn write_sse_event(
     writer: &mut OwnedWriteHalf,
     event_type: &str,
@@ -949,14 +776,27 @@ async fn write_sse_event(
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+async fn write_sse_data(writer: &mut OwnedWriteHalf, data: &serde_json::Value) -> Result<()> {
+    writer
+        .write_all(format!("data: {data}\n\n").as_bytes())
+        .await?;
+    Ok(())
+}
+
 fn http_reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
+        409 => "Conflict",
+        429 => "Too Many Requests",
         502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
         _ => "Internal Server Error",
     }
 }
@@ -972,6 +812,7 @@ pub async fn serve(
     _host: &str,
     _agent_id: Option<String>,
     _auto_create: bool,
+    _repo: Option<String>,
 ) -> Result<()> {
     anyhow::bail!("acp serve is not supported in WASM")
 }
@@ -983,6 +824,11 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::*;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    const CHAT: &str = "550e8400-e29b-41d4-a716-446655440000";
 
     #[test]
     fn test_extract_acp_message_text_block() {
@@ -1021,32 +867,14 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_lassie_text_simple_role() {
-        let val = serde_json::json!({
-            "messages": [
-                {"role": "user", "content": "hello"},
-                {"role": "assistant", "content": "world"}
-            ],
-            "stop_reason": "end_turn"
-        });
-        assert_eq!(extract_lassie_text(&val), "world");
-    }
-
-    #[test]
-    fn test_extract_lassie_text_nested() {
-        let val = serde_json::json!({
-            "messages": [{
-                "message_type": "assistant_message",
-                "assistant_message": {"content": "nested content"}
-            }]
-        });
-        assert_eq!(extract_lassie_text(&val), "nested content");
-    }
-
-    #[test]
-    fn test_extract_lassie_text_empty() {
-        let val = serde_json::json!({"messages": []});
-        assert_eq!(extract_lassie_text(&val), "");
+    fn test_extract_openai_message_last_user_and_blocks() {
+        let req = serde_json::json!({"messages": [
+            {"role": "user", "content": "first"},
+            {"role": "assistant", "content": "reply"},
+            {"role": "user", "content": [{"type": "text", "text": "sec"}, {"type": "text", "text": "ond"}]}
+        ]});
+        assert_eq!(extract_openai_message(&req), Some("second".to_string()));
+        assert_eq!(extract_openai_message(&serde_json::json!({})), None);
     }
 
     #[test]
@@ -1055,6 +883,493 @@ mod tests {
         assert_eq!(http_reason(400), "Bad Request");
         assert_eq!(http_reason(404), "Not Found");
         assert_eq!(http_reason(401), "Unauthorized");
+        assert_eq!(http_reason(403), "Forbidden");
         assert_eq!(http_reason(502), "Bad Gateway");
+        assert_eq!(http_reason(418), "Internal Server Error");
+    }
+
+    #[test]
+    fn test_upstream_status() {
+        let http = crate::raw_client::HttpError {
+            status: 403,
+            method: "POST".into(),
+            url: "u".into(),
+            body: String::new(),
+            rate_limit: None,
+        };
+        assert_eq!(upstream_status(&anyhow::Error::new(http)), 403);
+        assert_eq!(upstream_status(&anyhow::anyhow!("network down")), 502);
+    }
+
+    // ---- End-to-end tests: local ACP server in front of a mock Datadog API ----
+
+    struct TestServer {
+        url: String,
+        task: tokio::task::JoinHandle<Result<()>>,
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    async fn start_server(cfg: Config, repo: Option<&str>, timeout: Duration) -> TestServer {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let backend = Backend {
+            cfg,
+            repo: repo.map(str::to_string),
+            poll: PollConfig {
+                interval: Duration::from_millis(5),
+                timeout,
+            },
+        };
+        let task = tokio::spawn(accept_loop(listener, Arc::new(backend)));
+        TestServer { url, task }
+    }
+
+    fn completed_chat() -> String {
+        serde_json::json!({
+            "id": CHAT,
+            "status": "completed",
+            "conversation": [
+                {"id": "u1", "role": "user", "content": "q"},
+                {"id": "a1", "role": "assistant", "content": "3 monitors are alerting."}
+            ]
+        })
+        .to_string()
+    }
+
+    async fn mock_create(server: &mut mockito::Server, repo: Option<&str>) -> mockito::Mock {
+        server
+            .mock("POST", codegen_api::CHAT_PATH)
+            .match_body(mockito::Matcher::Json(codegen_api::create_chat_body(
+                "how many monitors alert?",
+                repo,
+            )))
+            .with_status(200)
+            .with_body(format!(r#"{{"id":"{CHAT}","status":"queued"}}"#))
+            .create_async()
+            .await
+    }
+
+    async fn mock_get(server: &mut mockito::Server, body: String) -> mockito::Mock {
+        server
+            .mock(
+                "GET",
+                format!("{}/{CHAT}", codegen_api::CHAT_V3_PATH).as_str(),
+            )
+            .with_status(200)
+            .with_body(body)
+            .create_async()
+            .await
+    }
+
+    fn acp_request(session_id: Option<&str>) -> serde_json::Value {
+        let mut req = serde_json::json!({
+            "input": [{"role": "user", "content": [{"type": "text", "text": "how many monitors alert?"}]}]
+        });
+        if let Some(id) = session_id {
+            req["session_id"] = serde_json::json!(id);
+        }
+        req
+    }
+
+    #[tokio::test]
+    async fn test_acp_sync_run_creates_session_and_returns_reply() {
+        let _lock = lock_env().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let cfg = test_config(&upstream.url());
+        let create = mock_create(&mut upstream, Some("github.com/o/r")).await;
+        let get = mock_get(&mut upstream, completed_chat()).await;
+        let server = start_server(cfg, Some("github.com/o/r"), Duration::from_secs(5)).await;
+
+        let resp = reqwest::Client::new()
+            .post(format!("{}/runs", server.url))
+            .json(&acp_request(None))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["status"], "completed");
+        assert_eq!(body["session_id"], CHAT);
+        assert_eq!(body["agent_id"], AGENT_NAME);
+        assert_eq!(
+            body["output"][0]["content"][0]["text"],
+            "3 monitors are alerting."
+        );
+        create.assert_async().await;
+        get.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_acp_session_id_sends_follow_up() {
+        let _lock = lock_env().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let cfg = test_config(&upstream.url());
+        let follow_up = upstream
+            .mock("POST", codegen_api::MESSAGE_PATH)
+            .match_body(mockito::Matcher::Json(codegen_api::message_body(
+                CHAT,
+                "how many monitors alert?",
+            )))
+            .with_status(200)
+            .with_body(r#"{"disposition":"started"}"#)
+            .create_async()
+            .await;
+        let _get = mock_get(&mut upstream, completed_chat()).await;
+        let server = start_server(cfg, None, Duration::from_secs(5)).await;
+
+        let resp = reqwest::Client::new()
+            .post(format!("{}/runs", server.url))
+            .json(&acp_request(Some(CHAT)))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        follow_up.assert_async().await;
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_acp_stream_run_emits_events() {
+        let _lock = lock_env().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let cfg = test_config(&upstream.url());
+        let _create = mock_create(&mut upstream, None).await;
+        let _get = mock_get(&mut upstream, completed_chat()).await;
+        let server = start_server(cfg, None, Duration::from_secs(5)).await;
+
+        let text = reqwest::Client::new()
+            .post(format!("{}/runs/stream", server.url))
+            .json(&acp_request(None))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let events: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("event: "))
+            .collect();
+        assert_eq!(
+            events,
+            vec![
+                "run_created",
+                "message_created",
+                "message_chunk",
+                "message_completed",
+                "run_completed"
+            ]
+        );
+        assert!(text.contains("3 monitors are alerting."));
+        assert!(text.contains(r#""status":"completed""#));
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_acp_stream_reports_session_error_and_keeps_alive() {
+        let _lock = lock_env().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let cfg = test_config(&upstream.url());
+        let _create = mock_create(&mut upstream, None).await;
+        let _get = mock_get(
+            &mut upstream,
+            r#"{"status":"running","conversation":[{"id":"u1","role":"user","content":"q"}]}"#
+                .to_string(),
+        )
+        .await;
+        let server = start_server(cfg, None, Duration::from_millis(30)).await;
+
+        let text = reqwest::Client::new()
+            .post(format!("{}/runs/stream", server.url))
+            .json(&acp_request(None))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(text.contains(": keepalive"), "{text}");
+        assert!(text.contains(r#""status":"error""#), "{text}");
+        assert!(text.contains("timed out"), "{text}");
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_acp_sync_run_session_failure_returns_502() {
+        let _lock = lock_env().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let cfg = test_config(&upstream.url());
+        let _create = mock_create(&mut upstream, None).await;
+        let _get = mock_get(
+            &mut upstream,
+            r#"{"status":"error","error":{"type":"org_disabled","user_message":"AI is disabled"}}"#
+                .to_string(),
+        )
+        .await;
+        let server = start_server(cfg, None, Duration::from_secs(5)).await;
+
+        let resp = reqwest::Client::new()
+            .post(format!("{}/runs", server.url))
+            .json(&acp_request(None))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 502);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["status"], "error");
+        assert!(body["error"].as_str().unwrap().contains("AI is disabled"));
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_acp_rejects_bad_requests_and_forwards_upstream_status() {
+        let _lock = lock_env().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let cfg = test_config(&upstream.url());
+        let _create = upstream
+            .mock("POST", codegen_api::CHAT_PATH)
+            .with_status(403)
+            .with_body("Forbidden")
+            .create_async()
+            .await;
+        let server = start_server(cfg, None, Duration::from_secs(5)).await;
+        let client = reqwest::Client::new();
+        let runs = format!("{}/runs", server.url);
+
+        let resp = client.post(&runs).body("not json").send().await.unwrap();
+        assert_eq!(resp.status(), 400);
+        let resp = client
+            .post(&runs)
+            .json(&serde_json::json!({"input": []}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 400);
+        let resp = client
+            .post(&runs)
+            .json(&acp_request(Some("../x")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 400);
+
+        let resp = client
+            .post(&runs)
+            .json(&acp_request(None))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert!(body["error"].as_str().unwrap().contains("bits_dev_write"));
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_openai_sync_and_stream_completions() {
+        let _lock = lock_env().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let cfg = test_config(&upstream.url());
+        let _create = mock_create(&mut upstream, None).await;
+        let _get = mock_get(&mut upstream, completed_chat()).await;
+        let server = start_server(cfg, None, Duration::from_secs(5)).await;
+        let client = reqwest::Client::new();
+        let url = format!("{}/v1/chat/completions", server.url);
+        let messages = serde_json::json!([{"role": "user", "content": "how many monitors alert?"}]);
+
+        let body: serde_json::Value = client
+            .post(&url)
+            .json(&serde_json::json!({"model": "m", "messages": messages}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["object"], "chat.completion");
+        assert_eq!(body["model"], "m");
+        assert_eq!(
+            body["choices"][0]["message"]["content"],
+            "3 monitors are alerting."
+        );
+
+        let text = client
+            .post(&url)
+            .json(&serde_json::json!({"stream": true, "messages": messages}))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(text.contains(r#""role":"assistant""#));
+        assert!(text.contains(r#""content":"3 monitors are alerting.""#));
+        assert!(text.contains(r#""finish_reason":"stop""#));
+        assert!(text.trim_end().ends_with("data: [DONE]"));
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_openai_stream_sends_summary_when_session_has_no_reply() {
+        let _lock = lock_env().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let cfg = test_config(&upstream.url());
+        let _create = mock_create(&mut upstream, None).await;
+        let summary_only = serde_json::json!({
+            "id": CHAT,
+            "status": "completed",
+            "summary": "No monitors are alerting.",
+            "conversation": [{"id": "u1", "role": "user", "content": "q"}]
+        });
+        let _get = mock_get(&mut upstream, summary_only.to_string()).await;
+        let server = start_server(cfg, None, Duration::from_secs(5)).await;
+
+        let text = reqwest::Client::new()
+            .post(format!("{}/v1/chat/completions", server.url))
+            .json(&serde_json::json!({
+                "stream": true,
+                "messages": [{"role": "user", "content": "how many monitors alert?"}]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            text.contains(r#""content":"No monitors are alerting.""#),
+            "{text}"
+        );
+        assert!(!text.contains("api_error"), "{text}");
+        assert!(text.trim_end().ends_with("data: [DONE]"));
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_openai_errors() {
+        let _lock = lock_env().await;
+        let mut upstream = mockito::Server::new_async().await;
+        let cfg = test_config(&upstream.url());
+        let _create = mock_create(&mut upstream, None).await;
+        let _get = mock_get(
+            &mut upstream,
+            r#"{"status":"error","error":{"type":"max_turns"}}"#.to_string(),
+        )
+        .await;
+        let server = start_server(cfg, None, Duration::from_secs(5)).await;
+        let client = reqwest::Client::new();
+        let url = format!("{}/chat/completions", server.url);
+        let messages = serde_json::json!([{"role": "user", "content": "how many monitors alert?"}]);
+
+        assert_eq!(
+            client.post(&url).body("{").send().await.unwrap().status(),
+            400
+        );
+        let no_user = serde_json::json!({"messages": [{"role": "system", "content": "x"}]});
+        assert_eq!(
+            client
+                .post(&url)
+                .json(&no_user)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+
+        let resp = client
+            .post(&url)
+            .json(&serde_json::json!({"messages": messages}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 502);
+
+        let text = client
+            .post(&url)
+            .json(&serde_json::json!({"stream": true, "messages": messages}))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(text.contains("max_turns"), "{text}");
+        assert!(text.trim_end().ends_with("data: [DONE]"));
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_static_routes() {
+        let _lock = lock_env().await;
+        let upstream = mockito::Server::new_async().await;
+        let cfg = test_config(&upstream.url());
+        let server = start_server(cfg, None, Duration::from_secs(5)).await;
+        let client = reqwest::Client::new();
+
+        let card: serde_json::Value = client
+            .get(format!("{}/agent.json", server.url))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(card["metadata"]["backend"], "datadog-bits-code");
+        assert_eq!(card["metadata"]["endpoint"], codegen_api::CHAT_PATH);
+
+        let models: serde_json::Value = client
+            .get(format!("{}/v1/models", server.url))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(models["data"][0]["id"], "datadog-ai");
+
+        let resp = client
+            .request(reqwest::Method::OPTIONS, format!("{}/runs", server.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 204);
+        let resp = client
+            .get(format!("{}/nope", server.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 404);
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_serve_requires_auth() {
+        let _lock = lock_env().await;
+        let mut cfg = default_test_config();
+        cfg.api_key = None;
+        cfg.app_key = None;
+        let err = serve(&cfg, 0, "127.0.0.1", None, false, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("authentication"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn test_serve_reports_bind_failure() {
+        let _lock = lock_env().await;
+        let upstream = mockito::Server::new_async().await;
+        let cfg = test_config(&upstream.url());
+        let err = serve(&cfg, 1, "256.0.0.1", Some("old".into()), true, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Failed to bind"), "{err}");
+        cleanup_env();
     }
 }

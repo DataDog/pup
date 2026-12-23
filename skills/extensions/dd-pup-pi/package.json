@@ -3,7 +3,14 @@
   "version": "0.1.0",
   "description": "pi extension exposing the Datadog pup CLI as LLM tools",
   "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
   "pi": {
     "extensions": ["./index.ts"]
+  },
+  "devDependencies": {
+    "typebox": "1.4.10"
   }
 }

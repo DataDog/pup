@@ -466,6 +466,10 @@ jobs:
           node-version: 22
       - name: Test launcher and package builder
         run: node --test 'npm/**/*.test.js'
+      - name: Test Pi extension startup
+        run: |
+          npm ci --prefix skills/extensions/dd-pup-pi --ignore-scripts
+          npm test --prefix skills/extensions/dd-pup-pi
 
   # Required-check name. Aggregates the WASI and browser builds, which run in parallel.
   wasm:

@@ -97,4 +97,6 @@ pub const WRITE_COMMANDS: &[&str] = &[
     "security ticket-creation-rules delete",
     "security ticket-creation-rules reorder",
     "security ticket-creation-rules update",
+    "teams external-permissions delete",
+    "teams external-permissions update",
 ];

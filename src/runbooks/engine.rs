@@ -270,6 +270,11 @@ fn raw_output_args() -> [&'static str; 3] {
     ["--output", "json", "--no-envelope"]
 }
 
+/// Split a pup step's `run` line into arguments.
+fn split_args(run: &str) -> Result<Vec<String>> {
+    Ok(run.split_whitespace().map(String::from).collect())
+}
+
 async fn run_raw(
     exe: &std::path::Path,
     parts: &[String],
@@ -333,7 +338,7 @@ async fn execute_pup(
     let rendered = template::render(run, vars);
     let exe = std::env::current_exe()
         .map_err(|e| anyhow::anyhow!("cannot find current executable: {e}"))?;
-    let parts: Vec<String> = rendered.split_whitespace().map(String::from).collect();
+    let parts = split_args(&rendered)?;
 
     if let Some(poll) = &step.poll {
         let interval = template::parse_duration(&poll.interval)?;
@@ -792,6 +797,36 @@ mod tests {
 
     fn parts(run: &str) -> Vec<String> {
         run.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn test_split_args_keeps_quoted_values_together() {
+        assert_eq!(
+            split_args(r#"logs search --query="service:web status:error" --from=30m --limit=20"#)
+                .unwrap(),
+            [
+                "logs",
+                "search",
+                "--query=service:web status:error",
+                "--from=30m",
+                "--limit=20"
+            ]
+        );
+        assert_eq!(
+            split_args(r#"monitors list --tags="service:web""#).unwrap(),
+            ["monitors", "list", "--tags=service:web"]
+        );
+        assert_eq!(
+            split_args("  slos   list\n").unwrap(),
+            ["slos", "list"],
+            "extra whitespace is ignored"
+        );
+    }
+
+    #[test]
+    fn test_split_args_rejects_an_unclosed_quote() {
+        let err = split_args(r#"logs search --query="service:web"#).unwrap_err();
+        assert!(err.to_string().contains("logs search"), "{err}");
     }
 
     #[test]

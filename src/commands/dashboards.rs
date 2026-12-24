@@ -135,15 +135,17 @@ fn validate_widget(widget: &Widget) -> Result<()> {
     Ok(())
 }
 
-/// Resolve a `--widget-id` or `--index` selector to an array position.
+/// Resolve a `--widget-id` or `--index` selector to a path of indices descending
+/// from `dashboard.widgets` through any nested `group` widgets.
 ///
-/// Exactly one of the two `Option` arguments must be `Some` (enforced at the
-/// clap layer before we get here; the fallback errors are defensive).
-fn locate_widget_index(
+/// `--index` always selects a top-level position in `dashboard.widgets`.
+/// `--widget-id` searches both top-level widgets and widgets nested inside
+/// `group` containers.
+fn locate_widget_path(
     widgets: &[Widget],
     widget_id: Option<i64>,
     index: Option<usize>,
-) -> Result<usize> {
+) -> Result<Vec<usize>> {
     if let Some(idx) = index {
         if idx >= widgets.len() {
             return Err(anyhow::anyhow!(
@@ -151,24 +153,146 @@ fn locate_widget_index(
                 widgets.len()
             ));
         }
-        return Ok(idx);
+        return Ok(vec![idx]);
     }
     let wid = widget_id.ok_or_else(|| anyhow::anyhow!("--widget-id or --index is required"))?;
-    let hits: Vec<usize> = widgets
-        .iter()
-        .enumerate()
-        .filter(|(_, w)| w.id == Some(wid))
-        .map(|(i, _)| i)
-        .collect();
-    match hits.as_slice() {
-        [] => Err(anyhow::anyhow!(
+    let mut hits = Vec::new();
+    collect_widget_id_paths(widgets, wid, &mut Vec::new(), &mut hits);
+    match hits.len() {
+        0 => Err(anyhow::anyhow!(
             "no widget with id {wid} found in dashboard"
         )),
-        [i] => Ok(*i),
-        _ => Err(anyhow::anyhow!(
-            "widget id {wid} is ambiguous ({} matches); use --index instead",
-            hits.len()
+        1 => Ok(hits.pop().expect("len checked to be 1")),
+        n if hits.iter().any(|path| path.len() > 1) => Err(anyhow::anyhow!(
+            "widget id {wid} is ambiguous ({n} matches). --index only selects top-level widgets. \
+             Inspect or edit the full dashboard to work with a nested match."
         )),
+        n => Err(anyhow::anyhow!(
+            "widget id {wid} is ambiguous ({n} matches); use --index instead"
+        )),
+    }
+}
+
+fn collect_widget_id_paths(
+    widgets: &[Widget],
+    wid: i64,
+    prefix: &mut Vec<usize>,
+    hits: &mut Vec<Vec<usize>>,
+) {
+    for (i, widget) in widgets.iter().enumerate() {
+        prefix.push(i);
+        if widget.id == Some(wid) {
+            hits.push(prefix.clone());
+        }
+        if let WidgetDefinition::GroupWidgetDefinition(group) = &widget.definition {
+            collect_widget_id_paths(&group.widgets, wid, prefix, hits);
+        }
+        prefix.pop();
+    }
+}
+
+fn widget_at<'a>(mut widgets: &'a [Widget], path: &[usize]) -> Result<&'a Widget> {
+    let (&last, parents) = path
+        .split_last()
+        .ok_or_else(|| anyhow::anyhow!("empty widget path"))?;
+    for &idx in parents {
+        let widget = widgets
+            .get(idx)
+            .ok_or_else(|| anyhow::anyhow!("widget index {idx} out of range"))?;
+        widgets = match &widget.definition {
+            WidgetDefinition::GroupWidgetDefinition(group) => &group.widgets,
+            _ => anyhow::bail!("widget at index {idx} is not a group"),
+        };
+    }
+    widgets
+        .get(last)
+        .ok_or_else(|| anyhow::anyhow!("widget index {last} out of range"))
+}
+
+fn parent_widgets_mut<'a>(
+    mut widgets: &'a mut Vec<Widget>,
+    path: &[usize],
+) -> Result<(&'a mut Vec<Widget>, usize)> {
+    let (&last, parents) = path
+        .split_last()
+        .ok_or_else(|| anyhow::anyhow!("empty widget path"))?;
+    for &idx in parents {
+        let widget = widgets
+            .get_mut(idx)
+            .ok_or_else(|| anyhow::anyhow!("widget index {idx} out of range"))?;
+        widgets = match &mut widget.definition {
+            WidgetDefinition::GroupWidgetDefinition(group) => &mut group.widgets,
+            _ => anyhow::bail!("widget at index {idx} is not a group"),
+        };
+    }
+    if last >= widgets.len() {
+        anyhow::bail!("widget index {last} out of range");
+    }
+    Ok((widgets, last))
+}
+
+fn replace_widget_at(
+    widgets: &mut Vec<Widget>,
+    path: &[usize],
+    mut replacement: Widget,
+) -> Result<()> {
+    let (parent, idx) = parent_widgets_mut(widgets, path)?;
+    replacement.id = parent[idx].id;
+    parent[idx] = replacement;
+    Ok(())
+}
+
+fn remove_widget_at(widgets: &mut Vec<Widget>, path: &[usize]) -> Result<()> {
+    let (parent, idx) = parent_widgets_mut(widgets, path)?;
+    parent.remove(idx);
+    Ok(())
+}
+
+fn build_widget_list_rows(widgets: &[Widget]) -> Vec<serde_json::Value> {
+    let mut rows = Vec::new();
+    collect_widget_list_rows(widgets, None, &mut rows);
+    rows
+}
+
+fn collect_widget_list_rows(
+    widgets: &[Widget],
+    parent_group: Option<Option<i64>>,
+    rows: &mut Vec<serde_json::Value>,
+) {
+    for (idx, w) in widgets.iter().enumerate() {
+        let def_val = serde_json::to_value(&w.definition).unwrap_or(serde_json::Value::Null);
+        let widget_type = def_val
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let title = def_val
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(|s| serde_json::Value::String(s.to_string()))
+            .unwrap_or(serde_json::Value::Null);
+        let row = match parent_group {
+            None => serde_json::json!({
+                "index": idx,
+                "id": w.id,
+                "type": widget_type,
+                "title": title,
+                "layout": w.layout,
+            }),
+            Some(group_id) => serde_json::json!({
+                "index": serde_json::Value::Null,
+                "group_id": group_id,
+                "group_index": idx,
+                "id": w.id,
+                "type": widget_type,
+                "title": title,
+                "layout": w.layout,
+            }),
+        };
+        rows.push(row);
+        if let WidgetDefinition::GroupWidgetDefinition(group) = &w.definition {
+            collect_widget_list_rows(&group.widgets, Some(w.id), rows);
+        }
     }
 }
 
@@ -180,31 +304,7 @@ pub async fn widget_list(cfg: &Config, dash_id: &str) -> Result<()> {
         .get_dashboard(dash_id.to_string())
         .await
         .map_err(|e| anyhow::anyhow!("failed to get dashboard: {e:?}"))?;
-    let rows: Vec<serde_json::Value> = dashboard
-        .widgets
-        .iter()
-        .enumerate()
-        .map(|(idx, w)| {
-            let def_val = serde_json::to_value(&w.definition).unwrap_or(serde_json::Value::Null);
-            let widget_type = def_val
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown")
-                .to_string();
-            let title = def_val
-                .get("title")
-                .and_then(|v| v.as_str())
-                .map(|s| serde_json::Value::String(s.to_string()))
-                .unwrap_or(serde_json::Value::Null);
-            serde_json::json!({
-                "index": idx,
-                "id": w.id,
-                "type": widget_type,
-                "title": title,
-                "layout": w.layout,
-            })
-        })
-        .collect();
+    let rows = build_widget_list_rows(&dashboard.widgets);
     formatter::output(cfg, &rows)
 }
 
@@ -219,8 +319,9 @@ pub async fn widget_get(
         .get_dashboard(dash_id.to_string())
         .await
         .map_err(|e| anyhow::anyhow!("failed to get dashboard: {e:?}"))?;
-    let idx = locate_widget_index(&dashboard.widgets, widget_id, index)?;
-    formatter::output(cfg, &dashboard.widgets[idx])
+    let path = locate_widget_path(&dashboard.widgets, widget_id, index)?;
+    let widget = widget_at(&dashboard.widgets, &path)?;
+    formatter::output(cfg, widget)
 }
 
 pub async fn widget_add(cfg: &Config, dash_id: &str, file: &str) -> Result<()> {
@@ -263,16 +364,14 @@ pub async fn widget_update(
     index: Option<usize>,
     file: &str,
 ) -> Result<()> {
-    let mut widget = read_widget_input(file)?;
+    let widget = read_widget_input(file)?;
     let api = crate::make_api!(DashboardsAPI, cfg);
     let mut dashboard = api
         .get_dashboard(dash_id.to_string())
         .await
         .map_err(|e| anyhow::anyhow!("failed to get dashboard: {e:?}"))?;
-    let idx = locate_widget_index(&dashboard.widgets, widget_id, index)?;
-    // Preserve the existing widget's id so it keeps identity in the dashboard.
-    widget.id = dashboard.widgets[idx].id;
-    dashboard.widgets[idx] = widget;
+    let path = locate_widget_path(&dashboard.widgets, widget_id, index)?;
+    replace_widget_at(&mut dashboard.widgets, &path, widget)?;
     let resp = api
         .update_dashboard(dash_id.to_string(), dashboard)
         .await
@@ -291,8 +390,8 @@ pub async fn widget_remove(
         .get_dashboard(dash_id.to_string())
         .await
         .map_err(|e| anyhow::anyhow!("failed to get dashboard: {e:?}"))?;
-    let idx = locate_widget_index(&dashboard.widgets, widget_id, index)?;
-    dashboard.widgets.remove(idx);
+    let path = locate_widget_path(&dashboard.widgets, widget_id, index)?;
+    remove_widget_at(&mut dashboard.widgets, &path)?;
     let resp = api
         .update_dashboard(dash_id.to_string(), dashboard)
         .await
@@ -1342,7 +1441,7 @@ mod tests {
         );
     }
 
-    // ---- locate_widget_index (unit, no server) ----
+    // ---- locate_widget_path / group-nested helpers (unit, no server) ----
 
     fn make_widget(id: Option<i64>) -> datadog_api_client::datadogV1::model::Widget {
         let json = format!(
@@ -1355,44 +1454,194 @@ mod tests {
         serde_json::from_str(&json).unwrap()
     }
 
+    fn make_group_widget(
+        id: Option<i64>,
+        title: &str,
+        children: Vec<datadog_api_client::datadogV1::model::Widget>,
+    ) -> datadog_api_client::datadogV1::model::Widget {
+        let val = serde_json::json!({
+            "id": id,
+            "definition": {
+                "type": "group",
+                "title": title,
+                "layout_type": "ordered",
+                "widgets": children,
+            }
+        });
+        serde_json::from_value(val).unwrap()
+    }
+
     #[test]
     fn test_locate_by_index_ok() {
         let widgets = vec![make_widget(None), make_widget(None)];
         assert_eq!(
-            super::locate_widget_index(&widgets, None, Some(1)).unwrap(),
-            1
+            super::locate_widget_path(&widgets, None, Some(1)).unwrap(),
+            vec![1]
         );
     }
 
     #[test]
     fn test_locate_by_index_out_of_range() {
         let widgets = vec![make_widget(None)];
-        assert!(super::locate_widget_index(&widgets, None, Some(5)).is_err());
+        assert!(super::locate_widget_path(&widgets, None, Some(5)).is_err());
+    }
+
+    #[test]
+    fn test_locate_by_index_stays_top_level_with_groups() {
+        let widgets = vec![make_group_widget(
+            Some(10),
+            "Group A",
+            vec![make_widget(Some(11)), make_widget(Some(12))],
+        )];
+        assert_eq!(
+            super::locate_widget_path(&widgets, None, Some(0)).unwrap(),
+            vec![0]
+        );
+        assert!(super::locate_widget_path(&widgets, None, Some(1)).is_err());
     }
 
     #[test]
     fn test_locate_by_id_found() {
         let widgets = vec![make_widget(Some(1)), make_widget(Some(2))];
         assert_eq!(
-            super::locate_widget_index(&widgets, Some(2), None).unwrap(),
-            1
+            super::locate_widget_path(&widgets, Some(2), None).unwrap(),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn test_locate_by_id_inside_group() {
+        let widgets = vec![
+            make_widget(Some(1)),
+            make_group_widget(
+                Some(10),
+                "Group A",
+                vec![make_widget(Some(11)), make_widget(Some(12))],
+            ),
+        ];
+        assert_eq!(
+            super::locate_widget_path(&widgets, Some(10), None).unwrap(),
+            vec![1]
+        );
+        assert_eq!(
+            super::locate_widget_path(&widgets, Some(12), None).unwrap(),
+            vec![1, 1]
         );
     }
 
     #[test]
     fn test_locate_by_id_not_found() {
-        let widgets = vec![make_widget(Some(1))];
-        assert!(super::locate_widget_index(&widgets, Some(99), None).is_err());
+        let widgets = vec![
+            make_widget(Some(1)),
+            make_group_widget(Some(10), "Group A", vec![make_widget(Some(11))]),
+        ];
+        let err = super::locate_widget_path(&widgets, Some(99), None).unwrap_err();
+        assert!(
+            err.to_string().contains("no widget with id 99"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
     fn test_locate_by_id_ambiguous() {
         let widgets = vec![make_widget(Some(7)), make_widget(Some(7))];
-        let err = super::locate_widget_index(&widgets, Some(7), None).unwrap_err();
+        let err = super::locate_widget_path(&widgets, Some(7), None).unwrap_err();
         assert!(
             err.to_string().contains("ambiguous"),
             "expected ambiguous error, got: {err}"
         );
+        assert!(
+            err.to_string().contains("use --index instead"),
+            "top-level ambiguity should still suggest --index, got: {err}"
+        );
+    }
+
+    #[test]
+    fn test_locate_by_id_ambiguous_across_group_and_top_level() {
+        let widgets = vec![
+            make_widget(Some(7)),
+            make_group_widget(Some(10), "Group A", vec![make_widget(Some(7))]),
+        ];
+        let err = super::locate_widget_path(&widgets, Some(7), None).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("ambiguous"),
+            "expected ambiguous error, got: {msg}"
+        );
+        assert!(
+            msg.contains("--index only selects top-level widgets"),
+            "nested ambiguity should explain --index limitation, got: {msg}"
+        );
+        assert!(
+            !msg.contains("use --index instead"),
+            "nested ambiguity must not recommend --index, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_locate_by_id_ambiguous_across_two_groups() {
+        let widgets = vec![
+            make_group_widget(Some(10), "Group A", vec![make_widget(Some(7))]),
+            make_group_widget(Some(20), "Group B", vec![make_widget(Some(7))]),
+        ];
+        let err = super::locate_widget_path(&widgets, Some(7), None).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("ambiguous"),
+            "expected ambiguous error, got: {msg}"
+        );
+        assert!(
+            msg.contains("--index only selects top-level widgets"),
+            "nested ambiguity should explain --index limitation, got: {msg}"
+        );
+        assert!(
+            !msg.contains("use --index instead"),
+            "nested ambiguity must not recommend --index, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_widget_path_helpers_reject_invalid_paths() {
+        let mut widgets = vec![make_widget(Some(1))];
+        assert!(super::widget_at(&widgets, &[]).is_err());
+        assert!(super::widget_at(&widgets, &[0, 0]).is_err());
+        assert!(super::widget_at(&widgets, &[2]).is_err());
+        assert!(super::replace_widget_at(&mut widgets, &[], make_widget(None)).is_err());
+        assert!(super::replace_widget_at(&mut widgets, &[0, 0], make_widget(None)).is_err());
+        assert!(super::remove_widget_at(&mut widgets, &[5]).is_err());
+    }
+
+    #[test]
+    fn test_build_widget_list_rows_includes_group_children() {
+        let widgets = vec![
+            make_widget(Some(1)),
+            make_group_widget(
+                Some(10),
+                "Group A",
+                vec![make_widget(Some(11)), make_widget(Some(12))],
+            ),
+        ];
+        let rows = super::build_widget_list_rows(&widgets);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["index"], 0);
+        assert_eq!(rows[0]["id"], 1);
+        assert!(rows[0].get("group_id").is_none());
+
+        assert_eq!(rows[1]["index"], 1);
+        assert_eq!(rows[1]["id"], 10);
+        assert_eq!(rows[1]["type"], "group");
+        assert_eq!(rows[1]["title"], "Group A");
+        assert!(rows[1].get("group_id").is_none());
+
+        assert!(rows[2]["index"].is_null());
+        assert_eq!(rows[2]["group_id"], 10);
+        assert_eq!(rows[2]["group_index"], 0);
+        assert_eq!(rows[2]["id"], 11);
+
+        assert!(rows[3]["index"].is_null());
+        assert_eq!(rows[3]["group_id"], 10);
+        assert_eq!(rows[3]["group_index"], 1);
+        assert_eq!(rows[3]["id"], 12);
     }
 
     // ---- widget_list (mockito) ----
@@ -1407,6 +1656,26 @@ mod tests {
         ]
     }"#;
 
+    const DASHBOARD_WITH_GROUP_WIDGETS: &str = r#"{
+        "id": "abc-123",
+        "title": "Grouped Test",
+        "layout_type": "ordered",
+        "widgets": [
+            {
+                "id": 10,
+                "definition": {
+                    "type": "group",
+                    "title": "Core Metrics",
+                    "layout_type": "ordered",
+                    "widgets": [
+                        {"id": 11, "definition": {"type": "timeseries", "title": "CPU", "requests": [{"q": "avg:system.cpu.user{*}"}]}},
+                        {"id": 12, "definition": {"type": "note", "content": "Original"}}
+                    ]
+                }
+            }
+        ]
+    }"#;
+
     #[tokio::test]
     async fn test_widget_list() {
         let _lock = lock_env().await;
@@ -1416,6 +1685,22 @@ mod tests {
 
         let result = super::widget_list(&cfg, "abc-123").await;
         assert!(result.is_ok(), "widget_list failed: {:?}", result.err());
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_widget_list_with_group() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _mock = mock_any(&mut server, "GET", DASHBOARD_WITH_GROUP_WIDGETS).await;
+
+        let result = super::widget_list(&cfg, "abc-123").await;
+        assert!(
+            result.is_ok(),
+            "widget_list with group failed: {:?}",
+            result.err()
+        );
         cleanup_env();
     }
 
@@ -1448,6 +1733,22 @@ mod tests {
         assert!(
             result.is_ok(),
             "widget_get by id failed: {:?}",
+            result.err()
+        );
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_widget_get_nested_in_group_by_id() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _mock = mock_any(&mut server, "GET", DASHBOARD_WITH_GROUP_WIDGETS).await;
+
+        let result = super::widget_get(&cfg, "abc-123", Some(12), None).await;
+        assert!(
+            result.is_ok(),
+            "widget_get nested by id failed: {:?}",
             result.err()
         );
         cleanup_env();
@@ -1517,6 +1818,77 @@ mod tests {
         cleanup_env();
     }
 
+    #[tokio::test]
+    async fn test_widget_update_nested_in_group_by_id_preserves_id() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _mock_get = mock_any(&mut server, "GET", DASHBOARD_WITH_GROUP_WIDGETS).await;
+        let captured_put: std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let captured_put_cb = std::sync::Arc::clone(&captured_put);
+        let mock_put = server
+            .mock("PUT", "/api/v1/dashboard/abc-123")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(move |req| {
+                let body: serde_json::Value = serde_json::from_slice(req.body().unwrap()).unwrap();
+                *captured_put_cb.lock().unwrap() = Some(body);
+                DASHBOARD_WITH_GROUP_WIDGETS.as_bytes().to_vec()
+            })
+            .expect(1)
+            .create_async()
+            .await;
+
+        let widget_json = r#"{"definition":{"type":"note","content":"Updated Inside Group"}}"#;
+        let path = write_temp_json("test_widget_update_nested.json", widget_json);
+        let result =
+            super::widget_update(&cfg, "abc-123", Some(12), None, path.to_str().unwrap()).await;
+        let _ = std::fs::remove_file(path);
+        assert!(
+            result.is_ok(),
+            "nested widget_update failed: {:?}",
+            result.err()
+        );
+        mock_put.assert_async().await;
+        let put_body = captured_put
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("PUT body captured");
+        let top_widgets = put_body["widgets"].as_array().unwrap();
+        assert_eq!(top_widgets.len(), 1);
+        assert_eq!(top_widgets[0]["id"], 10);
+        let children = top_widgets[0]["definition"]["widgets"].as_array().unwrap();
+        let child_ids: Vec<i64> = children.iter().map(|w| w["id"].as_i64().unwrap()).collect();
+        assert_eq!(child_ids, vec![11, 12]);
+        assert_eq!(children[1]["definition"]["type"], "note");
+        assert_eq!(children[1]["definition"]["content"], "Updated Inside Group");
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_widget_update_missing_id_does_not_put() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _mock_get = mock_any(&mut server, "GET", DASHBOARD_WITH_GROUP_WIDGETS).await;
+        let mock_put = server
+            .mock("PUT", "/api/v1/dashboard/abc-123")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let widget_json = r#"{"definition":{"type":"note","content":"No-op"}}"#;
+        let path = write_temp_json("test_widget_update_missing.json", widget_json);
+        let result =
+            super::widget_update(&cfg, "abc-123", Some(999), None, path.to_str().unwrap()).await;
+        let _ = std::fs::remove_file(path);
+        assert!(result.is_err(), "expected missing widget id to fail");
+        mock_put.assert_async().await;
+        cleanup_env();
+    }
+
     // ---- widget_remove (mockito) ----
 
     #[tokio::test]
@@ -1529,6 +1901,49 @@ mod tests {
 
         let result = super::widget_remove(&cfg, "abc-123", Some(1), None).await;
         assert!(result.is_ok(), "widget_remove failed: {:?}", result.err());
+        cleanup_env();
+    }
+
+    #[tokio::test]
+    async fn test_widget_remove_nested_in_group_by_id() {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let _mock_get = mock_any(&mut server, "GET", DASHBOARD_WITH_GROUP_WIDGETS).await;
+        let captured_put: std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
+        let captured_put_cb = std::sync::Arc::clone(&captured_put);
+        let mock_put = server
+            .mock("PUT", "/api/v1/dashboard/abc-123")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body_from_request(move |req| {
+                let body: serde_json::Value = serde_json::from_slice(req.body().unwrap()).unwrap();
+                *captured_put_cb.lock().unwrap() = Some(body);
+                DASHBOARD_WITH_GROUP_WIDGETS.as_bytes().to_vec()
+            })
+            .expect(1)
+            .create_async()
+            .await;
+
+        let result = super::widget_remove(&cfg, "abc-123", Some(12), None).await;
+        assert!(
+            result.is_ok(),
+            "nested widget_remove failed: {:?}",
+            result.err()
+        );
+        mock_put.assert_async().await;
+        let put_body = captured_put
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("PUT body captured");
+        let top_widgets = put_body["widgets"].as_array().unwrap();
+        assert_eq!(top_widgets.len(), 1);
+        assert_eq!(top_widgets[0]["id"], 10);
+        let children = top_widgets[0]["definition"]["widgets"].as_array().unwrap();
+        let child_ids: Vec<i64> = children.iter().map(|w| w["id"].as_i64().unwrap()).collect();
+        assert_eq!(child_ids, vec![11]);
         cleanup_env();
     }
 

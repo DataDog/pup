@@ -510,6 +510,7 @@ mod tests {
         assert!(scopes.contains(&"apps_run"));
         assert!(scopes.contains(&"apps_write"));
         assert!(scopes.contains(&"connections_read"));
+        assert!(!scopes.contains(&"connections_write"));
         // Data Scanner
         assert!(scopes.contains(&"data_scanner_read"));
         // Database Monitoring
@@ -755,10 +756,9 @@ mod tests {
     #[test]
     fn test_default_scopes_cover_generated_commands() {
         use crate::generated::permissions::{Operator, REQUIRED_PERMISSIONS};
-        // High-privilege scopes enabled on the datadog-pup-cli OAuth client but
-        // intentionally excluded from default_scopes(); users opt in with
+        // Scopes intentionally excluded from default_scopes(); users opt in with
         // `pup auth login --extra-scopes <scope>`.
-        const OPT_IN_SCOPES: &[&str] = &["user_access_manage"];
+        const OPT_IN_SCOPES: &[&str] = &["connections_write", "user_access_manage"];
         // Pre-existing gaps owned by other teams.
         const KNOWN_GAPS: &[&str] = &[
             // Pre-existing commands (#1201); requesting org_app_keys_read is left to the

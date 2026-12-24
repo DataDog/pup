@@ -694,69 +694,51 @@ fn redirect_is_rejected_without_forwarding_credentials_and_trailing_json_is_reje
 }
 
 #[test]
-fn stored_oauth_cache_survives_access_token_refresh() {
+fn oauth_tokens_are_cached_and_isolated_per_token() {
     let fixture = Fixture::new();
     let mut server = mockito::Server::new();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let jwt = |payload_json: &str| {
-        // Minimal base64url encoder without padding for test JWT payloads.
-        const TABLE: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-        let bytes = payload_json.as_bytes();
-        let mut out = String::new();
-        for chunk in bytes.chunks(3) {
-            let b0 = chunk[0] as u32;
-            let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-            let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-            let n = (b0 << 16) | (b1 << 8) | b2;
-            out.push(TABLE[((n >> 18) & 63) as usize] as char);
-            out.push(TABLE[((n >> 12) & 63) as usize] as char);
-            if chunk.len() > 1 {
-                out.push(TABLE[((n >> 6) & 63) as usize] as char);
-            }
-            if chunk.len() > 2 {
-                out.push(TABLE[(n & 63) as usize] as char);
-            }
-        }
-        format!("eyJhbGciOiJFUzI1NiJ9.{out}.sig")
+
+    let write_token = |access_token: &str| {
+        std::fs::write(
+            fixture.0.join("tokens_datadoghq_com.json"),
+            serde_json::json!({
+                "default": {
+                    "access_token": access_token,
+                    "refresh_token": "refresh-1",
+                    "expires_in": 3600,
+                    "issued_at": now,
+                    "scope": "dashboards_read",
+                    "client_id": "client-1"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
     };
-    let jwt_before = jwt(
-        r#"{"sub":"user-1","dd_oid":"org-1","scp":"dashboards_read metrics_read","jti":"tok-1"}"#,
-    );
-    let jwt_after_reordered_scopes = jwt(
-        r#"{"sub":"user-1","dd_oid":"org-1","scp":["metrics_read","dashboards_read"],"jti":"tok-2"}"#,
-    );
-    let jwt_other_user = jwt(
-        r#"{"sub":"user-2","dd_oid":"org-1","scp":"dashboards_read metrics_read","jti":"tok-3"}"#,
-    );
+    let server_url = server.url();
+    let run_schema = || {
+        fixture
+            .command(&[
+                "--org",
+                "default",
+                "dashboards",
+                "widgets",
+                "schema",
+                "bar_chart",
+            ])
+            .env("PUP_MOCK_SERVER", &server_url)
+            .output()
+            .unwrap()
+    };
 
-    std::fs::write(
-        fixture.0.join("sessions.json"),
-        r#"[{"site":"datadoghq.com","org":"default","org_uuid":"00000000-1111-2222-3333-444444444444"}]"#,
-    )
-    .unwrap();
-    std::fs::write(
-        fixture.0.join("tokens_datadoghq_com.json"),
-        serde_json::json!({
-            "default": {
-                "access_token": jwt_before,
-                "refresh_token": "refresh-1",
-                "expires_in": 3600,
-                "issued_at": now,
-                "scope": "dashboards_read metrics_read",
-                "client_id": "client-1"
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    let live_once = server
+    write_token("token-a");
+    let live_a = server
         .mock("GET", "/api/unstable/graphing/get_widget_reference")
-        .match_header("authorization", format!("Bearer {jwt_before}").as_str())
+        .match_header("authorization", "Bearer token-a")
         .match_query(Matcher::Any)
         .with_status(200)
         .with_header("content-type", "application/json")
@@ -764,192 +746,54 @@ fn stored_oauth_cache_survives_access_token_refresh() {
         .expect(1)
         .create();
 
-    let first = fixture
-        .command(&[
-            "--org",
-            "default",
-            "dashboards",
-            "widgets",
-            "schema",
-            "bar_chart",
-        ])
-        .env("PUP_MOCK_SERVER", server.url())
-        .output()
-        .unwrap();
+    let first = run_schema();
     assert!(
         first.status.success(),
         "{}",
         String::from_utf8_lossy(&first.stderr)
     );
-    let first_json: Value = serde_json::from_slice(&first.stdout).unwrap();
-    assert_eq!(first_json["data"]["source"], "live");
-    live_once.assert();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&first.stdout).unwrap()["data"]["source"],
+        "live"
+    );
+    live_a.assert();
+    assert_eq!(fixture.cache_files().len(), 1);
 
-    // Rotate the stored access token (simulating OAuth refresh with reordered scopes) for the same user.
-    std::fs::write(
-        fixture.0.join("tokens_datadoghq_com.json"),
-        serde_json::json!({
-            "default": {
-                "access_token": jwt_after_reordered_scopes,
-                "refresh_token": "refresh-2",
-                "expires_in": 3600,
-                "issued_at": now + 60,
-                "scope": "metrics_read dashboards_read",
-                "client_id": "client-1"
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    let second = fixture
-        .command(&[
-            "--org",
-            "default",
-            "dashboards",
-            "widgets",
-            "schema",
-            "bar_chart",
-        ])
-        .env("PUP_MOCK_SERVER", server.url())
-        .output()
-        .unwrap();
+    // Same token hits the local cache with no HTTP call.
+    let second = run_schema();
     assert!(
         second.status.success(),
         "{}",
         String::from_utf8_lossy(&second.stderr)
     );
-    let second_json: Value = serde_json::from_slice(&second.stdout).unwrap();
-    assert_eq!(second_json["data"]["source"], "cache");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&second.stdout).unwrap()["data"]["source"],
+        "cache"
+    );
     assert_eq!(fixture.cache_files().len(), 1);
 
-    // Different user signing into the same profile/org must not share the cache entry.
-    let live_other_user = server
+    // A different token gets its own isolated cache entry.
+    write_token("token-b");
+    let live_b = server
         .mock("GET", "/api/unstable/graphing/get_widget_reference")
-        .match_header("authorization", format!("Bearer {jwt_other_user}").as_str())
+        .match_header("authorization", "Bearer token-b")
         .match_query(Matcher::Any)
         .with_status(200)
         .with_header("content-type", "application/json")
         .with_body(r##"{"content":"# SCHEMAS\ninterface BarChartWidgetDefinition {}"}"##)
         .expect(1)
         .create();
-    std::fs::write(
-        fixture.0.join("tokens_datadoghq_com.json"),
-        serde_json::json!({
-            "default": {
-                "access_token": jwt_other_user,
-                "refresh_token": "refresh-3",
-                "expires_in": 3600,
-                "issued_at": now + 120,
-                "scope": "dashboards_read metrics_read",
-                "client_id": "client-1"
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let third = fixture
-        .command(&[
-            "--org",
-            "default",
-            "dashboards",
-            "widgets",
-            "schema",
-            "bar_chart",
-        ])
-        .env("PUP_MOCK_SERVER", server.url())
-        .output()
-        .unwrap();
-    assert!(third.status.success());
-    let third_json: Value = serde_json::from_slice(&third.stdout).unwrap();
-    assert_eq!(third_json["data"]["source"], "live");
-    live_other_user.assert();
+
+    let third = run_schema();
+    assert!(
+        third.status.success(),
+        "{}",
+        String::from_utf8_lossy(&third.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&third.stdout).unwrap()["data"]["source"],
+        "live"
+    );
+    live_b.assert();
     assert_eq!(fixture.cache_files().len(), 2);
-
-    // Opaque tokens (no user identifier) must retain per-token isolation even when org_uuid is set.
-    let live_opaque_a = server
-        .mock("GET", "/api/unstable/graphing/get_widget_reference")
-        .match_header("authorization", "Bearer opaque-login-a")
-        .match_query(Matcher::Any)
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(r##"{"content":"# SCHEMAS\ninterface BarChartWidgetDefinition {}"}"##)
-        .expect(1)
-        .create();
-    std::fs::write(
-        fixture.0.join("tokens_datadoghq_com.json"),
-        serde_json::json!({
-            "default": {
-                "access_token": "opaque-login-a",
-                "refresh_token": "refresh-4",
-                "expires_in": 3600,
-                "issued_at": now + 180,
-                "scope": "dashboards_read metrics_read",
-                "client_id": "client-1"
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let fourth = fixture
-        .command(&[
-            "--org",
-            "default",
-            "dashboards",
-            "widgets",
-            "schema",
-            "bar_chart",
-        ])
-        .env("PUP_MOCK_SERVER", server.url())
-        .output()
-        .unwrap();
-    assert!(fourth.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&fourth.stdout).unwrap()["data"]["source"],
-        "live"
-    );
-    live_opaque_a.assert();
-
-    let live_opaque_b = server
-        .mock("GET", "/api/unstable/graphing/get_widget_reference")
-        .match_header("authorization", "Bearer opaque-login-b")
-        .match_query(Matcher::Any)
-        .with_status(200)
-        .with_header("content-type", "application/json")
-        .with_body(r##"{"content":"# SCHEMAS\ninterface BarChartWidgetDefinition {}"}"##)
-        .expect(1)
-        .create();
-    std::fs::write(
-        fixture.0.join("tokens_datadoghq_com.json"),
-        serde_json::json!({
-            "default": {
-                "access_token": "opaque-login-b",
-                "refresh_token": "refresh-5",
-                "expires_in": 3600,
-                "issued_at": now + 240,
-                "scope": "dashboards_read metrics_read",
-                "client_id": "client-1"
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let fifth = fixture
-        .command(&[
-            "--org",
-            "default",
-            "dashboards",
-            "widgets",
-            "schema",
-            "bar_chart",
-        ])
-        .env("PUP_MOCK_SERVER", server.url())
-        .output()
-        .unwrap();
-    assert!(fifth.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&fifth.stdout).unwrap()["data"]["source"],
-        "live"
-    );
-    live_opaque_b.assert();
 }

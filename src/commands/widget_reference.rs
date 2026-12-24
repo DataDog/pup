@@ -534,130 +534,9 @@ fn sha256_hex(input: &str) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn canonicalize_scopes(raw: &str) -> String {
-    let scopes: std::collections::BTreeSet<&str> = raw.split_ascii_whitespace().collect();
-    scopes.into_iter().collect::<Vec<_>>().join(" ")
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn canonicalize_jwt_scope_value(val: &Value) -> String {
-    match val {
-        Value::String(s) => canonicalize_scopes(s),
-        Value::Array(items) if items.iter().all(Value::is_string) => {
-            let scopes: std::collections::BTreeSet<&str> = items
-                .iter()
-                .filter_map(Value::as_str)
-                .flat_map(str::split_ascii_whitespace)
-                .collect();
-            scopes.into_iter().collect::<Vec<_>>().join(" ")
-        }
-        other => other.to_string(),
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn has_non_empty_claim(obj: &serde_json::Map<String, Value>, key: &str) -> bool {
-    match obj.get(key) {
-        Some(Value::String(s)) => !s.trim().is_empty(),
-        Some(Value::Number(_)) => true,
-        _ => false,
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn jwt_stable_identity_claims(token: &str) -> Option<String> {
-    use base64::Engine as _;
-
-    let mut parts = token.split('.');
-    let _header = parts.next()?;
-    let payload_b64 = parts.next()?;
-    let _sig = parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload_b64)
-        .ok()?;
-    let claims: Value = serde_json::from_slice(&decoded).ok()?;
-    let obj = claims.as_object()?;
-    // Require a per-user identifier so two different users logging into the same
-    // profile and org never share a cache entry across OAuth logins.
-    if !["sub", "uid", "user_id"]
-        .iter()
-        .any(|key| has_non_empty_claim(obj, key))
-    {
-        return None;
-    }
-    let mut stable = Vec::new();
-    for key in ["sub", "uid", "user_id", "org_id", "oid", "dd_oid"] {
-        if let Some(val) = obj.get(key) {
-            stable.push(format!("{key}={val}"));
-        }
-    }
-    for key in ["scp", "scope"] {
-        if let Some(val) = obj.get(key) {
-            stable.push(format!("{key}={}", canonicalize_jwt_scope_value(val)));
-        }
-    }
-    Some(stable.join("&"))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn stored_oauth_session_identity(cfg: &Config, token: &str) -> Option<String> {
-    if std::env::var("DD_ACCESS_TOKEN")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .is_some()
-    {
-        return None;
-    }
-    let normalized_org = cfg.org.as_deref().filter(|o| !o.is_empty());
-    let guard = crate::auth::storage::get_storage().ok()?;
-    let lock = guard.lock().ok()?;
-    let store = lock.as_ref()?;
-    let stored = store.load_tokens(&cfg.site, normalized_org).ok()??;
-    if stored.access_token != token {
-        return None;
-    }
-    drop(lock);
-    let jwt_claims = jwt_stable_identity_claims(token)?;
-    let org_uuid = crate::auth::storage::list_sessions()
-        .ok()
-        .into_iter()
-        .flatten()
-        .find(|s| s.site == cfg.site && s.org.as_deref() == normalized_org)
-        .and_then(|s| s.org_uuid)
-        .unwrap_or_default();
-    let canonical_scope = canonicalize_scopes(&stored.scope);
-    let mut hasher = Sha256::new();
-    for field in [
-        cfg.site.as_str(),
-        normalized_org.unwrap_or(""),
-        org_uuid.as_str(),
-        stored.client_id.as_str(),
-        canonical_scope.as_str(),
-        jwt_claims.as_str(),
-    ] {
-        hasher.update((field.len() as u64).to_le_bytes());
-        hasher.update(field.as_bytes());
-    }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    Some(format!("oauth-session:{hex}"))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn auth_identity_fingerprint(cfg: &Config) -> String {
     if let Some(token) = cfg.access_token.as_deref() {
-        if let Some(session_id) = stored_oauth_session_identity(cfg, token) {
-            session_id
-        } else {
-            format!("bearer:{}", sha256_hex(token))
-        }
+        format!("bearer:{}", sha256_hex(token))
     } else if let (Some(api_key), Some(app_key)) = (cfg.api_key.as_deref(), cfg.app_key.as_deref())
     {
         format!("apikey:{}:{}", sha256_hex(api_key), sha256_hex(app_key))
@@ -864,6 +743,13 @@ mod tests {
         assert_ne!(k_base, k_bearer);
         assert!(!k_bearer.contains("secret-bearer-token"));
 
+        let mut other_bearer = base.clone();
+        other_bearer.access_token = Some("other-bearer-token".into());
+        assert_ne!(
+            k_bearer,
+            cache_key_hash(&other_bearer, Resource::Dashboard, "query_table", false)
+        );
+
         let mut other_site = base.clone();
         other_site.site = "datadoghq.eu".into();
         assert_ne!(
@@ -969,51 +855,6 @@ mod tests {
         assert_eq!(
             short_error_summary(&wasi_err),
             "live widget reference lookup is not supported on WASI builds"
-        );
-    }
-
-    #[test]
-    fn jwt_stable_identity_claims_survive_token_rotation() {
-        use base64::Engine as _;
-        let encode = |v: Value| {
-            format!(
-                "eyJhbGciOiJFUzI1NiJ9.{}.sig",
-                base64::engine::general_purpose::URL_SAFE_NO_PAD
-                    .encode(serde_json::to_vec(&v).unwrap())
-            )
-        };
-        let token_before = encode(
-            json!({"sub": "user-1", "dd_oid": "org-1", "scp": "dashboards_read metrics_read", "iat": 100, "exp": 200, "jti": "a"}),
-        );
-        let token_after = encode(
-            json!({"sub": "user-1", "dd_oid": "org-1", "scp": ["metrics_read", "dashboards_read"], "iat": 300, "exp": 400, "jti": "b"}),
-        );
-        let token_other_user = encode(
-            json!({"sub": "user-2", "dd_oid": "org-1", "scp": "dashboards_read metrics_read", "iat": 300, "exp": 400}),
-        );
-        let token_other_scope = encode(
-            json!({"sub": "user-1", "dd_oid": "org-1", "scp": "dashboards_write", "iat": 300, "exp": 400}),
-        );
-        let token_without_user =
-            encode(json!({"dd_oid": "org-1", "scp": "dashboards_read", "iat": 300, "exp": 400}));
-
-        assert_eq!(
-            jwt_stable_identity_claims(&token_before),
-            jwt_stable_identity_claims(&token_after)
-        );
-        assert_ne!(
-            jwt_stable_identity_claims(&token_before),
-            jwt_stable_identity_claims(&token_other_user)
-        );
-        assert_ne!(
-            jwt_stable_identity_claims(&token_before),
-            jwt_stable_identity_claims(&token_other_scope)
-        );
-        assert_eq!(jwt_stable_identity_claims(&token_without_user), None);
-        assert_eq!(jwt_stable_identity_claims("opaque-token"), None);
-        assert_eq!(
-            canonicalize_scopes("metrics_read  dashboards_read metrics_read"),
-            "dashboards_read metrics_read"
         );
     }
 

@@ -29,12 +29,14 @@ pub fn render(template: &str, vars: &HashMap<String, String>) -> String {
 /// Render a pup step's `run` line and split it into arguments.
 ///
 /// Arguments are separated by whitespace. A quote at the start of an argument or
-/// right after `=` keeps everything up to the closing quote together and is
-/// removed. In double quotes, `\"` and `\\` stand for `"` and `\`.
+/// right after the `=` of an option (`--name=`) keeps everything up to the closing
+/// quote together and is removed. In double quotes, `\"` and `\\` stand for `"`
+/// and `\`.
 ///
-/// Every other quote or backslash is kept, so `--payload={"a":1}` and `C:\tmp`
-/// need no quoting. The same goes for all quotes and backslashes in the value of
-/// a variable. A value with whitespace is one argument only inside quotes.
+/// Every other quote or backslash is kept, so `--payload={"a":1}`,
+/// `--jq=map(select(.name=="a"))` and `C:\tmp` need no quoting. The same goes for all
+/// quotes and backslashes in the value of a variable. A value with whitespace is
+/// one argument only inside quotes.
 pub fn render_args(template: &str, vars: &HashMap<String, String>) -> anyhow::Result<Vec<String>> {
     let mut args = Vec::new();
     // The argument being read. `Some("")` is an empty quoted argument.
@@ -72,7 +74,9 @@ pub fn render_args(template: &str, vars: &HashMap<String, String>) -> anyhow::Re
             Some(_) => current.get_or_insert_default().push(c),
             None if c.is_whitespace() => args.extend(current.take()),
             None if matches!(c, '"' | '\'')
-                && previous.is_none_or(|p| p == '=' || p.is_whitespace()) =>
+                && previous.is_none_or(|p| {
+                    p.is_whitespace() || p == '=' && current.as_deref().is_some_and(is_option_name)
+                }) =>
             {
                 quote = Some(c);
                 current.get_or_insert_default();
@@ -88,6 +92,12 @@ pub fn render_args(template: &str, vars: &HashMap<String, String>) -> anyhow::Re
     }
     args.extend(current);
     Ok(args)
+}
+
+/// Whether `s` is an option up to and including its `=`, such as `--query=`.
+fn is_option_name(s: &str) -> bool {
+    s.strip_suffix('=')
+        .is_some_and(|name| name.starts_with('-') && !name.contains('='))
 }
 
 /// Resolve a single `{{ ... }}` token interior.
@@ -156,6 +166,18 @@ mod tests {
     }
 
     #[test]
+    fn test_render_args_finds_the_option_name_before_a_quote() {
+        for (template, value, expected) in [
+            (r#"{{ V }}--q="a b""#, "x ", vec!["x", "--q=a b"]),
+            (r#"--{{ V }}="a b""#, "q", vec!["--q=a b"]),
+            (r#"--{{ V | default: "x=y" }}="a b""#, "q", vec!["--q=a b"]),
+            (r#""--q"="a b" -q='é è'"#, "", vec!["--q=a b", "-q=é è"]),
+        ] {
+            assert_eq!(args(template, &[("V", value)]), expected, "{template}");
+        }
+    }
+
+    #[test]
     fn test_render_args_reads_no_quotes_in_values() {
         let value = r#"{"a": "it's"} \"#;
         assert_eq!(
@@ -186,6 +208,8 @@ mod tests {
             "  slos   list\n",
             "workflows run id --payload={{ JSON }}",
             r#"workflows run id --payload={"team":"ops","n":[1,"2"]}"#,
+            r#"monitors list --jq=map(select(.name=="a"))"#,
+            r#"monitors list --jq=.name="a" --jq=.[]|select(.id=='{{ PATH }}') .x="y""#,
             "format --input {{ PATH }}",
             r"format --input C:\tmp\items.json --out=\\host\share\",
             "logs search {{ FLAGS }} --x{{ FLAGS }}y",

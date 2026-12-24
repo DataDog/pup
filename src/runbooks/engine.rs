@@ -270,9 +270,10 @@ fn raw_output_args() -> [&'static str; 3] {
     ["--output", "json", "--no-envelope"]
 }
 
-/// Split a pup step's `run` line into arguments.
+/// Split a pup step's `run` line into arguments. Quoted values stay together
+/// and lose their quotes, as in a shell and in aliases.
 fn split_args(run: &str) -> Result<Vec<String>> {
-    Ok(run.split_whitespace().map(String::from).collect())
+    shell_words::split(run).map_err(|e| anyhow::anyhow!("cannot parse pup command '{run}': {e}"))
 }
 
 async fn run_raw(

@@ -19,6 +19,9 @@ authn-mappings.get
 authn-mappings.list
 authn-mappings.update
 bits-security-analyst
+bits-security-analyst.detection-rules.get
+bits-security-analyst.detection-rules.list
+bits-security-analyst.detection-rules.update
 bits-security-analyst.global-knowledge.get
 bits-security-analyst.global-knowledge.update
 bits-security-analyst.situational-knowledge.create
@@ -31,6 +34,7 @@ bits-security-analyst.skills.delete
 bits-security-analyst.skills.get
 bits-security-analyst.skills.list
 bits-security-analyst.skills.update
+bits-security-analyst/detection-rules
 bits-security-analyst/global-knowledge
 bits-security-analyst/situational-knowledge
 bits-security-analyst/skills

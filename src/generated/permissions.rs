@@ -48,6 +48,26 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         ],
     },
     RequiredPermission {
+        command: "action connections create",
+        operator: Some(Operator::Or),
+        permissions: &["connections_write"],
+    },
+    RequiredPermission {
+        command: "action connections delete",
+        operator: Some(Operator::Or),
+        permissions: &["connections_write"],
+    },
+    RequiredPermission {
+        command: "action connections get",
+        operator: Some(Operator::Or),
+        permissions: &["connections_read"],
+    },
+    RequiredPermission {
+        command: "action connections update",
+        operator: Some(Operator::Or),
+        permissions: &["connections_write"],
+    },
+    RequiredPermission {
         command: "action execution-policies create",
         operator: Some(Operator::Or),
         permissions: &["execution_groups_write"],

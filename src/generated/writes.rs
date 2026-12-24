@@ -4,6 +4,9 @@
 pub const WRITE_COMMANDS: &[&str] = &[
     "action app-key-registrations register",
     "action app-key-registrations unregister",
+    "action connections create",
+    "action connections delete",
+    "action connections update",
     "action execution-policies create",
     "action execution-policies delete",
     "action execution-policies update",

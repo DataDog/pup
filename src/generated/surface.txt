@@ -3,12 +3,17 @@ action.app-key-registrations.get
 action.app-key-registrations.list
 action.app-key-registrations.register
 action.app-key-registrations.unregister
+action.connections.create
+action.connections.delete
+action.connections.get
+action.connections.update
 action.execution-policies.create
 action.execution-policies.delete
 action.execution-policies.get
 action.execution-policies.list
 action.execution-policies.update
 action/app-key-registrations
+action/connections
 action/execution-policies
 ai-guard
 ai-guard.evaluate

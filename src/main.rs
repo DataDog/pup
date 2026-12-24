@@ -4076,15 +4076,36 @@ enum DashboardWidgetActions {
     },
     /// List all supported widget type strings
     Types,
-    /// Emit a ready-to-edit skeleton JSON for a widget type
+    /// Emit a live-cached widget reference (or bundled offline schema) and JSON starter
     ///
-    /// Pass the type string (e.g. timeseries) to get a skeleton you can
-    /// fill in and pass to `pup dashboards widgets add --file`.
-    /// Run `pup dashboards widgets types` for the full list of types.
+    /// Pass the type string (e.g. timeseries, query_table) to get the current
+    /// widget reference and a skeleton you can fill in and pass to
+    /// `pup dashboards widgets add --file`.
+    /// Run `pup dashboards widgets types` for bundled offline types.
     Schema {
         /// Widget type string, e.g. timeseries, note, query_value
         #[arg(help = "Widget type string (see `pup dashboards widgets types`)")]
         r#type: String,
+        /// Use bundled offline schema without contacting Datadog
+        #[arg(
+            long,
+            conflicts_with = "refresh",
+            help = "Use bundled offline schema without contacting Datadog"
+        )]
+        offline: bool,
+        /// Bypass local cache and fetch a fresh live widget reference
+        #[arg(
+            long,
+            conflicts_with = "offline",
+            help = "Bypass local cache and fetch a fresh live widget reference"
+        )]
+        refresh: bool,
+        /// Omit authoring instructions from the live widget reference
+        #[arg(
+            long,
+            help = "Omit authoring instructions from the live widget reference"
+        )]
+        no_instructions: bool,
     },
 }
 
@@ -17428,7 +17449,9 @@ fn is_local_discovery(command: &Commands) -> bool {
         | Commands::Dashboards {
             action:
                 DashboardActions::Widgets {
-                    action: DashboardWidgetActions::Types | DashboardWidgetActions::Schema { .. },
+                    action:
+                        DashboardWidgetActions::Types
+                        | DashboardWidgetActions::Schema { offline: true, .. },
                 },
         } => true,
         #[cfg(not(target_arch = "wasm32"))]
@@ -17438,6 +17461,26 @@ fn is_local_discovery(command: &Commands) -> bool {
         Commands::Notebooks { action } => action.is_local_discovery(),
         _ => false,
     }
+}
+
+#[cfg(not(feature = "browser"))]
+fn is_unauthenticated_schema_fallback(command: &Commands, cfg: &config::Config) -> bool {
+    let is_auto_schema = matches!(
+        command,
+        Commands::Dashboards {
+            action: DashboardActions::Widgets {
+                action: DashboardWidgetActions::Schema {
+                    offline: false,
+                    refresh: false,
+                    ..
+                },
+            },
+        }
+    ) || matches!(
+        command,
+        Commands::Notebooks { action } if action.is_auto_widget_schema()
+    );
+    is_auto_schema && !cfg.has_auth() && !cfg.has_expired_session()
 }
 
 async fn dispatch_parsed(
@@ -17620,7 +17663,10 @@ async fn execute_cli(
     // Auth subcommands resolve their own site late (after --site is applied in-arm),
     // so they gate themselves; skip here to avoid a double prompt.
     #[cfg(not(feature = "browser"))]
-    if !local_discovery && !matches!(cli.command, Commands::Auth { .. }) {
+    if !local_discovery
+        && !matches!(cli.command, Commands::Auth { .. })
+        && !is_unauthenticated_schema_fallback(&cli.command, &cfg)
+    {
         cfg.ensure_site_trusted(cli.trust_site, interactive, &trusted_sites)?;
     }
 
@@ -17933,7 +17979,13 @@ async fn execute_cli(
         }
         // --- Dashboards ---
         Commands::Dashboards { action } => {
-            if !local_discovery {
+            let defers_auth = matches!(
+                &action,
+                DashboardActions::Widgets {
+                    action: DashboardWidgetActions::Schema { .. },
+                }
+            );
+            if !local_discovery && !defers_auth {
                 cfg.validate_auth()?;
             }
             match action {
@@ -17997,8 +18049,22 @@ async fn execute_cli(
                     DashboardWidgetActions::Types => {
                         commands::dashboards::widget_types(&cfg)?;
                     }
-                    DashboardWidgetActions::Schema { r#type } => {
-                        commands::dashboards::widget_schema(&cfg, &r#type)?;
+                    DashboardWidgetActions::Schema {
+                        r#type,
+                        offline,
+                        refresh,
+                        no_instructions,
+                    } => {
+                        commands::dashboards::widget_schema(
+                            &cfg,
+                            &r#type,
+                            commands::widget_reference::SchemaOptions {
+                                offline,
+                                refresh,
+                                no_instructions,
+                            },
+                        )
+                        .await?;
                     }
                 },
             }
@@ -19884,7 +19950,7 @@ async fn execute_cli(
         }
         // --- Notebooks ---
         Commands::Notebooks { action } => {
-            if !local_discovery {
+            if !local_discovery && !action.defers_auth_validation() {
                 cfg.validate_auth()?;
             }
             if commands::notebooks::run(&cfg, action, jq_flag_passed).await?

@@ -384,7 +384,7 @@ fn widget_schema_discovery_returns_notebook_ready_definitions() {
         .any(|entry| entry["type"] == "group"));
 
     let mut schema_command = local_pup_command();
-    schema_command.args(["notebooks", "widgets", "schema", "timeseries"]);
+    schema_command.args(["notebooks", "widgets", "schema", "timeseries", "--offline"]);
     let schema_output = schema_command.output().unwrap();
     assert!(
         schema_output.status.success(),
@@ -393,6 +393,7 @@ fn widget_schema_discovery_returns_notebook_ready_definitions() {
     );
     let output: serde_json::Value = serde_json::from_slice(&schema_output.stdout).unwrap();
     let schema = &output["data"];
+    assert_eq!(schema["source"], "bundled");
     assert_eq!(schema["template"]["type"], "timeseries");
     assert_eq!(schema["schema"]["type"], "object");
     assert!(schema["template"].get("definition").is_none());
@@ -402,6 +403,69 @@ fn widget_schema_discovery_returns_notebook_ready_definitions() {
     assert!(schema["template"].get("title_text").is_none());
     assert!(schema.pointer("/schema/properties/title").is_some());
     assert!(schema.pointer("/schema/properties/title_text").is_none());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn widget_schema_live_returns_notebook_reference_and_rejects_dashboard_only_types() {
+    let config_dir =
+        std::env::temp_dir().join(format!("pup-notebook-schema-live-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&config_dir);
+    std::fs::create_dir_all(&config_dir).unwrap();
+
+    let mut server = mockito::Server::new();
+    let mock = server
+        .mock("GET", "/api/unstable/graphing/get_widget_reference")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("widget_types".into(), "timeseries".into()),
+            mockito::Matcher::UrlEncoded("resource".into(), "notebook".into()),
+            mockito::Matcher::UrlEncoded("exclude_instructions".into(), "false".into()),
+        ]))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(r##"{"content":"# INSTRUCTIONS\nUse formulas.\n\n# SCHEMAS\ninterface TimeseriesWidgetDefinition {}"}"##)
+        .expect(1)
+        .create();
+
+    let mut command = local_pup_command();
+    command
+        .env("PUP_CONFIG_DIR", &config_dir)
+        .env("PUP_MOCK_SERVER", server.url())
+        .args(["notebooks", "widgets", "schema", "timeseries"]);
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let data = &payload["data"];
+    assert_eq!(data["type"], "timeseries");
+    assert_eq!(data["source"], "live");
+    assert!(data["reference"]
+        .as_str()
+        .unwrap()
+        .contains("TimeseriesWidgetDefinition"));
+    assert!(data.get("schema").is_none());
+    assert_eq!(data["template"]["type"], "timeseries");
+    assert!(data["template"].get("definition").is_none());
+    mock.assert();
+
+    let mut group_command = local_pup_command();
+    group_command
+        .env("PUP_CONFIG_DIR", &config_dir)
+        .env("PUP_MOCK_SERVER", server.url())
+        .args(["notebooks", "widgets", "schema", "group"]);
+    let group_output = group_command.output().unwrap();
+    assert!(!group_output.status.success());
+    assert!(
+        String::from_utf8_lossy(&group_output.stderr)
+            .contains("unknown or unavailable notebook widget type"),
+        "stderr: {}",
+        String::from_utf8_lossy(&group_output.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&config_dir);
 }
 
 #[test]

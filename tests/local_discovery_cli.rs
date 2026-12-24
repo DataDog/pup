@@ -54,9 +54,9 @@ fn discovery_works_without_credentials_and_ignores_untrusted_sessions() {
         &["agent", "surface"],
         &["skills", "list"],
         &["dashboards", "widgets", "types"],
-        &["dashboards", "widgets", "schema", "timeseries"],
+        &["dashboards", "widgets", "schema", "timeseries", "--offline"],
         &["notebooks", "widgets", "types"],
-        &["notebooks", "widgets", "schema", "timeseries"],
+        &["notebooks", "widgets", "schema", "timeseries", "--offline"],
     ];
     for expired in [false, true] {
         if expired {
@@ -106,6 +106,7 @@ fn discovery_does_not_consult_session_sites() {
             "widgets",
             "schema",
             "timeseries",
+            "--offline",
         ],
     ] {
         let output = fixture.run(&args, "");
@@ -155,6 +156,7 @@ fn expired_session_discovery_never_attempts_refresh() {
             "widgets",
             "schema",
             "timeseries",
+            "--offline",
         ],
     ] {
         let output = fixture.run(&args, &site);
@@ -172,6 +174,89 @@ fn expired_session_discovery_never_attempts_refresh() {
     assert_eq!(
         std::fs::read_to_string(fixture.0.join(format!("tokens_{suffix}.json"))).unwrap(),
         tokens
+    );
+
+    // Remove the client registration so this subcase checks the expired-session
+    // error without waiting for an automatic refresh against the silent socket.
+    std::fs::remove_file(fixture.0.join(format!("client_{suffix}.json"))).unwrap();
+    let expired_live = fixture.run(
+        &[
+            "--org",
+            "fixture",
+            "dashboards",
+            "widgets",
+            "schema",
+            "timeseries",
+        ],
+        &site,
+    );
+    assert!(!expired_live.status.success());
+    assert!(
+        String::from_utf8_lossy(&expired_live.stderr).contains("authentication expired"),
+        "expected expired-session error, got: {}",
+        String::from_utf8_lossy(&expired_live.stderr)
+    );
+
+    // Expired stored tokens without a refresh_token must still be detected and
+    // instruct the user to sign in again instead of silently degrading.
+    let login_only_tokens =
+        r#"{"fixture":{"access_token":"expired","refresh_token":"","expires_in":1,"issued_at":1}}"#;
+    std::fs::write(
+        fixture.0.join(format!("tokens_{suffix}.json")),
+        login_only_tokens,
+    )
+    .unwrap();
+    let expired_login_only = fixture.run(
+        &[
+            "--org",
+            "fixture",
+            "dashboards",
+            "widgets",
+            "schema",
+            "timeseries",
+        ],
+        &site,
+    );
+    assert!(!expired_login_only.status.success());
+    let login_only_stderr = String::from_utf8_lossy(&expired_login_only.stderr);
+    assert!(
+        login_only_stderr.contains("authentication expired")
+            && login_only_stderr.contains("pup auth login"),
+        "expected login-only expired-session error, got: {login_only_stderr}"
+    );
+}
+
+#[test]
+fn unauthenticated_auto_schema_degrades_on_untrusted_custom_site() {
+    let fixture = Fixture::new();
+    for args in [
+        &["dashboards", "widgets", "schema", "timeseries"][..],
+        &["notebooks", "widgets", "schema", "timeseries"][..],
+    ] {
+        let output = fixture.run(args, "untrusted.invalid");
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let payload: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(payload["data"]["source"], "bundled");
+        assert!(!payload["metadata"]["warnings"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
+    // --refresh still enforces the untrusted-site gate.
+    let refresh = fixture.run(
+        &["dashboards", "widgets", "schema", "timeseries", "--refresh"],
+        "untrusted.invalid",
+    );
+    assert!(!refresh.status.success());
+    assert!(
+        String::from_utf8_lossy(&refresh.stderr).contains("not a Datadog-owned host"),
+        "expected untrusted-site failure on --refresh, got: {}",
+        String::from_utf8_lossy(&refresh.stderr)
     );
 }
 
@@ -202,7 +287,13 @@ fn local_output_options_and_errors_survive() {
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("type:"));
     let output = fixture.run(
-        &["dashboards", "widgets", "schema", "unknown-fixture"],
+        &[
+            "dashboards",
+            "widgets",
+            "schema",
+            "unknown-fixture",
+            "--offline",
+        ],
         "untrusted.invalid",
     );
     assert!(!output.status.success());
@@ -217,6 +308,7 @@ fn local_output_options_and_errors_survive() {
             "widgets",
             "schema",
             "timeseries",
+            "--offline",
         ],
         "untrusted.invalid",
     );
@@ -229,7 +321,13 @@ fn local_output_options_and_errors_survive() {
     assert_eq!(template["type"], "timeseries");
 
     let output = fixture.run(
-        &["notebooks", "widgets", "schema", "unknown-fixture"],
+        &[
+            "notebooks",
+            "widgets",
+            "schema",
+            "unknown-fixture",
+            "--offline",
+        ],
         "untrusted.invalid",
     );
     assert!(!output.status.success());

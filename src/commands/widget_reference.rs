@@ -370,45 +370,54 @@ async fn fetch_live_reference_with_timeout(
         .header("Accept", "application/json")
         .header("User-Agent", crate::useragent::get());
 
-    let fetch = async {
-        let resp = req.send().await?;
-        crate::rate_limit::store_last(crate::rate_limit::extract_from_headers(resp.headers()));
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let headers = resp.headers().clone();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(raw_client::http_error(status.as_u16(), "GET", url, body, &headers).into());
-        }
-        let bytes = resp.bytes().await?;
-        // Validate the entire JSON document so trailing malformed bytes are rejected.
-        let parsed: Value = serde_json::from_slice(&bytes)?;
-        let content = parsed
-            .get("content")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                anyhow::anyhow!("widget reference response was missing non-empty content")
-            })?;
-        Ok(content.to_string())
-    };
+    let mut error_response = None;
+    let result = {
+        let fetch = async {
+            let resp = req.send().await?;
+            crate::rate_limit::store_last(crate::rate_limit::extract_from_headers(resp.headers()));
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let (_, headers) = error_response.insert((status, resp.headers().clone()));
+                let body = resp.text().await.unwrap_or_default();
+                return Err(
+                    raw_client::http_error(status, "GET", url.as_str(), body, headers).into(),
+                );
+            }
+            let bytes = resp.bytes().await?;
+            // Validate the entire JSON document so trailing malformed bytes are rejected.
+            let parsed: Value = serde_json::from_slice(&bytes)?;
+            let content = parsed
+                .get("content")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("widget reference response was missing non-empty content")
+                })?;
+            Ok(content.to_string())
+        };
 
-    #[cfg(not(feature = "browser"))]
-    {
-        tokio::time::timeout(timeout, fetch)
-            .await
-            .map_err(|_| anyhow::Error::new(RequestTimedOut))?
-    }
-    #[cfg(feature = "browser")]
-    {
-        let fetch = std::pin::pin!(fetch);
-        let timer = std::pin::pin!(crate::browser_io::sleep(timeout));
-        match futures_util::future::select(fetch, timer).await {
-            futures_util::future::Either::Left((result, _)) => result,
-            futures_util::future::Either::Right(((), _)) => {
-                Err(anyhow::Error::new(RequestTimedOut))
+        #[cfg(not(feature = "browser"))]
+        {
+            tokio::time::timeout(timeout, fetch).await.ok()
+        }
+        #[cfg(feature = "browser")]
+        {
+            let fetch = std::pin::pin!(fetch);
+            let timer = std::pin::pin!(crate::browser_io::sleep(timeout));
+            match futures_util::future::select(fetch, timer).await {
+                futures_util::future::Either::Left((result, _)) => Some(result),
+                futures_util::future::Either::Right(((), _)) => None,
             }
         }
-    }
+    };
+
+    result.unwrap_or_else(|| {
+        if let Some((status, headers)) = error_response {
+            Err(raw_client::http_error(status, "GET", url, "", &headers).into())
+        } else {
+            Err(anyhow::Error::new(RequestTimedOut))
+        }
+    })
 }
 
 fn find_http_error(err: &anyhow::Error) -> Option<&HttpError> {
@@ -525,6 +534,37 @@ fn sha256_hex(input: &str) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn canonicalize_scopes(raw: &str) -> String {
+    let scopes: std::collections::BTreeSet<&str> = raw.split_ascii_whitespace().collect();
+    scopes.into_iter().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn canonicalize_jwt_scope_value(val: &Value) -> String {
+    match val {
+        Value::String(s) => canonicalize_scopes(s),
+        Value::Array(items) if items.iter().all(Value::is_string) => {
+            let scopes: std::collections::BTreeSet<&str> = items
+                .iter()
+                .filter_map(Value::as_str)
+                .flat_map(str::split_ascii_whitespace)
+                .collect();
+            scopes.into_iter().collect::<Vec<_>>().join(" ")
+        }
+        other => other.to_string(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn has_non_empty_claim(obj: &serde_json::Map<String, Value>, key: &str) -> bool {
+    match obj.get(key) {
+        Some(Value::String(s)) => !s.trim().is_empty(),
+        Some(Value::Number(_)) => true,
+        _ => false,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn jwt_stable_identity_claims(token: &str) -> Option<String> {
     use base64::Engine as _;
 
@@ -540,15 +580,26 @@ fn jwt_stable_identity_claims(token: &str) -> Option<String> {
         .ok()?;
     let claims: Value = serde_json::from_slice(&decoded).ok()?;
     let obj = claims.as_object()?;
+    // Require a per-user identifier so two different users logging into the same
+    // profile and org never share a cache entry across OAuth logins.
+    if !["sub", "uid", "user_id"]
+        .iter()
+        .any(|key| has_non_empty_claim(obj, key))
+    {
+        return None;
+    }
     let mut stable = Vec::new();
-    for key in [
-        "sub", "uid", "user_id", "org_id", "oid", "dd_oid", "scp", "scope",
-    ] {
+    for key in ["sub", "uid", "user_id", "org_id", "oid", "dd_oid"] {
         if let Some(val) = obj.get(key) {
             stable.push(format!("{key}={val}"));
         }
     }
-    (!stable.is_empty()).then(|| stable.join("&"))
+    for key in ["scp", "scope"] {
+        if let Some(val) = obj.get(key) {
+            stable.push(format!("{key}={}", canonicalize_jwt_scope_value(val)));
+        }
+    }
+    Some(stable.join("&"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -569,6 +620,7 @@ fn stored_oauth_session_identity(cfg: &Config, token: &str) -> Option<String> {
         return None;
     }
     drop(lock);
+    let jwt_claims = jwt_stable_identity_claims(token)?;
     let org_uuid = crate::auth::storage::list_sessions()
         .ok()
         .into_iter()
@@ -576,19 +628,14 @@ fn stored_oauth_session_identity(cfg: &Config, token: &str) -> Option<String> {
         .find(|s| s.site == cfg.site && s.org.as_deref() == normalized_org)
         .and_then(|s| s.org_uuid)
         .unwrap_or_default();
-    let jwt_claims = jwt_stable_identity_claims(token).unwrap_or_default();
-    // Require at least one authoritative org or subject identity before sharing a
-    // cache slot across token refreshes; otherwise isolate by bearer token hash.
-    if org_uuid.is_empty() && jwt_claims.is_empty() {
-        return None;
-    }
+    let canonical_scope = canonicalize_scopes(&stored.scope);
     let mut hasher = Sha256::new();
     for field in [
         cfg.site.as_str(),
         normalized_org.unwrap_or(""),
         org_uuid.as_str(),
         stored.client_id.as_str(),
-        stored.scope.as_str(),
+        canonical_scope.as_str(),
         jwt_claims.as_str(),
     ] {
         hasher.update((field.len() as u64).to_le_bytes());
@@ -936,17 +983,19 @@ mod tests {
             )
         };
         let token_before = encode(
-            json!({"sub": "user-1", "dd_oid": "org-1", "scp": "dashboards_read", "iat": 100, "exp": 200, "jti": "a"}),
+            json!({"sub": "user-1", "dd_oid": "org-1", "scp": "dashboards_read metrics_read", "iat": 100, "exp": 200, "jti": "a"}),
         );
         let token_after = encode(
-            json!({"sub": "user-1", "dd_oid": "org-1", "scp": "dashboards_read", "iat": 300, "exp": 400, "jti": "b"}),
+            json!({"sub": "user-1", "dd_oid": "org-1", "scp": ["metrics_read", "dashboards_read"], "iat": 300, "exp": 400, "jti": "b"}),
         );
         let token_other_user = encode(
-            json!({"sub": "user-2", "dd_oid": "org-1", "scp": "dashboards_read", "iat": 300, "exp": 400}),
+            json!({"sub": "user-2", "dd_oid": "org-1", "scp": "dashboards_read metrics_read", "iat": 300, "exp": 400}),
         );
         let token_other_scope = encode(
             json!({"sub": "user-1", "dd_oid": "org-1", "scp": "dashboards_write", "iat": 300, "exp": 400}),
         );
+        let token_without_user =
+            encode(json!({"dd_oid": "org-1", "scp": "dashboards_read", "iat": 300, "exp": 400}));
 
         assert_eq!(
             jwt_stable_identity_claims(&token_before),
@@ -960,7 +1009,47 @@ mod tests {
             jwt_stable_identity_claims(&token_before),
             jwt_stable_identity_claims(&token_other_scope)
         );
+        assert_eq!(jwt_stable_identity_claims(&token_without_user), None);
         assert_eq!(jwt_stable_identity_claims("opaque-token"), None);
+        assert_eq!(
+            canonicalize_scopes("metrics_read  dashboards_read metrics_read"),
+            "dashboards_read metrics_read"
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_error_body_preserves_fatal_http_status() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _lock = crate::test_support::lock_env().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 100\r\n\r\npartial")
+                    .await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+
+        let cfg = crate::test_support::test_config(&format!("http://{addr}"));
+        let err = fetch_live_reference_with_timeout(
+            &cfg,
+            Resource::Dashboard,
+            "query_table",
+            false,
+            Duration::from_millis(150),
+        )
+        .await
+        .unwrap_err();
+        crate::test_support::cleanup_env();
+        server_task.abort();
+
+        assert_eq!(classify_fetch_error(&err), FetchFailureKind::Unauthorized);
+        assert_eq!(short_error_summary(&err), "HTTP 401");
     }
 
     #[tokio::test]

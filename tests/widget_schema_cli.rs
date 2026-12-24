@@ -701,6 +701,37 @@ fn stored_oauth_cache_survives_access_token_refresh() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
+    let jwt = |payload_json: &str| {
+        // Minimal base64url encoder without padding for test JWT payloads.
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let bytes = payload_json.as_bytes();
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+            let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(TABLE[((n >> 6) & 63) as usize] as char);
+            }
+            if chunk.len() > 2 {
+                out.push(TABLE[(n & 63) as usize] as char);
+            }
+        }
+        format!("eyJhbGciOiJFUzI1NiJ9.{out}.sig")
+    };
+    let jwt_before = jwt(
+        r#"{"sub":"user-1","dd_oid":"org-1","scp":"dashboards_read metrics_read","jti":"tok-1"}"#,
+    );
+    let jwt_after_reordered_scopes = jwt(
+        r#"{"sub":"user-1","dd_oid":"org-1","scp":["metrics_read","dashboards_read"],"jti":"tok-2"}"#,
+    );
+    let jwt_other_user = jwt(
+        r#"{"sub":"user-2","dd_oid":"org-1","scp":"dashboards_read metrics_read","jti":"tok-3"}"#,
+    );
 
     std::fs::write(
         fixture.0.join("sessions.json"),
@@ -711,11 +742,11 @@ fn stored_oauth_cache_survives_access_token_refresh() {
         fixture.0.join("tokens_datadoghq_com.json"),
         serde_json::json!({
             "default": {
-                "access_token": "oauth-token-before-refresh",
+                "access_token": jwt_before,
                 "refresh_token": "refresh-1",
                 "expires_in": 3600,
                 "issued_at": now,
-                "scope": "dashboards_read",
+                "scope": "dashboards_read metrics_read",
                 "client_id": "client-1"
             }
         })
@@ -725,7 +756,7 @@ fn stored_oauth_cache_survives_access_token_refresh() {
 
     let live_once = server
         .mock("GET", "/api/unstable/graphing/get_widget_reference")
-        .match_header("authorization", "Bearer oauth-token-before-refresh")
+        .match_header("authorization", format!("Bearer {jwt_before}").as_str())
         .match_query(Matcher::Any)
         .with_status(200)
         .with_header("content-type", "application/json")
@@ -754,16 +785,16 @@ fn stored_oauth_cache_survives_access_token_refresh() {
     assert_eq!(first_json["data"]["source"], "live");
     live_once.assert();
 
-    // Rotate the stored access token (simulating OAuth refresh) for the same session.
+    // Rotate the stored access token (simulating OAuth refresh with reordered scopes) for the same user.
     std::fs::write(
         fixture.0.join("tokens_datadoghq_com.json"),
         serde_json::json!({
             "default": {
-                "access_token": "oauth-token-after-refresh",
+                "access_token": jwt_after_reordered_scopes,
                 "refresh_token": "refresh-2",
                 "expires_in": 3600,
                 "issued_at": now + 60,
-                "scope": "dashboards_read",
+                "scope": "metrics_read dashboards_read",
                 "client_id": "client-1"
             }
         })
@@ -792,10 +823,10 @@ fn stored_oauth_cache_survives_access_token_refresh() {
     assert_eq!(second_json["data"]["source"], "cache");
     assert_eq!(fixture.cache_files().len(), 1);
 
-    // Changing scope, client_id, or org_uuid must isolate the cache slot.
-    let live_scope_change = server
+    // Different user signing into the same profile/org must not share the cache entry.
+    let live_other_user = server
         .mock("GET", "/api/unstable/graphing/get_widget_reference")
-        .match_header("authorization", "Bearer oauth-token-other-scope")
+        .match_header("authorization", format!("Bearer {jwt_other_user}").as_str())
         .match_query(Matcher::Any)
         .with_status(200)
         .with_header("content-type", "application/json")
@@ -806,11 +837,11 @@ fn stored_oauth_cache_survives_access_token_refresh() {
         fixture.0.join("tokens_datadoghq_com.json"),
         serde_json::json!({
             "default": {
-                "access_token": "oauth-token-other-scope",
+                "access_token": jwt_other_user,
                 "refresh_token": "refresh-3",
                 "expires_in": 3600,
                 "issued_at": now + 120,
-                "scope": "dashboards_read dashboards_write",
+                "scope": "dashboards_read metrics_read",
                 "client_id": "client-1"
             }
         })
@@ -832,18 +863,13 @@ fn stored_oauth_cache_survives_access_token_refresh() {
     assert!(third.status.success());
     let third_json: Value = serde_json::from_slice(&third.stdout).unwrap();
     assert_eq!(third_json["data"]["source"], "live");
-    live_scope_change.assert();
+    live_other_user.assert();
     assert_eq!(fixture.cache_files().len(), 2);
 
-    // Without org_uuid and with an opaque token, fall back to per-token isolation.
-    std::fs::write(
-        fixture.0.join("sessions.json"),
-        r#"[{"site":"datadoghq.com","org":"default"}]"#,
-    )
-    .unwrap();
-    let live_no_uuid_a = server
+    // Opaque tokens (no user identifier) must retain per-token isolation even when org_uuid is set.
+    let live_opaque_a = server
         .mock("GET", "/api/unstable/graphing/get_widget_reference")
-        .match_header("authorization", "Bearer opaque-no-uuid-a")
+        .match_header("authorization", "Bearer opaque-login-a")
         .match_query(Matcher::Any)
         .with_status(200)
         .with_header("content-type", "application/json")
@@ -854,11 +880,11 @@ fn stored_oauth_cache_survives_access_token_refresh() {
         fixture.0.join("tokens_datadoghq_com.json"),
         serde_json::json!({
             "default": {
-                "access_token": "opaque-no-uuid-a",
+                "access_token": "opaque-login-a",
                 "refresh_token": "refresh-4",
                 "expires_in": 3600,
                 "issued_at": now + 180,
-                "scope": "dashboards_read",
+                "scope": "dashboards_read metrics_read",
                 "client_id": "client-1"
             }
         })
@@ -882,11 +908,11 @@ fn stored_oauth_cache_survives_access_token_refresh() {
         serde_json::from_slice::<Value>(&fourth.stdout).unwrap()["data"]["source"],
         "live"
     );
-    live_no_uuid_a.assert();
+    live_opaque_a.assert();
 
-    let live_no_uuid_b = server
+    let live_opaque_b = server
         .mock("GET", "/api/unstable/graphing/get_widget_reference")
-        .match_header("authorization", "Bearer opaque-no-uuid-b")
+        .match_header("authorization", "Bearer opaque-login-b")
         .match_query(Matcher::Any)
         .with_status(200)
         .with_header("content-type", "application/json")
@@ -897,11 +923,11 @@ fn stored_oauth_cache_survives_access_token_refresh() {
         fixture.0.join("tokens_datadoghq_com.json"),
         serde_json::json!({
             "default": {
-                "access_token": "opaque-no-uuid-b",
+                "access_token": "opaque-login-b",
                 "refresh_token": "refresh-5",
                 "expires_in": 3600,
                 "issued_at": now + 240,
-                "scope": "dashboards_read",
+                "scope": "dashboards_read metrics_read",
                 "client_id": "client-1"
             }
         })
@@ -925,5 +951,5 @@ fn stored_oauth_cache_survives_access_token_refresh() {
         serde_json::from_slice::<Value>(&fifth.stdout).unwrap()["data"]["source"],
         "live"
     );
-    live_no_uuid_b.assert();
+    live_opaque_b.assert();
 }

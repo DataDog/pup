@@ -12,7 +12,12 @@ fn aliases_path() -> Result<PathBuf> {
 fn load_aliases() -> Result<BTreeMap<String, String>> {
     let path = aliases_path()?;
     match std::fs::read_to_string(&path) {
-        Ok(contents) => Ok(serde_norway::from_str(&contents).unwrap_or_default()),
+        // Do not fall back to an empty map: `set` and `import` would save it over the file.
+        Ok(contents) => {
+            let aliases: Option<BTreeMap<String, String>> = serde_norway::from_str(&contents)
+                .with_context(|| format!("failed to parse {}", path.display()))?;
+            Ok(aliases.unwrap_or_default())
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(e) => Err(e.into()),
     }
@@ -317,5 +322,36 @@ mod tests {
         );
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("built-in command"));
+    }
+
+    #[test]
+    fn test_set_keeps_an_alias_file_it_cannot_parse() {
+        let _guard = crate::test_utils::ENV_LOCK.blocking_lock();
+        let dir = std::env::temp_dir().join(format!("pup_alias_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("aliases.yaml");
+        let old_dir = std::env::var_os("PUP_CONFIG_DIR");
+        std::env::set_var("PUP_CONFIG_DIR", &dir);
+
+        let broken = "hosts: infrastructure hosts list\nerrors: \"logs search\n";
+        std::fs::write(&path, broken).unwrap();
+        let broken_result = super::set("mine".into(), "monitors list".into());
+        let after_broken = std::fs::read_to_string(&path).unwrap();
+
+        // An empty file still means no aliases.
+        std::fs::write(&path, "").unwrap();
+        let empty_result = super::set("mine".into(), "monitors list".into());
+        let after_empty = std::fs::read_to_string(&path).unwrap();
+
+        match old_dir {
+            Some(value) => std::env::set_var("PUP_CONFIG_DIR", value),
+            None => std::env::remove_var("PUP_CONFIG_DIR"),
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(broken_result.is_err());
+        assert_eq!(after_broken, broken);
+        assert!(empty_result.is_ok());
+        assert_eq!(after_empty, "mine: monitors list\n");
     }
 }

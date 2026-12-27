@@ -36,9 +36,9 @@ fn step_preview(step: &Step, vars: &HashMap<String, String>) -> String {
         "pup" | "shell" => {
             if let Some(run) = &step.run {
                 let rendered = template::render(run, vars);
-                // Truncate long commands
-                let preview = if rendered.len() > 72 {
-                    format!("{}…", &rendered[..71])
+                // Truncate long commands, on a character boundary
+                let preview = if rendered.chars().count() > 72 {
+                    format!("{}…", rendered.chars().take(71).collect::<String>())
                 } else {
                     rendered
                 };
@@ -783,6 +783,21 @@ mod tests {
     /// What a default (enveloped) child would print for a jq result.
     fn enveloped(data: &str) -> String {
         format!(r#"{{"data":{data},"metadata":{{"truncated":false}},"status":"success"}}"#)
+    }
+
+    fn preview(run: &str) -> String {
+        let step = serde_norway::from_str(&format!("name: s\nkind: shell\nrun: {run}")).unwrap();
+        step_preview(&step, &HashMap::new())
+    }
+
+    #[test]
+    fn test_step_preview_truncates_multibyte_commands() {
+        // Byte 71 is inside a two-byte "é".
+        let run = format!("echo x{}", "é".repeat(80));
+        assert_eq!(preview(&run), format!("$ echo x{}…", "é".repeat(65)));
+        // 72 characters fit, although they take more than 72 bytes.
+        let run = format!("echo {}", "é".repeat(67));
+        assert_eq!(preview(&run), format!("$ {run}"));
     }
 
     #[test]

@@ -763,8 +763,14 @@ mod tests {
         const KNOWN_GAPS: &[&str] = &[
             // Pre-existing commands (#1201); requesting org_app_keys_read is left to the
             // owning team.
+            #[cfg(not(generated_op = "actions.app-key-registrations.get"))]
             "action app-key-registrations get",
+            #[cfg(generated_op = "actions.app-key-registrations.get")]
+            "actions app-key-registrations get",
+            #[cfg(not(generated_op = "actions.app-key-registrations.list"))]
             "action app-key-registrations list",
+            #[cfg(generated_op = "actions.app-key-registrations.list")]
+            "actions app-key-registrations list",
         ];
         let scopes = default_scopes();
         let promoted: Vec<&&str> = OPT_IN_SCOPES

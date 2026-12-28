@@ -9,6 +9,53 @@
 use clap::CommandFactory;
 use clap::Parser;
 
+// Tag cfgs register handwritten merge hosts; gate this test by operation.
+#[test]
+#[cfg(generated_op = "actions.execution-policies.list")]
+fn test_generated_actions_command_group() {
+    for (arguments, writes) in [
+        (
+            vec!["pup", "actions", "app-key-registrations", "list"],
+            false,
+        ),
+        (vec!["pup", "actions", "execution-policies", "list"], false),
+        (
+            vec![
+                "pup",
+                "actions",
+                "execution-policies",
+                "create",
+                "--file",
+                "policy.json",
+            ],
+            true,
+        ),
+    ] {
+        assert!(
+            crate::Cli::try_parse_from(&arguments).is_ok(),
+            "{arguments:?}"
+        );
+        let matches = crate::Cli::command()
+            .try_get_matches_from(&arguments)
+            .unwrap();
+        let command = crate::get_leaf_subcommand_name(&matches).unwrap();
+        assert_eq!(
+            crate::is_write_command_name(&command),
+            writes,
+            "{arguments:?}"
+        );
+    }
+    for arguments in [
+        ["pup", "action", "execution-policies", "list"],
+        ["pup", "actions", "execution-policies", "unknown"],
+    ] {
+        assert!(
+            crate::Cli::try_parse_from(arguments).is_err(),
+            "{arguments:?}"
+        );
+    }
+}
+
 #[test]
 fn test_traces_get_parses_id_and_is_read_only() {
     use clap::Parser;

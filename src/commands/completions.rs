@@ -204,6 +204,13 @@ fn elvish_completion_dir() -> Result<PathBuf> {
 mod tests {
     use super::*;
 
+    const ACTION_PLATFORM_GROUP: &str = if cfg!(generated_op = "actions.app-key-registrations.list")
+    {
+        "actions"
+    } else {
+        "action"
+    };
+
     fn registration(shell: Shell) -> String {
         let mut buf = Vec::new();
         write_registration(shell, &mut buf).unwrap();
@@ -248,7 +255,7 @@ mod tests {
 
     #[test]
     fn completes_nested_subcommand_prefix() {
-        let got = complete(&["pup", "action", "app-"]);
+        let got = complete(&["pup", ACTION_PLATFORM_GROUP, "app-"]);
         assert_eq!(got, vec!["app-key-registrations".to_string()]);
     }
 
@@ -293,6 +300,6 @@ mod tests {
 
     #[test]
     fn unknown_prefix_yields_no_candidates() {
-        assert!(complete(&["pup", "action", "zzz-nope"]).is_empty());
+        assert!(complete(&["pup", ACTION_PLATFORM_GROUP, "zzz-nope"]).is_empty());
     }
 }

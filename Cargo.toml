@@ -18,6 +18,8 @@ native = [
     "datadog-api-client/zstd",
     "datadog-api-client/retry",
     "dep:keyring",
+    "dep:keyring-core",
+    "dep:linux-keyutils-keyring-store",
     "dep:dirs",
     "dep:open",
     "dep:sha2",
@@ -164,7 +166,8 @@ async-trait = "0.1"
 futures-util = { version = "0.3", default-features = false }
 
 # OS keychain for token storage
-keyring = { version = "3", features = ["apple-native", "async-secret-service", "crypto-rust", "vendored", "linux-native", "windows-native"], optional = true }
+keyring = { version = "4.2", optional = true }
+keyring-core = { version = "1.1", optional = true }
 
 # XDG config directory resolution
 dirs = { version = "7", optional = true }
@@ -198,6 +201,9 @@ reqwest = { version = ">=0.13, <0.13.3", features = ["stream", "gzip", "zstd"] }
 gethostname = "1"
 
 # SIGPIPE reset so piping output to `head`/`tail` exits quietly instead of panicking
+[target.'cfg(target_os = "linux")'.dependencies]
+linux-keyutils-keyring-store = { version = "1.0", optional = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

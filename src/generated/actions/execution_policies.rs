@@ -129,7 +129,7 @@ pub async fn delete(cfg: &Config, policy_id: String) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("failed to delete_execution_policy: {:?}", e))?;
     formatter::output_no_content(
         cfg,
-        "action execution-policies delete",
+        "actions execution-policies delete",
         Some(&resource_label),
     )
 }
@@ -246,7 +246,7 @@ pub async fn list(
     let meta = formatter::Metadata {
         count: Some(count),
         truncated: next_page.is_some(),
-        command: Some("action execution-policies list".to_string()),
+        command: Some("actions execution-policies list".to_string()),
         next_page,
         ..Default::default()
     };

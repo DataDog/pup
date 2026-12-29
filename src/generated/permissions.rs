@@ -20,17 +20,17 @@ pub struct RequiredPermission {
 // `operator` is None when the operation declares no `x-permission`.
 pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
     RequiredPermission {
-        command: "action app-key-registrations get",
+        command: "actions app-key-registrations get",
         operator: Some(Operator::Or),
         permissions: &["org_app_keys_read"],
     },
     RequiredPermission {
-        command: "action app-key-registrations list",
+        command: "actions app-key-registrations list",
         operator: Some(Operator::Or),
         permissions: &["org_app_keys_read"],
     },
     RequiredPermission {
-        command: "action app-key-registrations register",
+        command: "actions app-key-registrations register",
         operator: Some(Operator::Or),
         permissions: &[
             "user_access_manage",
@@ -39,7 +39,7 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         ],
     },
     RequiredPermission {
-        command: "action app-key-registrations unregister",
+        command: "actions app-key-registrations unregister",
         operator: Some(Operator::Or),
         permissions: &[
             "user_access_manage",
@@ -48,27 +48,47 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         ],
     },
     RequiredPermission {
-        command: "action execution-policies create",
+        command: "actions connections create",
+        operator: Some(Operator::Or),
+        permissions: &["connections_write"],
+    },
+    RequiredPermission {
+        command: "actions connections delete",
+        operator: Some(Operator::Or),
+        permissions: &["connections_write"],
+    },
+    RequiredPermission {
+        command: "actions connections get",
+        operator: Some(Operator::Or),
+        permissions: &["connections_read"],
+    },
+    RequiredPermission {
+        command: "actions connections update",
+        operator: Some(Operator::Or),
+        permissions: &["connections_write"],
+    },
+    RequiredPermission {
+        command: "actions execution-policies create",
         operator: Some(Operator::Or),
         permissions: &["execution_groups_write"],
     },
     RequiredPermission {
-        command: "action execution-policies delete",
+        command: "actions execution-policies delete",
         operator: Some(Operator::Or),
         permissions: &["execution_groups_write"],
     },
     RequiredPermission {
-        command: "action execution-policies get",
+        command: "actions execution-policies get",
         operator: Some(Operator::Or),
         permissions: &["execution_groups_read"],
     },
     RequiredPermission {
-        command: "action execution-policies list",
+        command: "actions execution-policies list",
         operator: Some(Operator::Or),
         permissions: &["execution_groups_read"],
     },
     RequiredPermission {
-        command: "action execution-policies update",
+        command: "actions execution-policies update",
         operator: Some(Operator::Or),
         permissions: &["execution_groups_write"],
     },

@@ -62,6 +62,10 @@ pub enum Command {
         /// Accepts now, a time ago (1h, 30m, 7d, now-15m), YYYY-MM, YYYY-MM-DD, RFC3339, or a Unix timestamp (seconds or ms).
         #[arg(long = "filter-expires-after", value_parser = crate::util_ext::parse_time_to_datetime)]
         filter_expires_after: Option<chrono::DateTime<chrono::Utc>>,
+        /// When `true`, only return entries Bits Security Analyst learned, including ones a person has since edited.
+        /// When `false`, only return entries from any other source. An empty value is read as no filter.
+        #[arg(long = "filter-learned-by-bits")]
+        filter_learned_by_bits: bool,
         /// Sort field, prefixed with `-` for descending. `title` sorts by title, or by content for entries without a
         /// title.
         /// Defaults to -modified_at.
@@ -101,6 +105,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
             filter_author_uuid,
             filter_expires_before,
             filter_expires_after,
+            filter_learned_by_bits,
             sort,
             page_number,
             page_size,
@@ -113,6 +118,7 @@ pub async fn run(cfg: &Config, command: Command) -> Result<()> {
                 filter_author_uuid,
                 filter_expires_before,
                 filter_expires_after,
+                filter_learned_by_bits,
                 sort,
                 page_number,
                 page_size,
@@ -191,6 +197,7 @@ pub async fn list(
     filter_author_uuid: Option<String>,
     filter_expires_before: Option<chrono::DateTime<chrono::Utc>>,
     filter_expires_after: Option<chrono::DateTime<chrono::Utc>>,
+    filter_learned_by_bits: bool,
     sort: Option<String>,
     page_number: Option<i64>,
     page_size: Option<i64>,
@@ -226,6 +233,9 @@ pub async fn list(
     }
     if let Some(v) = filter_expires_after {
         params = params.filter_expires_after(v);
+    }
+    if filter_learned_by_bits {
+        params = params.filter_learned_by_bits(true);
     }
     if let Some(v) = sort {
         params = params.sort(parse_security_agent_situational_knowledge_sort(&v)?);
@@ -336,7 +346,10 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let cfg = test_config(&server.url());
         let _mock = mock_any(&mut server, "GET", r##"{"data": [{"attributes": {"applicable_datasource": null, "author_uuid": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "content": "Large S3 reads from role backup-runner between 01:00 and 04:00 UTC are expected.", "expiration_time": "2027-06-30T00:00:00Z", "modified_at": "2026-12-10T09:30:00Z", "status": "enabled", "tags": ["service:backup"], "title": "Nightly backup job", "version": 2}, "id": "9b2c1f4e-6a7d-4e3b-8f21-0c5d9e8a7b61", "type": "situational_knowledge"}], "meta": {"page": {"total_filtered_count": 1}}}"##).await;
-        let result = super::list(&cfg, None, None, None, None, None, None, None, None, None).await;
+        let result = super::list(
+            &cfg, None, None, None, None, None, None, false, None, None, None,
+        )
+        .await;
         assert!(result.is_ok(), "list failed: {:?}", result.err());
         cleanup_env();
     }

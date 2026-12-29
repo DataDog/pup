@@ -99,7 +99,7 @@ pub async fn list(cfg: &Config, page_size: Option<i64>, page_number: Option<i64>
     let meta = formatter::Metadata {
         count: Some(count),
         truncated,
-        command: Some("action app-key-registrations list".to_string()),
+        command: Some("actions app-key-registrations list".to_string()),
         next_action,
         ..Default::default()
     };
@@ -129,7 +129,7 @@ pub async fn unregister(cfg: &Config, app_key_id: String) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("failed to unregister_app_key: {:?}", e))?;
     formatter::output_no_content(
         cfg,
-        "action app-key-registrations unregister",
+        "actions app-key-registrations unregister",
         Some(&resource_label),
     )
 }

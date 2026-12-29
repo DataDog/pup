@@ -4,7 +4,7 @@
 // operations with many params make long handler signatures and large command variants.
 #![allow(clippy::too_many_arguments, clippy::large_enum_variant)]
 
-pub mod action;
+pub mod actions;
 pub mod ai_guard;
 pub mod authn_mappings;
 pub mod bits_security_analyst;
@@ -29,10 +29,10 @@ use crate::config::Config;
 /// for new commands.
 #[derive(clap::Subcommand)]
 pub enum GeneratedCommand {
-    /// Manage action resources
-    Action {
+    /// Manage actions resources
+    Actions {
         #[command(subcommand)]
-        action: action::Command,
+        action: actions::Command,
     },
     /// Manage ai_guard resources
     AiGuard {
@@ -63,7 +63,7 @@ pub enum GeneratedCommand {
 
 pub async fn run(cfg: &Config, command: GeneratedCommand) -> Result<()> {
     match command {
-        GeneratedCommand::Action { action } => action::run(cfg, action).await,
+        GeneratedCommand::Actions { action } => actions::run(cfg, action).await,
         GeneratedCommand::AiGuard { action } => ai_guard::run(cfg, action).await,
         GeneratedCommand::BitsSecurityAnalyst { action } => {
             bits_security_analyst::run(cfg, action).await

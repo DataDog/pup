@@ -18,7 +18,7 @@ fn parse_yaml<T: serde::de::DeserializeOwned>(contents: &str, file: &str) -> Res
             at.line(),
             at.column()
         ),
-        None => anyhow!("failed to parse YAML from {file}: expected a map of names to commands"),
+        None => anyhow!("failed to parse YAML from {file}: expected one document holding a map of names to commands"),
     })
 }
 
@@ -381,7 +381,7 @@ mod tests {
         std::env::set_var("PUP_CONFIG_DIR", &dir);
 
         // A command string where the alias map should be.
-        let contents = "\"logs search --query private\"";
+        let contents = "\"logs search --query zzsecret\"";
         let mut errors = Vec::new();
         for name in ["aliases.yaml", "import.yaml", "import.json"] {
             let path = dir.join(name);
@@ -402,7 +402,7 @@ mod tests {
 
         for (name, error) in errors {
             assert!(error.contains(name), "{error}");
-            assert!(!error.contains("private"), "{error}");
+            assert!(!error.contains("zzsecret"), "{error}");
         }
     }
 }

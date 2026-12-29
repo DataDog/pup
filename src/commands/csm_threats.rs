@@ -1,6 +1,7 @@
 use anyhow::Result;
 use datadog_api_client::datadogV2::api_csm_threats::{
-    CSMThreatsAPI, DeleteCSMThreatsAgentRuleOptionalParams, GetCSMThreatsAgentRuleOptionalParams,
+    CSMThreatsAPI, DeleteCSMThreatsAgentRuleOptionalParams, DownloadCSMThreatsPolicyOptionalParams,
+    GetCSMThreatsAgentRuleOptionalParams, ListCSMThreatsAgentPoliciesOptionalParams,
     ListCSMThreatsAgentRulesOptionalParams, UpdateCSMThreatsAgentRuleOptionalParams,
 };
 use datadog_api_client::datadogV2::api_security_monitoring::{
@@ -22,7 +23,7 @@ fn make_csm_api(cfg: &Config) -> CSMThreatsAPI {
 pub async fn agent_policies_list(cfg: &Config) -> Result<()> {
     let api = make_csm_api(cfg);
     let resp = api
-        .list_csm_threats_agent_policies()
+        .list_csm_threats_agent_policies(ListCSMThreatsAgentPoliciesOptionalParams::default())
         .await
         .map_err(|e| anyhow::anyhow!("failed to list CSM threats agent policies: {e:?}"))?;
     formatter::output(cfg, &resp)
@@ -141,7 +142,7 @@ pub async fn agent_rules_delete(
 pub async fn policy_download(cfg: &Config) -> Result<()> {
     let api = make_csm_api(cfg);
     let bytes = api
-        .download_csm_threats_policy()
+        .download_csm_threats_policy(DownloadCSMThreatsPolicyOptionalParams::default())
         .await
         .map_err(|e| anyhow::anyhow!("failed to download CSM threats policy: {e:?}"))?;
     let content = String::from_utf8_lossy(&bytes);

@@ -335,22 +335,20 @@ pub struct KeychainStorage {
 const SERVICE_NAME: &str = "pup";
 
 #[cfg(not(target_arch = "wasm32"))]
-fn keychain_entry(user: &str) -> Result<keyring_core::Entry> {
-    let initialization = keyring::Entry::store_status();
-    // Use the configured store even if initial Secret Service setup failed before
-    // Linux's kernel-keyring fallback installed a replacement.
-    keyring_core::Entry::new(SERVICE_NAME, user)
-        .with_context(|| format!("keychain store unavailable ({initialization:?})"))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 impl KeychainStorage {
     pub fn new() -> Result<Self> {
-        // Probe real WinCred access before selecting the keychain. SiteData is
-        // chunked below to stay within WinCred's 2560-byte blob limit.
+        if keyring_core::get_default_store().is_none() {
+            keyring::Entry::store_status()
+                .as_ref()
+                .map_err(|error| anyhow::anyhow!("keychain not available: {error}"))?;
+        }
+        // On Windows, WinCred silently uses an in-memory mock unless windows-native
+        // is enabled, and even then has a 2560-byte blob limit that SiteData exceeds.
+        // Do a real write/read/delete cycle so an unusable backend fails fast here
+        // rather than silently losing tokens at runtime.
         #[cfg(target_os = "windows")]
         {
-            let entry = keychain_entry("__pup_probe__")
+            let entry = keyring_core::Entry::new(SERVICE_NAME, "__pup_probe__")
                 .map_err(|e| anyhow::anyhow!("keychain not available: {e}"))?;
             entry
                 .set_password("probe")
@@ -367,7 +365,7 @@ impl KeychainStorage {
         // storage instead of erroring later during auth flows.
         #[cfg(target_os = "linux")]
         {
-            let entry = keychain_entry("__pup_probe__")
+            let entry = keyring_core::Entry::new(SERVICE_NAME, "__pup_probe__")
                 .map_err(|e| anyhow::anyhow!("keychain not available: {e}"))?;
             linux_keychain_probe_result(entry.get_password())?;
         }
@@ -375,7 +373,7 @@ impl KeychainStorage {
         // sufficient to confirm the backend is present; avoid a spurious macOS
         // authorization dialog.
         #[cfg(all(not(target_os = "windows"), not(target_os = "linux")))]
-        keychain_entry("__pup_probe__")
+        keyring_core::Entry::new(SERVICE_NAME, "__pup_probe__")
             .map_err(|e| anyhow::anyhow!("keychain not available: {e}"))?;
         Ok(Self {
             cache: Mutex::new(HashMap::new()),
@@ -475,7 +473,7 @@ impl KeychainStorage {
 
     #[cfg(not(target_os = "windows"))]
     fn load_state_raw(&self, site: &str) -> Result<SiteData> {
-        let entry = keychain_entry(&Self::state_key(site))?;
+        let entry = keyring_core::Entry::new(SERVICE_NAME, &Self::state_key(site))?;
         match entry.get_password() {
             Ok(json) => Ok(serde_json::from_str(&json).unwrap_or_default()),
             Err(keyring::Error::NoEntry) => Ok(SiteData::default()),
@@ -485,14 +483,14 @@ impl KeychainStorage {
 
     #[cfg(not(target_os = "windows"))]
     fn save_state_raw(&self, site: &str, data: &SiteData) -> Result<()> {
-        let entry = keychain_entry(&Self::state_key(site))?;
+        let entry = keyring_core::Entry::new(SERVICE_NAME, &Self::state_key(site))?;
         let json = serde_json::to_string(data)?;
         entry.set_password(&json).map_err(Into::into)
     }
 
     #[cfg(not(target_os = "windows"))]
     fn delete_state_raw(&self, site: &str) -> Result<()> {
-        let entry = keychain_entry(&Self::state_key(site))?;
+        let entry = keyring_core::Entry::new(SERVICE_NAME, &Self::state_key(site))?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(e.into()),
@@ -508,7 +506,7 @@ impl KeychainStorage {
     #[cfg(target_os = "windows")]
     fn load_state_raw(&self, site: &str) -> Result<SiteData> {
         let base = Self::state_key(site);
-        let count_entry = keychain_entry(&format!("{base}_c"))?;
+        let count_entry = keyring_core::Entry::new(SERVICE_NAME, &format!("{base}_c"))?;
         let n: usize = match count_entry.get_password() {
             Ok(s) => s
                 .trim()
@@ -516,7 +514,7 @@ impl KeychainStorage {
                 .map_err(|_| anyhow::anyhow!("corrupt keychain chunk count"))?,
             Err(keyring::Error::NoEntry) => {
                 // No chunk count — try the legacy single-entry format.
-                let entry = keychain_entry(&base)?;
+                let entry = keyring_core::Entry::new(SERVICE_NAME, &base)?;
                 return match entry.get_password() {
                     Ok(json) => Ok(serde_json::from_str(&json).unwrap_or_default()),
                     Err(keyring::Error::NoEntry) => Ok(SiteData::default()),
@@ -530,7 +528,7 @@ impl KeychainStorage {
         }
         let mut json = String::new();
         for i in 0..n {
-            let entry = keychain_entry(&format!("{base}_{i}"))?;
+            let entry = keyring_core::Entry::new(SERVICE_NAME, &format!("{base}_{i}"))?;
             match entry.get_password() {
                 Ok(chunk) => json.push_str(&chunk),
                 // A missing chunk means partial WinCred corruption (e.g. manual
@@ -558,7 +556,7 @@ impl KeychainStorage {
         let n = chunks.len();
 
         // Read the old count so we can delete any stale extra entries after writing.
-        let count_entry = keychain_entry(&format!("{base}_c"))?;
+        let count_entry = keyring_core::Entry::new(SERVICE_NAME, &format!("{base}_c"))?;
         let old_n: usize = count_entry
             .get_password()
             .ok()
@@ -569,14 +567,14 @@ impl KeychainStorage {
         // leaves no count entry (or the prior count), so load_state reads the old
         // data or returns default rather than assembling partial chunks.
         for (i, chunk) in chunks.iter().enumerate() {
-            keychain_entry(&format!("{base}_{i}"))?.set_password(chunk)?;
+            keyring_core::Entry::new(SERVICE_NAME, &format!("{base}_{i}"))?.set_password(chunk)?;
         }
         count_entry.set_password(&n.to_string())?;
         // Remove stale chunks left over from a prior write that had more entries.
         for i in n..old_n {
             // Best-effort: ignore errors on stale-chunk cleanup.
-            let _ = keychain_entry(&format!("{base}_{i}"))
-                .and_then(|entry| entry.delete_credential().map_err(anyhow::Error::from));
+            let _ = keyring_core::Entry::new(SERVICE_NAME, &format!("{base}_{i}"))
+                .and_then(|e| e.delete_credential());
         }
         Ok(())
     }
@@ -584,7 +582,7 @@ impl KeychainStorage {
     #[cfg(target_os = "windows")]
     fn delete_state_raw(&self, site: &str) -> Result<()> {
         let base = Self::state_key(site);
-        let count_entry = keychain_entry(&format!("{base}_c"))?;
+        let count_entry = keyring_core::Entry::new(SERVICE_NAME, &format!("{base}_c"))?;
         let n: usize = match count_entry.get_password() {
             Ok(s) => {
                 let n = s
@@ -599,7 +597,7 @@ impl KeychainStorage {
             }
             Err(keyring::Error::NoEntry) => {
                 // Legacy single-entry format — delete and return.
-                let entry = keychain_entry(&base)?;
+                let entry = keyring_core::Entry::new(SERVICE_NAME, &base)?;
                 match entry.delete_credential() {
                     Ok(()) | Err(keyring::Error::NoEntry) => return Ok(()),
                     Err(e) => return Err(e.into()),
@@ -608,7 +606,7 @@ impl KeychainStorage {
             Err(e) => return Err(e.into()),
         };
         for i in 0..n {
-            let entry = keychain_entry(&format!("{base}_{i}"))?;
+            let entry = keyring_core::Entry::new(SERVICE_NAME, &format!("{base}_{i}"))?;
             match entry.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => {}
                 Err(e) => return Err(e.into()),
@@ -892,7 +890,7 @@ fn detect_backend_with(try_keychain: impl Fn() -> Result<KeychainStorage>) -> Bo
             #[cfg(target_os = "linux")]
             {
                 eprintln!("Warning: Secret Service not available ({e}), trying kernel keyring");
-                // Preserve the kernel credential identifiers used by existing sessions.
+                // Keep the credential identifiers used by existing kernel-keyring sessions.
                 let kernel_keychain =
                     linux_keyutils_keyring_store::Store::new_with_configuration(&HashMap::from([
                         ("prefix", "keyring-rs:"),
@@ -2266,47 +2264,6 @@ mod tests {
         assert!(eu_default.is_some(), "kept-site no-org token must survive");
     }
 
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn test_keychain_entry_uses_configured_store_and_reports_missing_store() {
-        let _lock = crate::test_utils::ENV_LOCK.blocking_lock();
-        let _initialization = keyring::Entry::store_status();
-        struct RestoreStore(Option<std::sync::Arc<keyring_core::CredentialStore>>);
-        impl Drop for RestoreStore {
-            fn drop(&mut self) {
-                match self.0.take() {
-                    Some(store) => keyring_core::set_default_store(store),
-                    None => {
-                        keyring_core::unset_default_store();
-                    }
-                }
-            }
-        }
-        let _restore = RestoreStore(keyring_core::get_default_store());
-        keyring_core::set_default_store(keyring_core::mock::Store::new().unwrap());
-        let entry = keychain_entry("__pup_entry_test__").unwrap();
-        assert_eq!(
-            entry.get_specifiers(),
-            Some((SERVICE_NAME.into(), "__pup_entry_test__".into()))
-        );
-        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
-        entry.set_password("fixture").unwrap();
-        assert_eq!(
-            keychain_entry("__pup_entry_test__")
-                .unwrap()
-                .get_password()
-                .unwrap(),
-            "fixture"
-        );
-        entry.delete_credential().unwrap();
-        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
-        keyring_core::unset_default_store();
-        assert!(keychain_entry("__pup_entry_test__")
-            .unwrap_err()
-            .to_string()
-            .contains("keychain store unavailable"));
-    }
-
     // --- detect_backend ---------------------------------------------------------
 
     #[test]
@@ -2373,7 +2330,7 @@ mod tests {
         });
         std::env::remove_var("PUP_CONFIG_DIR");
         assert_eq!(backend.backend_type(), BackendType::Keychain);
-        let entry = keychain_entry("__pup_legacy_key__").unwrap();
+        let entry = keyring_core::Entry::new(SERVICE_NAME, "__pup_legacy_key__").unwrap();
         let credential = entry
             .as_any()
             .downcast_ref::<linux_keyutils_keyring_store::Cred>()
@@ -2630,7 +2587,7 @@ mod tests {
         // Verify that the multi-chunk path was actually exercised (chunk _1 exists).
         let base = format!("state_{}", sanitize(site));
         assert!(
-            keychain_entry(&format!("{base}_1"))
+            keyring_core::Entry::new(SERVICE_NAME, &format!("{base}_1"))
                 .unwrap()
                 .get_password()
                 .is_ok(),
@@ -2670,7 +2627,9 @@ mod tests {
         let base = format!("state_{}", sanitize(site));
         assert!(
             matches!(
-                keychain_entry(&format!("{base}_1")).unwrap().get_password(),
+                keyring_core::Entry::new(SERVICE_NAME, &format!("{base}_1"))
+                    .unwrap()
+                    .get_password(),
                 Err(keyring::Error::NoEntry)
             ),
             "stale chunk _1 must be removed after shrinking to a single chunk"
@@ -2696,7 +2655,7 @@ mod tests {
         // so this test fails explicitly if WIN_CHUNK_BYTES ever grows large enough
         // to collapse the payload back to a single chunk.
         let base = format!("state_{}", sanitize(site));
-        let count: usize = keychain_entry(&format!("{base}_c"))
+        let count: usize = keyring_core::Entry::new(SERVICE_NAME, &format!("{base}_c"))
             .unwrap()
             .get_password()
             .unwrap()
@@ -2706,7 +2665,7 @@ mod tests {
         assert!(count >= 2, "expected at least 2 chunks, got {count}");
 
         // Delete chunk _1 to simulate partial WinCred corruption.
-        keychain_entry(&format!("{base}_1"))
+        keyring_core::Entry::new(SERVICE_NAME, &format!("{base}_1"))
             .unwrap()
             .delete_credential()
             .unwrap();

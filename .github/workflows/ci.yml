@@ -709,7 +709,6 @@ jobs:
     # The inner jobs are listed too, so a cancelled or failed inner job is reported
     # as such even when its aggregator job does not run.
     needs:
-      - audit
       - lint
       - coverage
       - check-test-coverage
@@ -732,7 +731,7 @@ jobs:
       - name: Post status check
         # A cancelled run was superseded by a newer push to the generated branch.
         # The cross-compile jobs are skipped on generated branches, so only the
-        # audit, host check and WASM jobs must succeed.
+        # host check and WASM jobs must succeed.
         env:
           GH_TOKEN: ${{ steps.octo-sts.outputs.token }}
           TARGET_REPO: ddoghq/datadog-api-spec

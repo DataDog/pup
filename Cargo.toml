@@ -200,10 +200,10 @@ jaq-json = { version = "2.0.1", features = ["serde"] }
 reqwest = { version = ">=0.13, <0.13.3", features = ["stream", "gzip", "zstd"] }
 gethostname = "1"
 
-# SIGPIPE reset so piping output to `head`/`tail` exits quietly instead of panicking
 [target.'cfg(target_os = "linux")'.dependencies]
 linux-keyutils-keyring-store = { version = "1.0", optional = true }
 
+# SIGPIPE reset so piping output to `head`/`tail` exits quietly instead of panicking
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

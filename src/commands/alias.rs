@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -9,13 +9,26 @@ fn aliases_path() -> Result<PathBuf> {
     Ok(dir.join("aliases.yaml"))
 }
 
+/// Parser errors can quote alias commands, which may hold private text, so
+/// report only the file and position.
+fn parse_yaml<T: serde::de::DeserializeOwned>(contents: &str, file: &str) -> Result<T> {
+    serde_norway::from_str(contents).map_err(|e| match e.location() {
+        Some(at) => anyhow!(
+            "failed to parse YAML from {file} at line {} column {}",
+            at.line(),
+            at.column()
+        ),
+        None => anyhow!("failed to parse YAML from {file}: expected a map of names to commands"),
+    })
+}
+
 fn load_aliases() -> Result<BTreeMap<String, String>> {
     let path = aliases_path()?;
     match std::fs::read_to_string(&path) {
         // Do not fall back to an empty map: `set` and `import` would save it over the file.
         Ok(contents) => {
-            let aliases: Option<BTreeMap<String, String>> = serde_norway::from_str(&contents)
-                .with_context(|| format!("failed to parse {}", path.display()))?;
+            let aliases: Option<BTreeMap<String, String>> =
+                parse_yaml(&contents, &path.display().to_string())?;
             Ok(aliases.unwrap_or_default())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
@@ -149,11 +162,15 @@ pub fn import(file: &str) -> Result<()> {
 
     // Try YAML first, then JSON
     let imported: BTreeMap<String, String> = if file.ends_with(".json") {
-        serde_json::from_str(&contents)
-            .with_context(|| format!("failed to parse JSON from {file}"))?
+        serde_json::from_str(&contents).map_err(|e| {
+            anyhow!(
+                "failed to parse JSON from {file} at line {} column {}",
+                e.line(),
+                e.column()
+            )
+        })?
     } else {
-        serde_norway::from_str(&contents)
-            .with_context(|| format!("failed to parse YAML from {file}"))?
+        parse_yaml(&contents, file)?
     };
 
     if imported.is_empty() {
@@ -349,9 +366,43 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
 
-        assert!(broken_result.is_err());
+        assert!(broken_result.unwrap_err().to_string().contains("at line "));
         assert_eq!(after_broken, broken);
         assert!(empty_result.is_ok());
         assert_eq!(after_empty, "mine: monitors list\n");
+    }
+
+    #[test]
+    fn test_parse_errors_do_not_quote_file_contents() {
+        let _guard = crate::test_utils::ENV_LOCK.blocking_lock();
+        let dir = std::env::temp_dir().join(format!("pup_alias_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old_dir = std::env::var_os("PUP_CONFIG_DIR");
+        std::env::set_var("PUP_CONFIG_DIR", &dir);
+
+        // A command string where the alias map should be.
+        let contents = "\"logs search --query private\"";
+        let mut errors = Vec::new();
+        for name in ["aliases.yaml", "import.yaml", "import.json"] {
+            let path = dir.join(name);
+            std::fs::write(&path, contents).unwrap();
+            let result = if name == "aliases.yaml" {
+                super::set("mine".into(), "monitors list".into())
+            } else {
+                super::import(path.to_str().unwrap())
+            };
+            errors.push((name, format!("{:#}", result.unwrap_err())));
+        }
+
+        match old_dir {
+            Some(value) => std::env::set_var("PUP_CONFIG_DIR", value),
+            None => std::env::remove_var("PUP_CONFIG_DIR"),
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        for (name, error) in errors {
+            assert!(error.contains(name), "{error}");
+            assert!(!error.contains("private"), "{error}");
+        }
     }
 }

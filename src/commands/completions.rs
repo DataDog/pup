@@ -248,8 +248,8 @@ mod tests {
 
     #[test]
     fn completes_nested_subcommand_prefix() {
-        let got = complete(&["pup", "action", "app-"]);
-        assert_eq!(got, vec!["app-key-registrations".to_string()]);
+        let got = complete(&["pup", "workflows", "con"]);
+        assert_eq!(got, vec!["connections".to_string()]);
     }
 
     #[test]
@@ -293,6 +293,6 @@ mod tests {
 
     #[test]
     fn unknown_prefix_yields_no_candidates() {
-        assert!(complete(&["pup", "action", "zzz-nope"]).is_empty());
+        assert!(complete(&["pup", "workflows", "zzz-nope"]).is_empty());
     }
 }

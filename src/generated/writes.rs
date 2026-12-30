@@ -14,6 +14,7 @@ pub const WRITE_COMMANDS: &[&str] = &[
     "authn-mappings delete",
     "authn-mappings update",
     "bits-security-analyst global-knowledge update",
+    "bits-security-analyst settings update",
     "bits-security-analyst situational-knowledge create",
     "bits-security-analyst situational-knowledge delete",
     "bits-security-analyst situational-knowledge update",

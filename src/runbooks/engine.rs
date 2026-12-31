@@ -330,10 +330,10 @@ async fn execute_pup(
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("pup step '{}' missing 'run' field", step.name))?;
 
-    let rendered = template::render(run, vars);
     let exe = std::env::current_exe()
         .map_err(|e| anyhow::anyhow!("cannot find current executable: {e}"))?;
-    let parts: Vec<String> = rendered.split_whitespace().map(String::from).collect();
+    let parts = template::render_args(run, vars)
+        .map_err(|e| anyhow::anyhow!("pup step '{}': {e}", step.name))?;
 
     if let Some(poll) = &step.poll {
         let interval = template::parse_duration(&poll.interval)?;

@@ -61,20 +61,21 @@ pub async fn ask(question: &str, out: &mut impl Write) -> Result<()> {
         anyhow::bail!("Docs AI error (HTTP {status}): {err_body}");
     }
 
-    let mut buffer = String::new();
+    let mut buffer = Vec::new();
     let mut bytes_stream = resp.bytes_stream();
     let mut saw_done = false;
     let mut writer = AnswerWriter::new(out);
 
     // SSE framing follows the same pattern as bits.rs: accumulate chunks,
-    // split on \n\n event boundaries, strip "data: " prefix per line.
+    // split on \n\n event boundaries, strip "data: " prefix per line. Events are
+    // decoded once complete, because a chunk can end inside a UTF-8 character.
     'outer: while let Some(chunk_result) = bytes_stream.next().await {
         let chunk = chunk_result.map_err(|e| anyhow::anyhow!("Stream read error: {e}"))?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
+        buffer.extend_from_slice(&chunk);
 
-        while let Some(end) = buffer.find("\n\n") {
-            let event_block = buffer[..end].to_string();
-            buffer = buffer[end + 2..].to_string();
+        while let Some(end) = buffer.windows(2).position(|pair| pair == b"\n\n") {
+            let event_block = String::from_utf8_lossy(&buffer[..end]).into_owned();
+            buffer.drain(..end + 2);
 
             for line in event_block.lines() {
                 let Some(data_str) = line.strip_prefix("data: ") else {
@@ -94,7 +95,7 @@ pub async fn ask(question: &str, out: &mut impl Write) -> Result<()> {
     }
 
     // Drain any remaining buffer when the stream ends without [DONE].
-    for line in buffer.lines() {
+    for line in String::from_utf8_lossy(&buffer).lines() {
         let Some(data_str) = line.strip_prefix("data: ") else {
             continue;
         };
@@ -420,6 +421,40 @@ mod tests {
             out.contains("https://docs.datadoghq.com/containers/"),
             "URL must not be split"
         );
+    }
+
+    /// The network can cut the stream inside a multibyte character.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn ask_keeps_characters_split_across_chunks() {
+        let _guard = crate::test_utils::ENV_LOCK.lock().await;
+
+        let mut server = mockito::Server::new_async().await;
+        let sse_body = "data: {\"content\":\"モニター é 🐶\"}\n\ndata: [DONE]\n\n";
+        let _mock = server
+            .mock("POST", "/api/unstable/docs-ai/chat")
+            .with_status(200)
+            .with_header("content-type", "text/event-stream")
+            .with_chunked_body(move |writer| {
+                // One chunk per byte, so every multibyte character is split.
+                for byte in sse_body.as_bytes() {
+                    writer.write_all(std::slice::from_ref(byte))?;
+                }
+                Ok(())
+            })
+            .create_async()
+            .await;
+
+        std::env::set_var(
+            "PUP_DOCS_AI_URL",
+            format!("{}/api/unstable/docs-ai/chat", server.url()),
+        );
+        let mut buf = Vec::new();
+        let result = ask("what is a monitor?", &mut buf).await;
+        std::env::remove_var("PUP_DOCS_AI_URL");
+
+        result.expect("ask() should succeed");
+        assert_eq!(String::from_utf8(buf).unwrap(), "モニター é 🐶\n");
     }
 
     /// Progress events are self-contained messages, so they keep their own line

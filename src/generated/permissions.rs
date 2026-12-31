@@ -133,6 +133,26 @@ pub const REQUIRED_PERMISSIONS: &[RequiredPermission] = &[
         permissions: &["bits_security_analyst_config_write"],
     },
     RequiredPermission {
+        command: "bits-security-analyst integration-connections delete",
+        operator: Some(Operator::Or),
+        permissions: &["bits_security_analyst_config_write"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst integration-connections get",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_signals_read"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst integration-connections list",
+        operator: Some(Operator::Or),
+        permissions: &["security_monitoring_signals_read"],
+    },
+    RequiredPermission {
+        command: "bits-security-analyst integration-connections update",
+        operator: Some(Operator::Or),
+        permissions: &["bits_security_analyst_config_write"],
+    },
+    RequiredPermission {
         command: "bits-security-analyst situational-knowledge create",
         operator: Some(Operator::Or),
         permissions: &["bits_security_analyst_config_write"],

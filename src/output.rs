@@ -1751,10 +1751,12 @@ impl Delimited {
     }
 }
 
-/// Escape a single TSV field: literal tab characters in values are replaced with \t.
-/// No quoting is applied.
+/// Escape a single TSV field: literal tab and line break characters in values are
+/// replaced with \t, \n and \r, so each row stays on one line. No quoting is applied.
 fn tsv_escape(s: &str) -> String {
     s.replace('\t', "\\t")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
 }
 
 /// Rows for CSV/TSV, chosen exactly like the table: the command's `rows_at` /
@@ -3948,6 +3950,27 @@ mod tests {
     fn test_tsv_escape_with_tab() {
         // Tab characters in values should be replaced with literal \t
         assert_eq!(tsv_escape("a\tb"), "a\\tb");
+    }
+
+    #[test]
+    fn test_tsv_escape_with_line_breaks() {
+        assert_eq!(tsv_escape("a\nb\r\nc\rd"), "a\\nb\\r\\nc\\rd");
+    }
+
+    #[test]
+    fn test_tsv_multiline_value_stays_on_one_row() {
+        let body = serde_json::json!([
+            {"id": "1", "message": "panic: boom\n  at main.rs:3"},
+            {"id": "2", "message": "ok"}
+        ]);
+        let tsv = format_delimited(
+            &body,
+            OutputOrder::Default,
+            TableInput::Generic,
+            Delimited::Tsv,
+        )
+        .unwrap();
+        assert_eq!(tsv, "id\tmessage\n1\tpanic: boom\\n  at main.rs:3\n2\tok");
     }
 
     #[test]

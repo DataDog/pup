@@ -83,15 +83,17 @@ fn parse_relative_duration_millis(input: &str) -> Result<i64> {
     if let Some(caps) = re.captures(stripped) {
         let num: i64 = caps[1].parse()?;
         let unit = caps[2].to_lowercase();
-        let seconds = match unit.as_str() {
-            "s" | "sec" | "secs" | "second" | "seconds" => num,
-            "m" | "min" | "mins" | "minute" | "minutes" => num * 60,
-            "h" | "hr" | "hrs" | "hour" | "hours" => num * 3600,
-            "d" | "day" | "days" => num * 86400,
-            "w" | "week" | "weeks" => num * 7 * 86400,
+        let unit_millis: i64 = match unit.as_str() {
+            "s" | "sec" | "secs" | "second" | "seconds" => 1_000,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60 * 1_000,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3_600 * 1_000,
+            "d" | "day" | "days" => 86_400 * 1_000,
+            "w" | "week" | "weeks" => 7 * 86_400 * 1_000,
             _ => bail!("unknown time unit: {}", unit),
         };
-        return Ok(seconds * 1000);
+        return num
+            .checked_mul(unit_millis)
+            .ok_or_else(|| anyhow::anyhow!("duration overflows supported range: {input:?}"));
     }
 
     bail!("unable to parse duration: {input:?}")
@@ -1074,6 +1076,37 @@ mod tests {
         let ms = parse_time_to_unix_millis("1week").unwrap();
         let expected = (Utc::now().timestamp() - 7 * 86400) * 1000;
         assert!((ms - expected).abs() < 2000);
+    }
+
+    #[test]
+    fn test_relative_duration_overflow_errors() {
+        for input in [
+            "9999999999999999s",
+            "200000000000000m",
+            "3000000000000h",
+            "200000000000d",
+            "20000000000w",
+            "-20000000000w",
+        ] {
+            let err = parse_duration_to_millis(input).unwrap_err();
+            assert!(
+                err.to_string().contains("unable to parse duration"),
+                "unexpected error for {input}: {err}"
+            );
+            let err = parse_time_to_unix_millis(input).unwrap_err();
+            assert!(
+                err.to_string().contains("unable to parse time"),
+                "unexpected error for {input}: {err}"
+            );
+            assert!(
+                parse_time_to_unix_millis(&format!("now-{input}")).is_err(),
+                "expected error for now-{input}"
+            );
+            assert!(
+                parse_time_to_datetime(input).is_err(),
+                "expected error for datetime {input}"
+            );
+        }
     }
 
     #[test]

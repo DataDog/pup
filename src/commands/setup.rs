@@ -42,6 +42,9 @@ pub const LOGIN_EXTRA_SCOPES: &str = "api_keys_read,api_keys_write,apm_read,\
     incident_read,integrations_read,logs_read_data,manage_integrations,\
     mcp_write,metrics_read,product_analytics_apps_write,repo_info_read,\
     rum_apps_read,rum_apps_write,user_app_keys";
+// Scopes Datadog has renamed or is renaming, as (old, new). Either name grants the same
+// access, and a token can list either one, whichever name pup requested.
+const RENAMED_SCOPES: &[(&str, &str)] = &[("hosts_read", "infrastructure_read")];
 const TELEMETRY_TIMEOUT: Duration = Duration::from_secs(2);
 const TELEMETRY_EVENT: &str = "setup_prerequisite_missing";
 const TELEMETRY_SERVICE: &str = "setup-cli";
@@ -285,10 +288,17 @@ fn needs_login(cfg: &Config, granted_scopes: Option<&str>) -> bool {
 }
 
 fn has_scopes(granted: &str, required: &str) -> bool {
-    let granted: Vec<&str> = granted.split_whitespace().collect();
+    let granted: Vec<&str> = granted.split_whitespace().map(current_scope_name).collect();
     crate::settings::parse_scopes(required)
         .iter()
-        .all(|scope| granted.contains(&scope.as_str()))
+        .all(|scope| granted.contains(&current_scope_name(scope)))
+}
+
+fn current_scope_name(scope: &str) -> &str {
+    RENAMED_SCOPES
+        .iter()
+        .find(|(old, _)| *old == scope)
+        .map_or(scope, |(_, new)| new)
 }
 
 fn stored_token_scopes(cfg: &Config) -> Option<String> {
@@ -972,9 +982,13 @@ mod tests {
         let no_mcp_write = without("mcp_write");
         let no_ccm_read = without("cloud_cost_management_read");
         let no_ccm_write = without("cloud_cost_management_write");
+        let no_hosts_read = without("hosts_read");
+        let renamed_hosts_read = all.replace("hosts_read", "infrastructure_read");
         let cases = [
             (None, false),
             (Some(all.as_str()), false),
+            (Some(renamed_hosts_read.as_str()), false),
+            (Some(no_hosts_read.as_str()), true),
             (Some(all_plus_more.as_str()), false),
             (Some(no_rum_write.as_str()), true),
             (Some(no_pa_write.as_str()), true),
@@ -1012,6 +1026,17 @@ mod tests {
             assert_eq!(cfg.access_token.as_deref(), Some(expected_token));
         }
         cleanup_env();
+    }
+
+    #[test]
+    fn has_scopes_matches_either_name_of_a_renamed_scope() {
+        for granted in ["hosts_read", "infrastructure_read"] {
+            for required in ["hosts_read", "infrastructure_read"] {
+                assert!(has_scopes(granted, required), "{granted} -> {required}");
+            }
+        }
+        assert!(!has_scopes("infrastructure_read", "hosts_read,apm_read"));
+        assert!(!has_scopes("apm_read", "hosts_read"));
     }
 
     #[test]

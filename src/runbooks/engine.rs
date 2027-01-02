@@ -430,6 +430,13 @@ async fn execute_datadog_workflow(
     }
     let body = serde_json::json!({ "meta": { "payload": inputs_map } });
 
+    // Parse before triggering, so a bad value cannot fail the step after the workflow has started
+    let poll_timeout = if let Some(poll) = &step.poll {
+        template::parse_duration(&poll.timeout)?
+    } else {
+        Duration::from_secs(600)
+    };
+
     // Trigger the workflow
     let path = format!("/api/v2/workflows/{workflow_id}/instances");
     let trigger_resp = crate::raw_client::raw_post(cfg, &path, body)
@@ -447,12 +454,6 @@ async fn execute_datadog_workflow(
     }
 
     // Auto-poll until terminal state (15s interval)
-    let poll_timeout = if let Some(poll) = &step.poll {
-        template::parse_duration(&poll.timeout)?
-    } else {
-        Duration::from_secs(600)
-    };
-
     let start = Instant::now();
     loop {
         if start.elapsed() >= poll_timeout {
@@ -779,6 +780,7 @@ fn prompt_continue(cfg: &Config) -> Result<bool> {
 mod tests {
     use super::*;
     use crate::config::OutputFormat;
+    use crate::test_support::{cleanup_env, lock_env, test_config};
 
     /// What a default (enveloped) child would print for a jq result.
     fn enveloped(data: &str) -> String {
@@ -896,5 +898,48 @@ mod tests {
         );
         // Table/CSV/TSV capture the displayed rows instead.
         assert!(captured_payload(&json("[1]"), &OutputFormat::Csv).is_none());
+    }
+
+    fn workflow_step(poll_timeout: &str) -> Step {
+        serde_json::from_value(serde_json::json!({
+            "name": "restart",
+            "kind": "datadog-workflow",
+            "workflow_id": "wf-1",
+            "poll": { "interval": "15s", "timeout": poll_timeout, "until": "status == OK" },
+        }))
+        .unwrap()
+    }
+
+    /// Runs one workflow step and checks how many times the workflow was triggered.
+    async fn run_workflow_step(poll_timeout: &str, triggers: usize) -> Result<String> {
+        let _lock = lock_env().await;
+        let mut server = mockito::Server::new_async().await;
+        let cfg = test_config(&server.url());
+        let trigger = server
+            .mock("POST", "/api/v2/workflows/wf-1/instances")
+            .with_header("content-type", "application/json")
+            // No instance id, so the step returns without polling
+            .with_body(r#"{"data":{}}"#)
+            .expect(triggers)
+            .create_async()
+            .await;
+
+        let result =
+            execute_datadog_workflow(&cfg, &workflow_step(poll_timeout), &HashMap::new()).await;
+
+        trigger.assert_async().await;
+        cleanup_env();
+        result
+    }
+
+    #[tokio::test]
+    async fn test_invalid_poll_timeout_does_not_trigger_the_workflow() {
+        let error = run_workflow_step("oops", 0).await.unwrap_err();
+        assert!(error.to_string().contains("oops"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn test_valid_poll_timeout_triggers_the_workflow_once() {
+        run_workflow_step("5m", 1).await.unwrap();
     }
 }
